@@ -1,7 +1,8 @@
 'use strict';
 let batchUpload={id:uid(),photos:[],location_id:''},batchBusy=false,batchURLs=[],batchLocalChain=Promise.resolve();
 const batchMessage=text=>$('batch-feedback').textContent=text;
-function persistBatchUpload(){const copy=structuredClone(batchUpload);batchLocalChain=batchLocalChain.catch(()=>{}).then(()=>store('draft','readwrite',s=>s.put(copy,'batch-upload')));return batchLocalChain;}
+// Freeze metadata; immutable photo bytes are cloned once by IndexedDB itself.
+function persistBatchUpload(){const copy={...batchUpload,photos:batchUpload.photos.map(p=>({...p}))};batchLocalChain=batchLocalChain.catch(()=>{}).then(()=>store('draft','readwrite',s=>s.put(copy,'batch-upload')));return batchLocalChain;}
 function renderBatchPhotos(){
  batchURLs.forEach(URL.revokeObjectURL);batchURLs=[];
  $('batch-photo-draft').innerHTML=batchUpload.photos.map((p,n)=>{const src=p.id?'/photos/'+p.id:URL.createObjectURL(photoBlob(p));if(!p.id)batchURLs.push(src);return `<div class="photo-wrap"><img src="${escapeHTML(src)}" alt="批次照片 ${n+1}" loading="lazy" decoding="async" width="96" height="96"><button type="button" data-batch-remove="${n}" aria-label="移除批次照片 ${n+1}">×</button></div>`;}).join('');
@@ -38,13 +39,15 @@ $('batch-start').onclick=async()=>{
    const p=batchUpload.photos[i];if(p.id)continue;
    const prefix=`照片 ${i+1} / ${batchUpload.photos.length}`;
    $('batch-upload-status').textContent=prefix+' 正在上传…';
-   const form=new FormData();form.append('photo',photoBlob(p),p.name||'photo');
+   let bytes;
+   try{bytes=await photoBytes(p);}catch{const error=new Error(`第 ${i+1} 张照片的本机缓存已失效，请移除该照片后从相册重新选择`);error.reselectPhoto=true;throw error;}
+   const form=new FormData();form.append('photo',new Blob([bytes],{type:p.type}),p.name||'photo');
    const transfer=uploadPhotoWithProgress(form,progress=>{$('batch-upload-status').textContent=prefix+(progress.phase==='processing'?' 已发送，等待原文件保存':progress.total?` 上传 ${Math.floor(progress.sent/progress.total*100)}%`:' 正在发送…');});
    p.id=(await transfer.promise).id;await persistBatchUpload();
   }
   const b=await api('/api/batches',{method:'POST',body:{id:batchUpload.id,location_id:batchUpload.location_id,photos:[...new Set(batchUpload.photos.map(p=>p.id))]}});
   batchUpload={id:uid(),photos:[],location_id:batchUpload.location_id};await persistBatchUpload();renderBatchPhotos();await loadBatchList();switchView('batch');$('batch-upload-status').textContent='照片已保存，后台整理中。可以继续上传下一批。';
- }catch(e){$('batch-upload-status').textContent=e.message+'。草稿已保留，可再次点击重试。';}
+ }catch(e){$('batch-upload-status').textContent=e.message+(e.reselectPhoto?'。其他照片和位置已保留。':'。草稿已保留，可再次点击重试。');}
  finally{batchBusy=false;$('batch-start').disabled=false;}
 };
 async function initBatchView(){

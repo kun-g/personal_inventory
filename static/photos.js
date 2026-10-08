@@ -18,7 +18,7 @@ function photoBlob(photo) {
 }
 
 async function snapshotBatchPhoto(file){
-  const owned=await snapshotPhoto(file);
-  const {bytes,...metadata}=owned;
-  return {...metadata,blob:new Blob([bytes],{type:metadata.type})};
+  // Safari can display an IndexedDB Blob while its bytes are no longer readable.
+  // Persist owned ArrayBuffer data and build a fresh Blob only for display/upload.
+  return snapshotPhoto(file);
 }

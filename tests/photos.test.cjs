@@ -15,13 +15,16 @@ test('snapshot owns bytes after original mobile File becomes invalid',async()=>{
 test('legacy expired File gives a recoverable message',async()=>{
  await assert.rejects(context.photoBytes({arrayBuffer:async()=>{throw new Error('NotFoundError');}}),/补选照片/);
 });
-test('batch snapshot owns an immutable Blob and does not keep a duplicate byte buffer',async()=>{
- const bytes=new Uint8Array([4,5,6]);
- const saved=await context.snapshotBatchPhoto({name:'part.jpg',type:'image/jpeg',arrayBuffer:async()=>bytes.buffer});
- bytes.fill(0);
- assert.equal(saved.bytes,undefined);
- assert.ok(saved.blob instanceof Blob);
+test('batch draft survives source expiry and a persistent round trip',async()=>{
+ let valid=true;
+ const file={name:'part.jpg',type:'image/jpeg',arrayBuffer:async()=>{
+  if(!valid)throw new Error('NotFoundError');
+  return new Uint8Array([4,5,6]).buffer;
+ }};
+ const saved=structuredClone(await context.snapshotBatchPhoto(file));
+ valid=false;
+ assert.ok(saved.bytes instanceof ArrayBuffer);
+ assert.equal(saved.blob,undefined);
  assert.deepEqual([...new Uint8Array(await context.photoBytes(saved))],[4,5,6]);
- const restored=structuredClone(saved);
- assert.equal(context.photoBlob(restored).size,3);
+ assert.equal(context.photoBlob(saved).size,3);
 });
