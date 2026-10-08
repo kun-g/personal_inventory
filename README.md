@@ -81,3 +81,7 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 临时免口令试用：启动时设置 `INVENTORY_NO_AUTH=1`。界面显示“免口令试用”，可直接访问库存；不设置该环境变量重启即可恢复原口令，口令文件不变。此开关仅按用户明确要求启用，默认启动器仍要求口令。
 
 流程决策与原型归档见 [收集与待整理交互决策](docs/intake-review-decision.md)。
+
+## 并行 worktree
+
+通过 Orca 创建 worktree 时，`orca.yaml` 的 setup 钩子运行 `scripts/worktree_setup.sh`：从主 checkout 写时复制一份 `data/` 快照，软链接 `.venv`，并在被 Git 忽略的 `.inventory.env` 中分配一个固定端口（从 8766 起，跳过其他 worktree 已认领或正在监听的端口）。`start.command` 读取该端口，主 checkout 仍为 8765。快照不会与主干同步，需要刷新时删除 worktree 内的 `data/` 后重新运行脚本。不用 Orca 时可手动执行 `scripts/worktree_setup.sh <主 checkout> <worktree>`。

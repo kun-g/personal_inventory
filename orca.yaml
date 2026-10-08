@@ -1,0 +1,3 @@
+scripts:
+  setup: |
+    "$ORCA_WORKTREE_PATH/scripts/worktree_setup.sh" "$ORCA_ROOT_PATH" "$ORCA_WORKTREE_PATH"

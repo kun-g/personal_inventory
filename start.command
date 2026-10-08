@@ -6,12 +6,17 @@ if [[ ! -x .venv/bin/python ]]; then
   read '?按回车退出'
   exit 1
 fi
+inventory_port=8765
+if [[ -f .inventory.env ]]; then
+  source .inventory.env
+  inventory_port=${INVENTORY_PORT:-8765}
+fi
 inventory_ip=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)
 if [[ -z "$inventory_ip" ]]; then
   inventory_ip=127.0.0.1
 fi
-export INVENTORY_PUBLIC_URL="http://${inventory_ip}:8765"
+export INVENTORY_PUBLIC_URL="http://${inventory_ip}:${inventory_port}"
 echo "手机访问：${INVENTORY_PUBLIC_URL}"
 echo "访问口令文件：${PWD}/data/access-code.txt"
 echo '保持此窗口打开。按 Ctrl+C 停止服务。'
-exec .venv/bin/python app.py --host 0.0.0.0 --port 8765
+exec .venv/bin/python app.py --host 0.0.0.0 --port "$inventory_port"
