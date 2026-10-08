@@ -351,7 +351,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8765)
+    parser.add_argument('--reload', action='store_true', help='代码变化后自动重启（开发模式）')
     args = parser.parse_args()
+    if args.reload:
+        import sys
+        from dev_reload import supervise
+        supervise([sys.executable, str(Path(__file__).resolve()), '--host', args.host, '--port', str(args.port)], Path(__file__).resolve().parent)
+        raise SystemExit(0)
     app = create_app()
     print(f'Inventory: http://{args.host}:{args.port}', flush=True)
     print(f'访问口令文件: {app.config["DATA_DIR"] / "access-code.txt"}', flush=True)

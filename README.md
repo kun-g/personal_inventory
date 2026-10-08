@@ -32,6 +32,18 @@ uv pip install --python .venv/bin/python -r requirements.lock.txt
 
 直接运行默认为 `127.0.0.1:8765`。`start.command` 绑定 `0.0.0.0` 并设置 `INVENTORY_PUBLIC_URL`，保证电脑上打印的标签也指向手机可访问的地址。地址变化需重印标签；建议固定 DHCP 租约。`INVENTORY_DATA` 可覆盖数据目录。
 
+## 开发模式（自动重启）
+
+双击 `start-dev.command`。它沿用普通启动的端口、访问配置与数据目录，监听项目根目录的 Python 文件及 `static/` 下的 HTML、JS、CSS；保存、添加或删除代码文件后自动重启。也可以运行：
+
+```sh
+.venv/bin/python app.py --reload
+```
+
+终端会显示重启提示；浏览器需手动刷新。按 Ctrl+C 会同时停止监听和服务。普通 `start.command` 仍不自动重启。开发模式继续使用 Waitress，不开启交互式调试器；监督进程不初始化数据库和后台任务，避免重复识别。数据、照片和依赖目录不在监听范围内。修改依赖后需自行安装并重新启动。
+
+重启会中断正在上传的请求和模型调用，持久后台任务会在新进程恢复；测试上传时请等保存完成再修改代码。
+
 ## 导入与备份
 
 ```sh
