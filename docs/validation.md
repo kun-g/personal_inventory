@@ -178,3 +178,14 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - 候选数据沿用会话缓存，已填充的 datalist 不再重建；核对弹窗重建的节点从缓存填充一次。网络失败及 HTTP 401 仍静默处理，不改变全站连接状态、不跳转登录。浏览器测试实际 abort 第一次分类请求后，仍往 `#review-category` 输入并核对值。
 - `.venv/bin/python -m pytest -q`：112 项通过；`node --test tests/*.test.cjs`：14 项通过；`tests/browser_batch.py`、`tests/browser_smoke.py` 均通过。模型单元测试使用假识别器；写入和浏览器测试只用临时数据库、合成照片。本轮未执行真实照片识别。
 - worktree 快照重新运行不带/带确认文件的只读预览：43 条；自动建议改值 38 条、需确认 25 条；带文件后建议改值 40 条，其中 39 条可写、1 条待定，用户确认 25 条，实际写入 0，失败 0。预览前后数据库逻辑摘要一致。未对 worktree 快照或主 checkout 执行 `--apply`，确认文件和预览仍仅在忽略目录；完整清单更新在 PR 描述。“待识别物品”仍待用户决定，既有批次草稿不处理。
+
+
+## 2026-10-09 Issue #3 云端照片识别
+
+- `vision_json` 已切换 Anthropic Messages API，经 `https://api.concertcalendar.cloud` 调用 `claude-sonnet-5-5`；支持 `INVENTORY_VISION_MODEL`。地址和密钥仅读取应用专用变量，不再读取 opencode 配置或 `ANTHROPIC_*`。单件、批量、反馈三条路径保留原提示词、JSON 结构与长度校验，只发送预览图。
+- `.venv/bin/python -m pytest -q`：133 项通过；`node --test tests/*.test.cjs`：14 项通过。新增假 HTTP 测试覆盖认证头、默认/覆盖配置、通用变量隔离、多文本块及代码围栏解析、缺少密钥、HTTP 401/429/503、超时、无效响应。pytest 默认阻止未替换的 HTTP 请求，并清除应用专用模型变量。
+- 三条任务路径使用带 EXIF 方向的合成图验证：2400×1200 原图变为 800×1600 JPEG 预览，发出的 base64 解码后与预览字节完全一致。缺少密钥时单件和反馈任务失败、批量沿用三次重试后失败；库存、照片、原候选与修改意见保留。
+- `tests/browser_smoke.py` 和 `tests/browser_batch.py` 均通过，使用临时数据库、合成照片和假识别器。日志为本地忽略文件 `artifacts/issue3-browser-smoke.log`、`artifacts/issue3-browser-batch.log`。
+- `zsh -n start.command scripts/worktree_setup.sh` 通过。在临时目录用假 `op` 和假 Python 检查无引用文件时直接启动、有文件时 `op run --env-file` 注入、worktree 端口及 `--reload` 传递、缺少 `op` 时明确失败；setup 验证引用文件复制、已有配置不覆盖及带空格路径。
+- 真实 API 仅调用一次：2026-10-09 02:18:48（Asia/Singapore），通过 `op run --env-file .inventory.secrets.env` 执行 `vision_json`。输入为 Pillow 合成的 640×480 白底蓝色正方形，经 `render_preview` 转为 JPEG；模型 `claude-sonnet-5-5` 用时 1.52 秒，返回 `{"background_color":"white","shape":"square","shape_color":"blue"}`，JSON 校验成功。结果仅验证调用链路，不评估库存识别效果；记录在本地忽略文件 `artifacts/issue3-live-result.json`。
+- 未读取或发送库存照片，未连接 `127.0.0.1:8765`，未改动真实库存。`.inventory.secrets.env` 仅含指定 `op://` 引用且已确认被 Git 忽略；解密后的密钥没有写入文件、日志或提交。

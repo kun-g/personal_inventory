@@ -77,7 +77,11 @@
 
 电子物品重点区分裸芯片、模块、开发板和整机。参数按类别渐进补充，可能包含供电范围、逻辑电平、接口、封装、开发板版本和引脚资料。照片不足时给出具体补拍建议，允许识别失败后继续手动工作。
 
-识别任务失败可单独重试，不重复创建库存。用户已修改型号后，晚到的识别结果仍作为候选，不能覆盖修改。启用外部模型前明确图片处理方式，库存与照片默认只对本人可见。
+识别任务失败可单独重试，不重复创建库存。用户已修改型号后，晚到的识别结果仍作为候选，不能覆盖修改。库存与照片的应用访问默认只对本人开放；照片识别会将缩小并校正方向的 JPEG 预览图经代理 `api.concertcalendar.cloud` 发送给云端 Claude，不发送原图。
+
+单件识别、批量整理和按修改意见重新整理共用 `recognition.vision_json`，通过 Anthropic Messages API（`POST /v1/messages`、`x-api-key`、`anthropic-version: 2023-06-01`）调用默认模型 `claude-sonnet-5-5`，可用 `INVENTORY_VISION_MODEL` 覆盖。地址与密钥只使用 `INVENTORY_ANTHROPIC_BASE_URL`（默认 `https://api.concertcalendar.cloud`）和 `INVENTORY_ANTHROPIC_API_KEY`，不读取 `ANTHROPIC_*` 或 opencode 配置。识别后的 JSON 结构、分类归一和长度校验保持不变。
+
+本地 `.inventory.secrets.env` 被 Git 忽略，只保存 `INVENTORY_ANTHROPIC_API_KEY="op://Shared with Grok Bot/CPA/credential"` 引用。启动器检测到该文件时使用 `op run --env-file` 注入；worktree setup 复制引用文件且不覆盖目标已有配置。缺少密钥或调用失败时沿用原有失败与重试机制，显示不包含密钥和服务端原始响应的提示，库存保存不受影响。单元测试使用假的 HTTP 响应；真实连通性验证单独通过 `op run` 使用合成图片。
 
 ## 查找与项目配料
 

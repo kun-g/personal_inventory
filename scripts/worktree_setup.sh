@@ -13,6 +13,9 @@ fi
 if [[ -d "$root/.venv" && ! -e "$tree/.venv" ]]; then
   ln -s "$root/.venv" "$tree/.venv"
 fi
+if [[ -f "$root/.inventory.secrets.env" && ! -e "$tree/.inventory.secrets.env" ]]; then
+  cp "$root/.inventory.secrets.env" "$tree/.inventory.secrets.env"
+fi
 
 if [[ ! -f "$tree/.inventory.env" ]]; then
   # 8765 belongs to main; skip ports claimed by other worktrees or already listening.

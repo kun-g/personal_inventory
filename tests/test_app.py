@@ -230,6 +230,97 @@ def test_recognition_is_durable_deduplicated_and_non_mutating(app, client, locat
     assert restarted.run_recognition_job()
 
 
+def test_cloud_paths_send_only_resized_oriented_previews(app, client, location, monkeypatch):
+    import base64
+    import recognition
+
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    monkeypatch.setenv('INVENTORY_VISION_MODEL', 'test-vision-model')
+    image = io.BytesIO()
+    exif = Image.Exif(); exif[274] = 6
+    Image.new('RGB', (2400, 1200), 'red').save(image, 'JPEG', exif=exif)
+    raw = image.getvalue()
+    uploaded = client.post('/api/photos', data={'photo': (io.BytesIO(raw), 'synthetic.jpg')}, headers=H).json
+    pid = uploaded['id']
+    assert app.run_photo_job()
+    preview = (app.config['DATA_DIR']/'photos'/pid).read_bytes()
+    assert preview != raw
+    assert Image.open(io.BytesIO(preview)).size == (800, 1600)
+    calls = []
+    single = dict(name='红色卡片', category='其他', model='', evidence='红色', uses='', uncertainty='', confidence='low')
+    group = dict(items=[dict(name='红色卡片', category='其他', model='', notes='', photo_indices=[1])])
+
+    def fake(req, timeout):
+        body = json.loads(req.data)
+        content = body['messages'][0]['content']
+        blocks = [b for b in content if b['type'] == 'image']
+        assert len(blocks) == 1
+        assert base64.b64decode(blocks[0]['source']['data']) == preview
+        assert body['model'] == 'test-vision-model'
+        calls.append(body)
+        return io.BytesIO(json.dumps({'content': [{'type': 'text', 'text': json.dumps(single if len(calls) == 1 else group)}]}).encode())
+
+    monkeypatch.setattr(recognition.urllib.request, 'urlopen', fake)
+    item = dict(id=uid(), operation_id=uid(), name='待识别', location_id=location,
+                precision='unknown', unit='件', photos=[pid])
+    saved = client.post('/api/items', json=item, headers=H).json
+    assert app.run_recognition_job()
+    job = client.get(f'/api/items/{item["id"]}/recognition').json
+    assert job['status'] == 'ready' and job['model'] == 'test-vision-model'
+    assert client.get('/api/items').json == [saved]
+    # This item's own photos remain eligible when creating its review workspace.
+    created = client.post('/api/batches', json={'id': uid(), 'photos': [pid],
+        'location_id': location, 'source_item_id': item['id']}, headers=H)
+    assert created.status_code == 201
+    batch = created.json
+    assert app.run_batch_job()
+    batch = client.get('/api/batches/'+batch['id']).json
+    assert batch['status'] == 'ready'
+    result = client.post('/api/batches/'+batch['id']+'/feedback', json={
+        'operation_id': uid(), 'version': batch['version'],
+        'candidate_ids': [batch['candidates'][0]['id']], 'opinion': '请核对颜色'}, headers=H)
+    assert result.status_code == 202
+    assert app.run_batch_job()
+    assert client.get('/api/batches/'+batch['id']).json['feedback'][0]['status'] == 'ready'
+    assert [body['max_tokens'] for body in calls] == [1800, 5000, 5000]
+    assert '请核对颜色' in calls[-1]['messages'][0]['content'][0]['text']
+    assert client.get('/api/items').json == [saved]
+
+
+def test_missing_cloud_key_fails_all_jobs_without_losing_saved_data(app, client, location):
+    p = payload(client, location)
+    saved = client.post('/api/items', json=p, headers=H).json
+    assert app.run_recognition_job()
+    job = client.get(f'/api/items/{p["id"]}/recognition').json
+    assert job['status'] == 'failed' and 'INVENTORY_ANTHROPIC_API_KEY' in job['error']
+    assert client.get('/api/items').json == [saved]
+    assert (app.config['DATA_DIR']/'photos'/p['photos'][0]).is_file()
+
+    created = client.post('/api/batches', json={'id': uid(), 'photos': p['photos'],
+        'location_id': location, 'source_item_id': p['id']}, headers=H)
+    assert created.status_code == 201
+    batch = created.json
+    for attempt in range(3):
+        assert app.run_batch_job()
+        with app.app_context(), app.db():
+            app.db().execute('UPDATE batches SET retry_at=0 WHERE id=?', (batch['id'],))
+    batch = client.get('/api/batches/'+batch['id']).json
+    assert batch['status'] == 'failed' and 'INVENTORY_ANTHROPIC_API_KEY' in batch['error']
+    batch = client.post('/api/batches/'+batch['id']+'/manual', headers=H).json
+    original_candidates = batch['candidates']
+    result = client.post('/api/batches/'+batch['id']+'/feedback', json={
+        'operation_id': uid(), 'version': batch['version'],
+        'candidate_ids': [batch['candidates'][0]['id']], 'opinion': '请重试'}, headers=H)
+    assert result.status_code == 202
+    assert app.run_batch_job()
+    result = client.get('/api/batches/'+batch['id']).json
+    assert result['feedback'][0]['status'] == 'failed'
+    assert 'INVENTORY_ANTHROPIC_API_KEY' in result['feedback'][0]['error']
+    assert result['feedback'][0]['opinion'] == '请重试'
+    assert result['candidates'] == original_candidates
+    assert client.get('/api/items').json == [saved]
+
+
 def test_photo_save_independent_of_processing_and_recoverable(app, client, location, tmp_path):
     # No decoding can run in the request, even when the processor is broken.
     def broken(raw):
