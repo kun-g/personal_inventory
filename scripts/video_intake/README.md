@@ -1,0 +1,25 @@
+# 视频入库 agent 工作流（#5 验证）
+
+这些脚本把「边拍边讲」的视频变成待整理候选，不修改应用代码。中间产物统一放在被 Git 忽略的 `artifacts/video_intake/<名称>/`；视频本身不要复制进仓库。验证结果见 `docs/video-intake-validation.md`。
+
+```sh
+V=~/workspace/raw/personal_inventory/videos/IMG_4600.MOV
+O=artifacts/video_intake/IMG_4600
+
+# 1. 抽音频、本机 Whisper 转写（mlx-whisper large-v3-turbo）、逐帧清晰度/运动/画面变化统计
+uv run --with mlx-whisper --with pillow python scripts/video_intake/extract.py "$V" "$O"
+# 2. 关键帧拼图 + 转写交给 Claude，按物品切段并用画面校正；为每段挑候选帧
+uv run --with httpx --with pillow python scripts/video_intake/segment.py "$V" "$O"
+# 3. 每段候选帧 + 讲解 + 分类 skill 交给 Claude 视觉模型：选 1–3 帧，生成候选
+uv run --with-requirements requirements.lock.txt python scripts/video_intake/classify.py "$V" "$O"
+# 4. 上传截图，建批，跳过本机模型整理，把候选写进待整理（只写候选，不入库）
+uv run --with-requirements requirements.lock.txt python scripts/video_intake/push.py "$V" "$O" --dry-run
+uv run --with-requirements requirements.lock.txt python scripts/video_intake/push.py "$V" "$O"
+```
+
+- 第 2、3 步调用 Anthropic Messages API，读取 `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN`，以及可选的 `ANTHROPIC_BASE_URL`。模型默认 `claude-opus-5-5`，可用 `VIDEO_INTAKE_MODEL` 覆盖。
+- `segment.py --reuse` 会重新解析上一次的模型输出，不再调用模型。`classify.py --only S03 S07` 只重跑指定片段。
+- `push.py` 通过 `inventory_mcp.InventoryClient` 连接本 checkout 的 `.inventory.env` 端口，遇到 8765 会直接拒绝。批次和候选的编号由视频内容和片段编号推导得出，重复运行只更新同一批未入库的候选，不会重复建批。
+- 每段讲解原文和时间戳写进候选备注。讲解里说的数量和状态只写进备注，数量保持「未知」，身份保持「待确认」。
+- 讲解里的位置按名称或短编号匹配已有位置，「随身」「在用」匹配到 CARRY，匹配不到就放「未定位」。
+- `synth_test_video.py` 用静态照片加 macOS `say` 合成一段带讲解的测试视频，没有真实视频时可以先用它跑通流程。
