@@ -1,0 +1,52 @@
+# 编排配置
+
+本项目按 workspace 的 `skills/orca-issue-orchestration` 推进多 Issue 并行开发。本文件是该 skill 要求的项目参数，2026-10-09 经用户确认。
+
+## 角色
+
+协调者负责调度、判断和验收，包括把需求写成 Issue、派发 worktree、安排评审、合并与操作真实库存，不写产品代码。开发默认交给 Codex，探索性任务（例如视频入库验证）交给 Claude Code。
+
+## 并发与派发
+
+- 并发上限为 4 个开发 worktree。
+- 派发前检查文件重叠。`batches.py`、`recognition.py`、`static/` 是热点文件，改到同一处的任务排先后，或者在任务说明里划清各自修改的范围。
+- 每个 worktree 由 `orca.yaml` 的 setup 钩子复制一份 `data/` 快照，并分配固定端口（`.inventory.env`）。agent 只能连自己 worktree 的端口或临时数据目录，不得连接 `127.0.0.1:8765`。
+- 依赖其他 PR 的任务，等被依赖的 PR 合并后再从新的 main 开工。
+
+## 评审
+
+- 每个 PR 由 Grok（在开发者的 worktree 里新开终端）和 `/code-review`（以 subagent 形式在后台运行）两路并行评审，节约协调者的上下文。
+- 两路完成后，协调者对比意见，合并成一份修改清单，交回原开发终端一次改完。修复轮按同样方式再审：Grok 核对上一轮意见的落实情况，`/code-review` 审本轮新增的 diff。
+- 两路的分工：Grok 合并到最新 main 后再验证，擅长发现合并语义冲突；`/code-review` 擅长从故障场景挑问题，但只看指定范围的 diff。
+
+## 验收与合并
+
+验收全部通过后，协调者直接合并，无需等待用户。验收要求：
+
+1. 两路评审都没有未解决的「必须修改」。
+2. 在项目 `.venv` 中跑通全量 Python 测试和 `node --test tests/`。
+3. `git merge-tree` 确认与最新 `origin/main` 能干净合并。
+4. 亲自确认「必须修改」项已经修好。
+
+合并方式为 merge commit。合并后快进主 checkout（`git pull --ff-only`），保留 worktree 和分支。
+
+## 真实库存（主 checkout 的 `data/`）
+
+- 用户基线备份：`data/backups/user-baseline-20261009.zip`，另存一份在 `~/workspace/raw/personal_inventory/backups/`。任何时候都能从这里恢复到用户确认过的状态。
+- 测试时可以写入真实库存。每次写入前另做一份带日期的备份；批量修改先预览，再执行。
+- 分类表已经定稿（`taxonomy.json`）。新增或调整分类需要用户确认。
+
+## 需要用户的事项
+
+- 对外暴露服务（远程 MCP、公网访问）：暂不做。本机 HTTP 能跑通即可，运维部署等用户回来再定。
+- 分类表的新增或调整。
+- 产品方向的取舍，例如前端重做什么时候启动、采用哪个方案。
+- 需要用户判断标准的数据，例如「待识别物品」需要看照片才能定。
+
+用户不在时，只有需要用户决定或出现故障才推送通知；常规进展攒到用户回来时一起汇报。
+
+## 记录
+
+- 用户的决定写进 Issue 评论；跨 Issue 的长期规则写进本文件。
+- 编排状态放在 `.orchestration/<run_id>/`（不进 Git），由 skill 自带的 `orch_state.py` 维护。
+- 阶段性进展同步到 workspace 的 `contexts/projects/personal_inventory/pm.md`，验证结果写进 `docs/validation.md`。
