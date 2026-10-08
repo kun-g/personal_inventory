@@ -46,7 +46,10 @@ function renderLocations(){
 }
 function switchView(name){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!=='view-'+name));document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===name));window.scrollTo({top:0,behavior:'smooth'});}
 let categorySuggestionsPromise=null;
+const populatedCategoryLists=new WeakSet();
 async function loadCategorySuggestions(){
+ const lists=['edit-categories','review-categories'].map($).filter(list=>list&&!populatedCategoryLists.has(list));
+ if(!lists.length)return;
  if(!categorySuggestionsPromise){
   categorySuggestionsPromise=fetch('/api/categories',{signal:AbortSignal.timeout(60000)})
    .then(response=>{if(!response.ok)throw new Error('Categories unavailable');return response.json();})
@@ -55,8 +58,10 @@ async function loadCategorySuggestions(){
  }
  const values=await categorySuggestionsPromise;
  if(!values)return;
- for(const id of ['edit-categories','review-categories']){
-  $(id)?.replaceChildren(...values.map(value=>{const option=document.createElement('option');option.value=value;return option;}));
+ for(const list of lists){
+  if(populatedCategoryLists.has(list))continue;
+  list.replaceChildren(...values.map(value=>{const option=document.createElement('option');option.value=value;return option;}));
+  populatedCategoryLists.add(list);
  }
 }
 async function refresh(){[locations,items]=await Promise.all([api('/api/locations'),api('/api/items')]);locationSelectors();renderItems();renderLocations();}

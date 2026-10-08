@@ -48,6 +48,14 @@ def test_taxonomy_document_and_prompts_share_source():
     ('抗菌呼吸袜', '袜子', '衣物', '衣物/鞋袜', True),
     ('头显', 'Vision Pro', '数码', '数码设备/可穿戴', True),
     ('Apple Watch Ultra', 'Watch Ultra', '数码产品', '数码设备/可穿戴', True),
+    ('智能手表', '', '数码', '数码设备/可穿戴', True),
+    ('运动手表', '', '', '数码设备/可穿戴', True),
+    ('机械手表', '', '配饰', '配饰', False),
+    ('运动鞋', '', '', '衣物/鞋袜', True),
+    ('拖鞋', '', '', '衣物/鞋袜', True),
+    ('鞋柜', '', '', '其他', True),
+    ('鞋架', '', '', '其他', True),
+    ('鞋油', '', '', '其他', True),
     ('强力胶', '', '工具', '工具', True),
     ('收纳包', '', '箱包', '箱包', False),
     ('徽章', '', '玩具', '玩具与收藏', False),
@@ -218,7 +226,7 @@ def test_model_category_audit_respects_existing_note_limits(monkeypatch):
     for result, field, limit in [(recognition.recognize([]), 'uncertainty', 1500),
                                  (batches.recognize_groups(['photo'])[0], 'notes', 1000)]:
         assert result['category'] == '其他'
-        assert result[field].startswith('模型原分类："未收录"')
+        assert '模型原分类："未收录"' in result[field]
         assert '需确认' in result[field]
         assert len(result[field]) == limit
 
@@ -230,7 +238,8 @@ def test_long_model_text_is_truncated_without_losing_batch(monkeypatch):
     result = recognition.recognize([])
     for field, limit in [('name', 150), ('model', 150), ('evidence', 1500), ('uses', 1500), ('uncertainty', 1500)]:
         assert result[field] == single[field][:limit]
-    rows = [dict(name='名' * 151, model='型' * 151, category='类' * 81, notes='注' * 1001, photo_indices=[1]),
+    original_category = '类' * 81 + '原值尾部'
+    rows = [dict(name='名' * 151, model='型' * 151, category=original_category, notes='注' * 1001, photo_indices=[1]),
             dict(name='鞋', model='', category='衣物/鞋袜', notes='保留', photo_indices=[2])]
     monkeypatch.setattr(batches, 'vision_json', lambda *args: {'items': rows})
     result = batches.recognize_groups(['one', 'two'])
@@ -238,12 +247,12 @@ def test_long_model_text_is_truncated_without_losing_batch(monkeypatch):
     assert len(result[0]['name']) == len(result[0]['model']) == 150
     assert len(result[0]['notes']) == 1000
     assert result[0]['category'] == '其他'
-    assert '类' * 80 in result[0]['notes'] and '类' * 81 not in result[0]['notes']
-    single['category'] = '类' * 81
+    assert json.dumps(original_category, ensure_ascii=False) in result[0]['notes']
+    single['category'] = original_category
     result = recognition.recognize([])
     assert result['category'] == '其他'
-    assert '类' * 80 in result['uncertainty'] and '类' * 81 not in result['uncertainty']
-    assert len(rows[0]['name']) == 151 and len(single['category']) == 81  # Inputs stay untouched.
+    assert json.dumps(original_category, ensure_ascii=False) in result['uncertainty']
+    assert len(rows[0]['name']) == 151 and single['category'] == original_category  # Inputs stay untouched.
 
 
 @pytest.mark.parametrize('invalid', [[], {}, {'name': None}, {'confidence': 'low' * 100}])
@@ -262,12 +271,34 @@ def test_invalid_batch_structure_still_fails(monkeypatch, invalid):
         batches.recognize_groups(['photo'])
 
 
-@pytest.mark.parametrize('indices', [[0], [3], [True], [], '1', [1] * 9, [1]])
-def test_invalid_photo_indices_still_fail_with_long_text(monkeypatch, indices):
+@pytest.mark.parametrize('indices', [[0], [3], [True], [], '1'])
+def test_batch_with_no_usable_photo_indices_still_fails(monkeypatch, indices):
     row = dict(name='名' * 151, model='', category='配饰', notes='注' * 1001, photo_indices=indices)
     monkeypatch.setattr(batches, 'vision_json', lambda *args: {'items': [row]})
     with pytest.raises(ValueError):
         batches.recognize_groups(['one', 'two'])
+
+
+@pytest.mark.parametrize('indices', [[1] * 9, [1], [True, 0, 1, 3]])
+def test_lenient_batch_normalizes_only_model_rows_and_logs_original(tmp_path, monkeypatch, indices):
+    row = dict(name='名' * 151, model='', category='旧' * 81 + '完整尾部',
+               notes='注' * 1001, photo_indices=indices)
+    raw = [row, None, {'photo_indices': '2'}]
+    monkeypatch.setattr(batches, 'vision_json', lambda *args: raw)
+    app = create_app(tmp_path / 'data', password='test', testing=True)
+    with app.app_context():
+        result = batches.recognize_groups(['one.jpg', 'two.jpg'])
+    assert len(result) == 2
+    assert result[0]['photo_indices'] == [1]
+    assert len(result[0]['name']) == 150 and len(result[0]['notes']) == 1000
+    assert result[0]['category'] == '其他'
+    assert json.dumps(row['category'], ensure_ascii=False) in result[0]['notes']
+    assert result[1] == dict(name='未分组照片', model='', category='', notes=batches.UNGROUPED_NOTE,
+                             photo_indices=[2], ungrouped=True)
+    log = json.loads((tmp_path / 'data' / 'model-output.jsonl').read_text())
+    assert log['raw'] == raw
+    assert log['photos'] == ['one.jpg', 'two.jpg']
+    assert '外层是数组' in log['reason'] and '分类归一或文本截断' in log['reason']
 
 
 def test_confirmed_file_overrides_deterministic_and_uncertain_suggestions(inventory, tmp_path):
@@ -298,18 +329,33 @@ def test_confirmed_file_overrides_deterministic_and_uncertain_suggestions(invent
     assert json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)['applied'] == 0
 
 
-@pytest.mark.parametrize('contents', ['[', '[]', '{"missing-id":"配饰"}', 'invalid_category', 'invalid_type'])
+@pytest.mark.parametrize('contents', ['[', '[]', '{"missing-id":"配饰"}', 'invalid_category', 'invalid_type',
+                                     'primary_with_children', 'duplicate_id'])
 def test_invalid_confirmation_file_fails_before_writes(inventory, tmp_path, contents):
-    if contents in ('invalid_category', 'invalid_type'):
+    if contents in ('invalid_category', 'invalid_type', 'primary_with_children', 'duplicate_id'):
         with sqlite3.connect(inventory / 'inventory.sqlite3') as conn:
             item_id = conn.execute('SELECT id FROM items LIMIT 1').fetchone()[0]
-        contents = json.dumps({item_id: '表外分类' if contents == 'invalid_category' else 123})
+        if contents == 'duplicate_id':
+            contents = '{' + f'"{item_id}":"配饰","{item_id}":"其他"' + '}'
+        else:
+            target = {'invalid_category': '表外分类', 'invalid_type': 123, 'primary_with_children': '数码设备'}[contents]
+            contents = json.dumps({item_id: target})
     confirmed = tmp_path / 'confirmed.json'
     confirmed.write_text(contents)
     before = database_dump(inventory)
     with pytest.raises(ValueError):
         manage.normalize_categories(inventory, apply=True, confirmed=confirmed)
     assert database_dump(inventory) == before
+
+
+def test_confirmation_allows_primary_without_children(inventory, tmp_path):
+    with sqlite3.connect(inventory / 'inventory.sqlite3') as conn:
+        item_id = conn.execute("SELECT id FROM items WHERE name='未知'").fetchone()[0]
+    confirmed = tmp_path / 'confirmed.json'
+    confirmed.write_text(json.dumps({item_id: '配饰'}))
+    result = manage.normalize_categories(inventory, apply=True, confirmed=confirmed)
+    assert result['applied'] == 2  # Also applies the deterministic mapping absent from this file.
+    assert result['failed'] == 0
 
 
 @pytest.mark.parametrize('with_env', [False, True])
@@ -324,8 +370,8 @@ def test_apply_cli_requires_explicit_data_even_with_environment(inventory, with_
     assert database_dump(inventory) == before
 
 
-@pytest.mark.parametrize('failure', ['conflict', 'history'])
-def test_each_item_commits_and_processing_continues_after_second_failure(inventory, monkeypatch, failure):
+@pytest.mark.parametrize('failure', ['conflict', 'not_found', 'history', 'locked', 'readonly', 'disk_full', 'unexpected'])
+def test_apply_continues_only_after_record_failures_and_returns_nonzero(inventory, monkeypatch, capsys, failure):
     with sqlite3.connect(inventory / 'inventory.sqlite3') as conn:
         ids = [r[0] for r in conn.execute('SELECT id FROM items ORDER BY id')]
         for item_id, name in zip(ids, ['A', 'B', 'C', 'D']):
@@ -335,23 +381,68 @@ def test_each_item_commits_and_processing_continues_after_second_failure(invento
                              BEGIN SELECT RAISE(ABORT, 'second history failed'); END""")
     original_transaction = manage.transaction_item
 
-    def concurrent_edit(conn, payload, fields, editing):
+    def fail_second(conn, payload, fields, editing):
         if payload['id'] == ids[1]:
-            with conn:
-                conn.execute("UPDATE items SET category='人工分类',version=version+1 WHERE id=?", (ids[1],))
+            if failure == 'conflict':
+                with conn:
+                    conn.execute("UPDATE items SET category='人工分类',version=version+1 WHERE id=?", (ids[1],))
+            elif failure == 'not_found':
+                from werkzeug.exceptions import NotFound
+                raise NotFound('record no longer exists')
+            elif failure != 'history':
+                raise {'locked': sqlite3.OperationalError('database is locked'),
+                       'readonly': PermissionError('read-only file'),
+                       'disk_full': OSError(28, 'No space left on device'),
+                       'unexpected': RuntimeError('unexpected bug')}[failure]
         return original_transaction(conn, payload, fields, editing)
 
-    if failure == 'conflict':
-        monkeypatch.setattr(manage, 'transaction_item', concurrent_edit)
-    result = manage.normalize_categories(inventory, apply=True)
-    assert result['applied'] == 3 and result['failed'] == 1
-    assert [r['applied'] for r in result['items']] == [True, False, True, True]
+    monkeypatch.setattr(manage, 'transaction_item', fail_second)
+    assert manage.main(['normalize-categories', '--data', str(inventory), '--apply']) == 1
+    result = json.loads(capsys.readouterr().out)
+    recoverable = failure in ('conflict', 'not_found')
+    applied = 3 if recoverable else 1
+    assert result['applied'] == applied and result['failed'] == 1
+    assert result['aborted'] is not recoverable
+    assert [r['applied'] for r in result['items']] == [True, False, recoverable, recoverable]
+    assert [r['attempted'] for r in result['items']] == [True, True, recoverable, recoverable]
     failed = result['items'][1]
     assert failed['error']['code'] == ('conflict' if failure == 'conflict' else 'write_failed')
     assert failed['error']['message']
+    assert result['fatal_error'] == (None if recoverable else failed['error'])
     with sqlite3.connect(inventory / 'inventory.sqlite3') as conn:
-        assert conn.execute('SELECT COUNT(*) FROM history').fetchone()[0] == 3
-        assert conn.execute('SELECT COUNT(*) FROM operations').fetchone()[0] == 3
+        assert conn.execute('SELECT COUNT(*) FROM history').fetchone()[0] == applied
+        assert conn.execute('SELECT COUNT(*) FROM operations').fetchone()[0] == applied
         assert conn.execute("SELECT category,version FROM items WHERE name='A'").fetchone() == ('电脑与配件/电脑', 2)
         assert conn.execute("SELECT category,version FROM items WHERE name='B'").fetchone() == (
             ('人工分类', 2) if failure == 'conflict' else ('电脑', 1))
+        assert conn.execute("SELECT category,version FROM items WHERE name='C'").fetchone() == (
+            ('电脑与配件/电脑', 2) if recoverable else ('电脑', 1))
+
+
+def test_cli_storage_failure_prints_summary_and_exits_nonzero(inventory):
+    with sqlite3.connect(inventory / 'inventory.sqlite3') as conn:
+        conn.execute("CREATE TRIGGER fail_history BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT, 'disk failure'); END")
+    run = subprocess.run([sys.executable, str(ROOT / 'manage.py'), 'normalize-categories',
+                          '--data', str(inventory), '--apply'], capture_output=True, text=True)
+    assert run.returncode == 1
+    result = json.loads(run.stdout)
+    assert result['applied'] == 0 and result['failed'] == 1 and result['aborted']
+    assert 'disk failure' in result['fatal_error']['message']
+
+
+def test_apply_connection_failure_still_outputs_summary(inventory, monkeypatch, capsys):
+    original_connect = sqlite3.connect
+
+    def readonly_database(database, *args, **kwargs):
+        if str(database).endswith('?mode=rw'):
+            raise sqlite3.OperationalError('unable to open database file')
+        return original_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(manage.sqlite3, 'connect', readonly_database)
+    before = database_dump(inventory)
+    assert manage.main(['normalize-categories', '--data', str(inventory), '--apply']) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result['total'] == 4 and result['applied'] == result['failed'] == 0
+    assert result['aborted'] and 'unable to open database' in result['fatal_error']['message']
+    assert not any(row['attempted'] for row in result['items'])
+    assert database_dump(inventory) == before

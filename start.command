@@ -19,4 +19,4 @@ export INVENTORY_PUBLIC_URL="http://${inventory_ip}:${inventory_port}"
 echo "手机访问：${INVENTORY_PUBLIC_URL}"
 echo "访问口令文件：${PWD}/data/access-code.txt"
 echo '保持此窗口打开。按 Ctrl+C 停止服务。'
-exec .venv/bin/python app.py --host 0.0.0.0 --port "$inventory_port"
+exec .venv/bin/python app.py --host 0.0.0.0 --port "$inventory_port" "$@"

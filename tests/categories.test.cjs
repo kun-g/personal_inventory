@@ -11,7 +11,7 @@ function setup(fetch){
  const context=vm.createContext({fetch,AbortSignal,crypto:webcrypto,
   document:{getElementById:id=>elements[id],createElement:()=>({})}});
  vm.runInContext(source,context);
- const mount=id=>elements[id]={options:[],replaceChildren(...options){this.options=options;}};
+ const mount=id=>elements[id]={options:[],fills:0,replaceChildren(...options){this.options=options;this.fills++;}};
  return {context,elements,mount};
 }
 const success=()=>({ok:true,json:async()=>[{name:'数码设备',children:['音频','可穿戴']},{name:'配饰',children:[]}]});
@@ -25,10 +25,23 @@ test('category requests share an in-flight promise and cache results for newly o
  assert.equal(calls,1);
  resolve(success());
  await Promise.all([first,second]);
+ assert.equal(elements['edit-categories'].fills,1);
+ const firstOptions=elements['edit-categories'].options;
  mount('review-categories');
  await context.loadCategorySuggestions();
  assert.equal(calls,1);
  assert.deepEqual(elements['review-categories'].options.map(o=>o.value),['数码设备','数码设备/音频','数码设备/可穿戴','配饰']);
+ await context.loadCategorySuggestions();
+ assert.equal(elements['edit-categories'].options,firstOptions);
+ assert.equal(elements['edit-categories'].fills,1);
+ assert.equal(elements['review-categories'].fills,1);
+ // The review dialog recreates its datalist; only this new element needs filling.
+ mount('review-categories');
+ await context.loadCategorySuggestions();
+ assert.equal(calls,1);
+ assert.equal(elements['edit-categories'].fills,1);
+ assert.equal(elements['review-categories'].fills,1);
+ assert.equal(elements['review-categories'].options.length,4);
 });
 
 for(const failure of [()=>Promise.reject(new Error('offline')),async()=>({ok:false,status:401})]){

@@ -51,6 +51,9 @@ with tempfile.TemporaryDirectory() as temp:
         with page.expect_event('requestfailed', predicate=lambda req: req.url.endswith('/api/categories')):
             page.locator('[data-review-open]').click()
         expect(page.locator('#network')).to_have_text('已连接')
+        page.locator('#review-form details').evaluate('(el)=>el.open=true')
+        page.locator('#review-category').fill('请求失败时仍可手填')
+        expect(page.locator('#review-category')).to_have_value('请求失败时仍可手填')
         page.locator('#review-close').click()
         page.locator('[data-review-open]').click()
         expect(page.locator('#review-detail .photo-preview img')).to_have_count(2)
