@@ -36,6 +36,8 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#password').fill('browser-test')
         page.locator('#login-form button').click()
         expect(page.locator('#shell')).to_be_visible()
+        # Wait for start() to finish its initial navigation before entering legacy capture.
+        expect(page.locator('#view-batch')).to_be_visible()
         page.evaluate("switchView('capture')")
         page.locator('#new-location-shortcut').click()
         page.locator('#location-name').fill('测试元件盒')
