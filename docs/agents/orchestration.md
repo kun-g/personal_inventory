@@ -28,7 +28,9 @@
 3. `git merge-tree` 确认与最新 `origin/main` 能干净合并。
 4. 亲自确认「必须修改」项已经修好。
 
-合并方式为 merge commit。合并后快进主 checkout（`git pull --ff-only`），保留 worktree 和分支。
+合并方式为 merge commit。合并后快进主 checkout（`git pull --ff-only`），保留 worktree 和分支。合并后，或者 issue 只剩用户节点时，用 `orca terminal close --worktree <selector> --all` 关闭该 worktree 的全部 agent 终端以节约资源；以后需要返工再开新终端。
+
+删除 worktree 的条件：PR 已合并，且分支已推送到远端。删除前把 `artifacts/` 归档到 `~/workspace/raw/personal_inventory/worktree-archives/<worktree>/`，并在同一目录写一份 `SESSIONS.md`，列出 Codex（`~/.codex/sessions`）、Grok（`~/.grok/sessions`）、Claude Code（`~/.claude/projects`）的会话日志路径，然后执行 `orca worktree rm`。会话日志存放在 worktree 之外，删除 worktree 不影响复盘。
 
 ## 真实库存（主 checkout 的 `data/`）
 
@@ -42,6 +44,8 @@
 - 分类表的新增或调整。
 - 产品方向的取舍，例如前端重做什么时候启动、采用哪个方案。
 - 需要用户判断标准的数据，例如「待识别物品」需要看照片才能定。
+
+需要用户处理的 issue，assign 给 `kun-g`，并发一条以「需要你处理」开头的评论，写明逐步操作（在哪里打开、看什么、回复什么），以及用户回复后协调者会做什么。
 
 用户不在时，只有需要用户决定或出现故障才推送通知；常规进展攒到用户回来时一起汇报。
 
