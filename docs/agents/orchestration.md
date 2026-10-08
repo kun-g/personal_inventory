@@ -28,7 +28,7 @@
 3. `git merge-tree` 确认与最新 `origin/main` 能干净合并。
 4. 亲自确认「必须修改」项已经修好。
 
-合并方式为 merge commit。合并后快进主 checkout（`git pull --ff-only`），保留 worktree 和分支。
+合并方式为 merge commit。合并后快进主 checkout（`git pull --ff-only`），保留 worktree 和分支。合并后，或者 issue 只剩用户节点时，用 `orca terminal close --worktree <selector> --all` 关闭该 worktree 的全部 agent 终端以节约资源；以后需要返工再开新终端。
 
 ## 真实库存（主 checkout 的 `data/`）
 
