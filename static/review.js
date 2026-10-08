@@ -28,7 +28,7 @@ function renderReviewList(){
   if(b.status!=='ready'){
    const failed=b.status==='failed',retrying=b.status==='retrying'||(b.status==='running'&&b.attempts>1);
    const title=failed?'自动整理失败':retrying?`正在自动重试（${b.status==='running'?b.attempts-1:b.attempts}/2）`:'照片已保存，后台整理中';
-   html+=`<div class="panel soft" role="status"><strong>${title}</strong><p>${b.photos.length} 张照片已保存 · ${escapeHTML(new Date(b.created_at).toLocaleString())}</p>${b.error?`<p>${escapeHTML(b.error)}。${failed?'已自动重试 2 次。可以重新整理，或直接手动整理。':'系统会自动继续，无需重新上传。'}</p>`:''}${failed?`<button class="secondary" data-batch-retry="${b.id}">重新整理</button> `:''}<button class="secondary" data-manual="${b.id}">手动整理</button></div>`;
+   html+=`<div class="panel soft" role="status"><strong>${title}</strong><p>${b.photos.length} 张照片已保存 · ${escapeHTML(new Date(b.created_at).toLocaleString())}</p>${b.error?`<p>${escapeHTML(b.error)}。${failed?`${b.attempts>1?`已自动重试 ${b.attempts-1} 次。`:''}可以重新整理，或直接手动整理。`:'系统会自动继续，无需重新上传。'}</p>`:''}${failed?`<button class="secondary" data-batch-retry="${b.id}">重新整理</button> `:''}<button class="secondary" data-manual="${b.id}">手动整理</button></div>`;
   }
   if(job)html+=`<div class="panel soft" role="status">正在根据修改意见重新整理…<p>${escapeHTML(job.opinion)}</p><span class="small">可以继续处理其他组，结果会自动更新。</span></div>`;
   for(const j of (b.feedback||[]).filter(j=>j.status==='failed'))html+=`<div class="panel soft"><strong>重新整理未完成</strong><p>${escapeHTML(j.error)}</p><p>你的意见：${escapeHTML(j.opinion)}</p><button data-feedback-retry="${j.id}" data-batch="${b.id}" class="secondary">重试</button></div>`;
