@@ -1,6 +1,6 @@
 'use strict';
 // Production review queue. Upload drafts keep their original IndexedDB keys.
-let reviewBatches=[],reviewFilter='pending',reviewFocus=null,reviewSaving=false,reviewPoll=false;
+let reviewBatches=[],reviewFilter='pending',reviewFocus=null,reviewSaving=false,reviewPoll=false,reviewFeedbackNotice=null;
 const linkedCandidate=(b,r)=>!r.saved&&r.photos.every(p=>b.existing_links?.[p]?.length);
 const activeFeedback=b=>(b.feedback||[]).find(j=>['queued','running'].includes(j.status));
 const reviewEditable=b=>b.status==='ready'&&!activeFeedback(b);
@@ -11,6 +11,9 @@ async function loadBatchList(){
  const local=await Promise.all(rows.map(b=>store('draft','readonly',s=>s.get('batch-review:'+b.id))));
  const next=rows.map((b,i)=>local[i]?.version===b.version?{...b,...local[i],existing_links:b.existing_links,feedback:b.feedback}:b);
  if(JSON.stringify(next)!==JSON.stringify(reviewBatches)||!$('batch-list').children.length){reviewBatches=next;renderReviewList();}
+ const feedback=next.flatMap(b=>b.feedback||[]).find(j=>j.id===reviewFeedbackNotice);
+ if(feedback?.status==='ready'){batchMessage(`重新整理完成，${feedback.result?.length||0} 条新建议待核对。`);reviewFeedbackNotice=null;}
+ else if(feedback?.status==='failed'){batchMessage(feedback.error||'重新整理未完成，原建议和意见已保留。');reviewFeedbackNotice=null;}
  const oldDraft=await store('draft','readonly',s=>s.get('active'));const queue=await queueSnapshot();
  $('legacy-draft').classList.toggle('hidden',!oldDraft?.photos?.length&&!oldDraft?.data?.name&&!queue.length);
 }
@@ -76,7 +79,7 @@ function openFeedback(b,ids,opinion=''){
  const operation=uid();
  $('feedback-form').onsubmit=async e=>{e.preventDefault();if(reviewSaving)return;const opinion=$('feedback-opinion').value.trim();if(!opinion)return;reviewSaving=true;e.submitter.disabled=true;reviewStatus('正在保存修改意见…');try{
   await api('/api/batches/'+b.id+'/feedback',{method:'POST',body:{version:b.version,candidate_ids:ids,opinion,operation_id:operation}});
-  await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));$('review-dialog').close();await loadBatchList();batchMessage('修改意见已保存，后台正在重新整理。');
+  await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));$('review-dialog').close();reviewFeedbackNotice=operation;batchMessage('修改意见已保存，后台正在重新整理。');await loadBatchList();
  }catch(err){reviewStatus(err.message);}finally{reviewSaving=false;e.submitter.disabled=false;}};
  if(!$('review-dialog').open)$('review-dialog').showModal();
 }
