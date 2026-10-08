@@ -25,6 +25,7 @@ with tempfile.TemporaryDirectory() as temp:
         errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
         page.goto(f'http://127.0.0.1:{server.server_port}')
         page.locator('#password').fill('batch-test');page.locator('#login-form button').click()
+        expect(page.locator('#view-batch')).to_be_visible()
         page.locator('nav [data-view=collect]').click()
         page.locator('#collect-location').click();page.locator('#location-name').fill('元件盒');page.locator('#location-code').fill('B01');page.locator('#location-form button').click()
         expect(page.locator('#batch-location')).not_to_have_value('')
@@ -33,7 +34,8 @@ with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/f'{i}.png';Image.new('RGB',(200,200),color).save(path);paths.append(str(path))
         page.locator('#batch-files').set_input_files(paths)
         expect(page.locator('#batch-photo-draft img')).to_have_count(2)
-        page.reload();page.locator('nav [data-view=collect]').click()
+        page.reload();expect(page.locator('#view-batch')).to_be_visible()
+        page.locator('nav [data-view=collect]').click()
         expect(page.locator('#batch-photo-draft img')).to_have_count(2)
         page.locator('#batch-start').click()
         expect(page.locator('#batch-list')).to_contain_text('后台整理中')
@@ -41,6 +43,15 @@ with tempfile.TemporaryDirectory() as temp:
         while app.run_batch_job():pass
         page.locator('#review-refresh').click()
         expect(page.locator('.review-row')).to_have_count(1)
+        category_requests=[]
+        def category_response(route):
+            category_requests.append(route.request.url)
+            route.abort() if len(category_requests)==1 else route.continue_()
+        page.route('**/api/categories', category_response)
+        with page.expect_event('requestfailed', predicate=lambda req: req.url.endswith('/api/categories')):
+            page.locator('[data-review-open]').click()
+        expect(page.locator('#network')).to_have_text('已连接')
+        page.locator('#review-close').click()
         page.locator('[data-review-open]').click()
         expect(page.locator('#review-detail .photo-preview img')).to_have_count(2)
         option_count = sum(1 + len(c['children']) for c in category_table())
@@ -66,11 +77,11 @@ with tempfile.TemporaryDirectory() as temp:
         expect(page.locator('#detail-dialog')).to_be_visible()
         expect(page.locator('#edit-categories option')).to_have_count(option_count)
         expect(page.locator('#edit-category')).to_have_attribute('list', 'edit-categories')
-        page.route('**/api/categories', lambda route: route.abort())
         page.locator('#close-detail').click()
         page.locator('[data-existing-item]').click()
         page.locator('#edit-category').fill('自定义分类')
         expect(page.locator('#edit-category')).to_have_value('自定义分类')
+        assert len(category_requests)==2  # One failed request, one successful session cache.
         with app.app_context():assert app.db().execute('SELECT COUNT(*) FROM items').fetchone()[0]==1
         assert not errors,errors
         browser.close()

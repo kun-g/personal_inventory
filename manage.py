@@ -12,25 +12,39 @@ import uuid
 import zipfile
 
 import yaml
+from werkzeug.exceptions import Conflict, HTTPException
 from app import create_app, now, transaction_item
-from categories import suggest_category
+from categories import category_values, suggest_category
 
 UNLOCATED = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:unlocated'))
 
 
-def normalize_categories(data, apply=False):
-    """Preview all records read-only; --apply writes only deterministic mappings."""
+def normalize_categories(data, apply=False, confirmed=None):
+    """Preview all records; apply explicit confirmations or deterministic mappings."""
     database = (Path(data).resolve() / 'inventory.sqlite3').as_uri()
     # Do not create an app: startup changes job states and starts worker threads.
     with closing(sqlite3.connect(database + '?mode=ro', uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         items = [dict(row) for row in conn.execute('SELECT id,name,model,category,version FROM items ORDER BY name,id')]
+    confirmations = json.loads(Path(confirmed).read_text(encoding='utf-8')) if confirmed is not None else {}
+    if not isinstance(confirmations, dict):
+        raise ValueError('确认文件必须是 {物品id: 分类} 的 JSON 对象')
+    item_ids = {item['id'] for item in items}
+    allowed = category_values()
+    for item_id, category in confirmations.items():
+        if item_id not in item_ids:
+            raise ValueError(f'确认文件的物品不存在：{item_id}')
+        if not isinstance(category, str) or category not in allowed:
+            raise ValueError(f'确认文件的分类不在分类表中：{item_id}')
     rows = []
     for item in items:
         target, basis, confirmation = suggest_category(item['name'], item['model'], item['category'])
+        user_confirmed = item['id'] in confirmations
+        if user_confirmed:
+            target, basis, confirmation = confirmations[item['id']], '用户确认（覆盖自动建议）', False
         rows.append(dict(id=item['id'], name=item['name'], original_category=item['category'],
                          suggested_category=target, basis=basis, needs_confirmation=confirmation,
-                         changed=target != item['category'], applied=False))
+                         confirmed=user_confirmed, changed=target != item['category'], applied=False, error=None))
     if apply:
         with closing(sqlite3.connect(database + '?mode=rw', uri=True, timeout=20)) as conn:
             conn.row_factory = sqlite3.Row
@@ -39,13 +53,21 @@ def normalize_categories(data, apply=False):
                 if not row['changed'] or row['needs_confirmation']:
                     continue
                 reason = '分类归一；原分类：' + json.dumps(item['category'], ensure_ascii=False)
+                if row['confirmed']:
+                    reason += '；用户确认'
                 payload = dict(id=item['id'], version=item['version'], operation_id=str(uuid.uuid4()),
                                category=row['suggested_category'], reason=reason)
-                transaction_item(conn, payload, {'category': row['suggested_category']}, editing=True)
-                row['applied'] = True
+                try:
+                    transaction_item(conn, payload, {'category': row['suggested_category']}, editing=True)
+                    row['applied'] = True
+                except Exception as exc:
+                    conn.rollback()
+                    row['error'] = dict(code='conflict' if isinstance(exc, Conflict) else 'write_failed',
+                                        message=exc.description if isinstance(exc, HTTPException) else f'{type(exc).__name__}: {exc}')
     return dict(total=len(rows), changed=sum(r['changed'] for r in rows),
                 needs_confirmation=sum(r['needs_confirmation'] for r in rows),
-                applied=sum(r['applied'] for r in rows), items=rows)
+                confirmed=sum(r['confirmed'] for r in rows), applied=sum(r['applied'] for r in rows),
+                failed=sum(r['error'] is not None for r in rows), items=rows)
 
 
 def read_notes(source):
@@ -181,15 +203,23 @@ if __name__ == '__main__':
     res = sub.add_parser('restore')
     res.add_argument('archive')
     res.add_argument('target')
-    norm = sub.add_parser('normalize-categories', help='预览分类归一；需确认项始终留给人工核对')
-    norm.add_argument('--data', default=os.environ.get('INVENTORY_DATA', 'data'))
-    norm.add_argument('--apply', action='store_true', help='仅写入映射明确的改动；名称/型号推断项跳过')
+    norm = sub.add_parser('normalize-categories', help='预览分类归一，支持用户确认清单')
+    norm.add_argument('--data', help='数据目录；--apply 必须显式指定')
+    norm.add_argument('--confirmed', help='用户核对的 JSON 文件：{物品id: 分类}')
+    norm.add_argument('--apply', action='store_true', help='写入用户已确认或映射明确的改动，其余跳过')
     args = parser.parse_args()
     if args.command == 'import-obsidian':
         print(json.dumps(import_notes(create_app(args.data), args.source, args.apply), ensure_ascii=False))
     elif args.command == 'backup':
         print(backup(args.data, args.target))
     elif args.command == 'normalize-categories':
-        print(json.dumps(normalize_categories(args.data, args.apply), ensure_ascii=False, indent=2))
+        if args.apply and not args.data:
+            parser.error('--apply 必须显式指定 --data，不能使用默认目录或 INVENTORY_DATA')
+        data = args.data or os.environ.get('INVENTORY_DATA', 'data')
+        try:
+            result = normalize_categories(data, args.apply, args.confirmed)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(restore(args.archive, args.target))

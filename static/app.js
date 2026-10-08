@@ -45,14 +45,19 @@ function renderLocations(){
  document.querySelectorAll('[data-rename]').forEach(b=>b.onclick=async()=>{const l=locations.find(l=>l.id===b.dataset.rename);const name=prompt('新的位置名称',l.name);if(!name?.trim())return;try{await api('/api/locations/'+l.id,{method:'PATCH',body:{name}});await refresh();}catch(e){toast(e.message);}});
 }
 function switchView(name){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!=='view-'+name));document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===name));window.scrollTo({top:0,behavior:'smooth'});}
+let categorySuggestionsPromise=null;
 async function loadCategorySuggestions(){
- try{
-  const categories=await api('/api/categories');
-  const values=categories.flatMap(c=>[c.name,...c.children.map(child=>c.name+'/'+child)]);
-  for(const id of ['edit-categories','review-categories']){
-   $(id)?.replaceChildren(...values.map(value=>{const option=document.createElement('option');option.value=value;return option;}));
-  }
- }catch(e){/* Keep category entry available; retry when opening either form. */}
+ if(!categorySuggestionsPromise){
+  categorySuggestionsPromise=fetch('/api/categories',{signal:AbortSignal.timeout(60000)})
+   .then(response=>{if(!response.ok)throw new Error('Categories unavailable');return response.json();})
+   .then(categories=>categories.flatMap(c=>[c.name,...c.children.map(child=>c.name+'/'+child)]))
+   .catch(()=>{categorySuggestionsPromise=null;return null;});
+ }
+ const values=await categorySuggestionsPromise;
+ if(!values)return;
+ for(const id of ['edit-categories','review-categories']){
+  $(id)?.replaceChildren(...values.map(value=>{const option=document.createElement('option');option.value=value;return option;}));
+ }
 }
 async function refresh(){[locations,items]=await Promise.all([api('/api/locations'),api('/api/items')]);locationSelectors();renderItems();renderLocations();}
 function renderPhotos(){objectURLs.forEach(u=>URL.revokeObjectURL(u));objectURLs=draftPhotos.map(p=>URL.createObjectURL(photoBlob(p)));$('photo-preview').innerHTML=objectURLs.map((u,n)=>`<div class="photo-wrap"><img src="${u}" alt="草稿照片 ${n+1}"><button type="button" data-remove="${n}" aria-label="移除照片 ${n+1}">×</button></div>`).join('');$('photo-empty').classList.toggle('hidden',draftPhotos.length>0);document.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{draftPhotos.splice(Number(b.dataset.remove),1);renderPhotos();persistDraft();});}

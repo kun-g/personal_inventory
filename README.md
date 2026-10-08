@@ -51,12 +51,17 @@ uv pip install --python .venv/bin/python -r requirements.lock.txt
 
 ```sh
 .venv/bin/python manage.py normalize-categories --data /绝对路径/库存快照
-.venv/bin/python manage.py normalize-categories --data /绝对路径/已核对的库存副本 --apply
+.venv/bin/python manage.py normalize-categories --data /绝对路径/库存快照 --confirmed /绝对路径/确认清单.json
+.venv/bin/python manage.py normalize-categories --data /绝对路径/已核对的库存副本 --confirmed /绝对路径/确认清单.json --apply
 ```
 
-默认通过 SQLite 只读连接输出全部物品的 JSON 核对清单：id、名称、原分类、建议分类、依据、是否需确认、是否改值。不会初始化应用或运行后台任务。`--apply` 仅写入映射明确的变化，名称/型号推断项和未能确定的二级分类始终跳过，留给用户通过编辑页或 `PUT /api/items/:id` 确认。写入逐件复用编辑事务、版本检查、operation 和 history；原因记录原分类，重跑跳过已归一项。遇到版本冲突或错误即停止，该条事务回滚，之前已提交的条目保留。
+默认通过 SQLite 只读连接输出全部物品的 JSON 核对清单：id、名称、原分类、建议分类、依据、是否需确认、是否改值。不会初始化应用或运行后台任务。预览未传 `--data` 时使用 `INVENTORY_DATA` 或 `data/`；`--apply` 必须显式传 `--data`，环境变量不能代替。
 
-分类新增需用户确认后修改 JSON，再同步生成说明表。当前真实库存迁移须先核对 PR 中的预览清单，另行安排执行。
+`--confirmed` 文件格式为 `{物品id: 分类}`，分类必须在分类表内，id 必须存在于本次数据目录；文件错误在任何写入前报告。确认值优先于所有自动建议，包括原本映射明确的条目。预览也会显示覆盖结果及 `confirmed: true`。确认文件应保存在本地忽略目录或仓库外，不提交 Git。
+
+`--apply` 写入用户确认或映射明确的变化，其余需确认项跳过。逐件复用编辑事务、版本检查、operation 和 history；原因记录原分类，确认文件指定的条目额外注明“用户确认”。重跑跳过已归一项。单条版本冲突或写入失败时回滚该条，其余继续，最后输出 JSON：顶层 `applied` / `failed` 是成功/失败条数；每行 `error` 为 null 或带 `code`（conflict / write_failed）与 `message` 的失败原因。先前成功提交保留。
+
+分类新增需用户确认后修改 JSON，再同步生成说明表。当前真实库存迁移仍另行安排执行。归一命令只处理库存物品，已有批次草稿候选不在范围内。
 
 ## 验证
 

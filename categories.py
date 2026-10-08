@@ -11,6 +11,11 @@ def category_table():
             for c in TAXONOMY['categories']]
 
 
+def category_values():
+    return {c['name'] for c in TAXONOMY['categories']} | {
+        c['name'] + '/' + s['name'] for c in TAXONOMY['categories'] for s in c['children']}
+
+
 def prompt_categories():
     # Include every approved child; compact punctuation keeps the prompts short.
     return '；'.join(c['name'] + ('/' + '、'.join(s['name'] for s in c['children'])
@@ -56,7 +61,7 @@ def normalize_model_result(value, notes_field, notes_limit):
     """Normalize a format-validated suggestion without rejecting unknown labels."""
     table = category_table()
     parents = {c['name'] for c in table}
-    allowed = parents | {c['name'] + '/' + child for c in table for child in c['children']}
+    allowed = category_values()
     original = value['category']
     if original in allowed:
         return value
