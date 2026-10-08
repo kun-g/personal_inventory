@@ -2,6 +2,7 @@
 import hashlib
 import json
 import threading
+import time
 import uuid
 from flask import abort, jsonify, request
 from recognition import vision_json
@@ -41,6 +42,9 @@ def install(app, validate_item, item_dict, now):
           created_at TEXT NOT NULL, updated_at TEXT NOT NULL)''')
         if 'source_item_id' not in {r['name'] for r in app.db().execute('PRAGMA table_info(batches)')}:
             app.db().execute('ALTER TABLE batches ADD COLUMN source_item_id TEXT')
+        columns={r['name'] for r in app.db().execute('PRAGMA table_info(batches)')}
+        for name,definition in [('attempts','INTEGER NOT NULL DEFAULT 0'),('retry_at','REAL'),('error','TEXT')]:
+            if name not in columns:app.db().execute(f'ALTER TABLE batches ADD COLUMN {name} {definition}')
         app.db().execute("UPDATE batches SET status='queued' WHERE status='running'")
         app.db().commit()
 
@@ -107,6 +111,16 @@ def install(app, validate_item, item_dict, now):
             app.db().execute('INSERT INTO batches(id,photos,location_id,status,created_at,updated_at,source_item_id) VALUES(?,?,?,?,?,?,?)',(bid,json.dumps(photos),loc,'queued',now(),now(),source))
         wake.set()
         return jsonify(public(get(bid))),201
+
+    @app.post('/api/batches/<bid>/retry')
+    def retry_batch(bid):
+        with app.db():
+            app.db().execute('BEGIN IMMEDIATE');b=public(get(bid))
+            if b['status']=='ready':abort(409,'这批照片已有整理结果')
+            if b['status']=='failed':
+                app.db().execute("UPDATE batches SET status='queued',attempts=0,retry_at=NULL,error=NULL,version=version+1,updated_at=? WHERE id=?",(now(),bid))
+        wake.set()
+        return jsonify(public(get(bid))),202
 
     @app.post('/api/batches/<bid>/manual')
     def manual(bid):
@@ -243,12 +257,12 @@ def install(app, validate_item, item_dict, now):
             conn=app.db()
             with conn:
                 conn.execute('BEGIN IMMEDIATE');job=None
-                for r in conn.execute("SELECT * FROM batches WHERE status='queued' ORDER BY created_at").fetchall():
+                for r in conn.execute("SELECT * FROM batches WHERE status='queued' OR (status='retrying' AND retry_at<=?) ORDER BY created_at",(time.time(),)).fetchall():
                     remaining=json.loads(r['photos'])[r['progress']:]
                     states=[conn.execute('SELECT status FROM photo_jobs WHERE id=?',(p,)).fetchone() for p in remaining]
                     if not any(state and state['status'] in ('queued','running') for state in states):job=r;break
                 if not job:return False
-                conn.execute("UPDATE batches SET status='running' WHERE id=?",(job['id'],))
+                conn.execute("UPDATE batches SET status='running',attempts=attempts+1,retry_at=NULL,version=version+1 WHERE id=?",(job['id'],))
             current=public(job)
             photos=[p for p in current['photos'][current['progress']:] if p not in current['existing_links']]
             try:
@@ -260,17 +274,27 @@ def install(app, validate_item, item_dict, now):
                     recognizer=app.config.get('GROUP_RECOGNIZER',recognize_groups)
                     paths=[app.config['DATA_DIR']/'photos'/p for p in photos]
                     rows=(recognizer(paths,'用户明确选择拆开已有集合。只拆出可辨认的独立物品，包装和附属电线不独立列出。',[{'name':'已有库存集合'}]) if current.get('source_item_id') else recognizer(paths)) if photos else []
+                if photos and not rows:raise ValueError('empty grouping')
                 candidates=[]
                 for r in rows:
                     linked=[photos[i-1] for i in r['photo_indices']]
                     entry=candidate(linked[0],current['location_id'],**r);entry['photos']=list(dict.fromkeys(linked));candidates.append(entry)
-            except Exception:
-                candidates=[candidate(p,current['location_id'],notes='本机识别未完成，请核对原图。可填写修改意见重新整理，或直接手动修改。') for p in photos]
+            except Exception as exc:
+                # Keep raw exception text out of the UI and logs (may include model URLs).
+                error='识别超时' if isinstance(exc,TimeoutError) else '本机模型未能完成有效识别'
+                app.logger.warning('Batch recognition failed: %s (%s)',job['id'],type(exc).__name__)
+                with conn:
+                    conn.execute('BEGIN IMMEDIATE');current=public(get(job['id']))
+                    if current['status']!='running':return True
+                    attempts=current['attempts'];retrying=attempts<3
+                    conn.execute("UPDATE batches SET status=?,retry_at=?,error=?,version=version+1,updated_at=? WHERE id=?",
+                        ('retrying' if retrying else 'failed',time.time()+[5,15][attempts-1] if retrying else None,error,now(),job['id']))
+                return True
             with conn:
                 conn.execute('BEGIN IMMEDIATE');current=public(get(job['id']))
                 if current['status']!='running':return True
                 candidates=current['candidates']+candidates
-                conn.execute("UPDATE batches SET status='ready',progress=?,candidates=?,version=version+1,updated_at=? WHERE id=?",(len(current['photos']),json.dumps(candidates),now(),job['id']))
+                conn.execute("UPDATE batches SET status='ready',error=NULL,retry_at=NULL,progress=?,candidates=?,version=version+1,updated_at=? WHERE id=?",(len(current['photos']),json.dumps(candidates),now(),job['id']))
         return True
 
     def worker():

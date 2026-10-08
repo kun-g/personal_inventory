@@ -25,7 +25,11 @@ function renderReviewList(){
   const rows=reviewPending(b);count+=rows.length;
   if(reviewFilter!=='pending')continue;
   const job=activeFeedback(b);
-  if(b.status!=='ready')html+=`<div class="panel soft"><strong>照片已保存，后台整理中</strong><p>${b.photos.length} 张 · ${escapeHTML(new Date(b.created_at).toLocaleString())}</p><button class="secondary" data-manual="${b.id}">手动整理</button></div>`;
+  if(b.status!=='ready'){
+   const failed=b.status==='failed',retrying=b.status==='retrying'||(b.status==='running'&&b.attempts>1);
+   const title=failed?'自动整理失败':retrying?`正在自动重试（${b.status==='running'?b.attempts-1:b.attempts}/2）`:'照片已保存，后台整理中';
+   html+=`<div class="panel soft" role="status"><strong>${title}</strong><p>${b.photos.length} 张照片已保存 · ${escapeHTML(new Date(b.created_at).toLocaleString())}</p>${b.error?`<p>${escapeHTML(b.error)}。${failed?'已自动重试 2 次。可以重新整理，或直接手动整理。':'系统会自动继续，无需重新上传。'}</p>`:''}${failed?`<button class="secondary" data-batch-retry="${b.id}">重新整理</button> `:''}<button class="secondary" data-manual="${b.id}">手动整理</button></div>`;
+  }
   if(job)html+=`<div class="panel soft" role="status">正在根据修改意见重新整理…<p>${escapeHTML(job.opinion)}</p><span class="small">可以继续处理其他组，结果会自动更新。</span></div>`;
   for(const j of (b.feedback||[]).filter(j=>j.status==='failed'))html+=`<div class="panel soft"><strong>重新整理未完成</strong><p>${escapeHTML(j.error)}</p><p>你的意见：${escapeHTML(j.opinion)}</p><button data-feedback-retry="${j.id}" data-batch="${b.id}" class="secondary">重试</button></div>`;
   html+=rows.map(r=>`<article class="review-row"><input type="checkbox" data-review-select="${r.id}" data-batch="${b.id}" aria-label="选择${escapeHTML(r.name)}" ${r.selected?'checked':''} ${reviewEditable(b)?'':'disabled'}><img src="/photos/${escapeHTML(r.photos[0])}" alt="${escapeHTML(r.name)}" loading="lazy"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>${r.photos.length} 张照片 · ${escapeHTML(pathName(r.location_id))}</p><small>${job?'重新整理中':r.feedback_history?.length?'新建议待核对':escapeHTML(r.category||'待核对')} · ${escapeHTML(quantityText(r))}</small></div><button class="text-button" data-review-open="${r.id}" data-batch="${b.id}">核对 ›</button></article>`).join('');
@@ -38,6 +42,7 @@ function renderReviewList(){
  for(const button of document.querySelectorAll('[data-review-open]'))button.onclick=()=>openReview(button.dataset.batch,button.dataset.reviewOpen);
  for(const button of document.querySelectorAll('[data-existing-item]'))button.onclick=async()=>{try{await refresh();if(items.some(i=>i.id===button.dataset.existingItem))await openItem(button.dataset.existingItem);else toast('该记录已变化，请刷新');}catch(e){toast(e.message);}};
  for(const button of document.querySelectorAll('[data-manual]'))button.onclick=async()=>{try{await api('/api/batches/'+button.dataset.manual+'/manual',{method:'POST'});await loadBatchList();}catch(e){batchMessage(e.message);}};
+ for(const button of document.querySelectorAll('[data-batch-retry]'))button.onclick=async()=>{button.disabled=true;try{await api('/api/batches/'+button.dataset.batchRetry+'/retry',{method:'POST'});await loadBatchList();}catch(e){button.disabled=false;batchMessage(e.message);}};
  for(const button of document.querySelectorAll('[data-feedback-retry]'))button.onclick=()=>{const b=reviewBatches.find(b=>b.id===button.dataset.batch),j=b.feedback.find(j=>j.id===button.dataset.feedbackRetry);openFeedback(b,j.candidate_ids,j.opinion);};
  renderReviewActions();
 }
