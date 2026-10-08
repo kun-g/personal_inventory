@@ -55,7 +55,7 @@ uv pip install --python .venv/bin/python -r requirements.lock.txt
 
 导入先预览再执行；空位置进入未定位，所有历史条目待复核。原文件只读，完整原文保存在本地数据库，不会被后续重复导入覆盖。恢复只允许写入全新目录。备份包含原照片、预览图及一致数据库快照，不包含访问口令和会话密钥；恢复后首次运行会生成新口令。
 
-数据目录默认权限为仅当前系统用户访问，且被 Git 忽略。上传照片保留原文件，预览图自动缩小并校正方向。照片识别会将预览图经代理 `api.concertcalendar.cloud` 发送给云端 Claude 模型，不发送原图。
+数据目录默认权限为仅当前系统用户访问，且被 Git 忽略。上传照片保留原文件，预览图自动缩小并校正方向。照片识别默认经代理 `https://api.concertcalendar.cloud`（可由 `INVENTORY_ANTHROPIC_BASE_URL` 更改）发给云端 Claude；图片使用预览图，不发送原图。重新整理还会发送修改意见与所选候选信息，详见下方“云端 AI 识别”。
 
 ## 分类与存量归一
 
@@ -93,13 +93,15 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 
 新登记且身份为“待确认”的物品自动排队识别；旧记录在“找东西 → 点开物品 → 识别照片”手动启动。候选包含名称、类别、可读型号、证据、可能用途及不确定点。点击“填入编辑表单”，核对后“保存修改”；需要时手动将身份改为“已人工确认”。不会自动更改数量、位置、可用状态或拆分混装物品。
 
-单件识别、批量整理和按修改意见重新整理共用 Anthropic Messages API（`POST /v1/messages`），默认模型为 `claude-sonnet-5-5`。只发送已缩小、方向校正的 JPEG 预览图；照片内容会经代理 `https://api.concertcalendar.cloud` 发给 Claude。识别失败不影响库存保存；任务持久化到 SQLite，服务重启后继续排队，已有失败与重试机制保持不变。
+单件识别、批量整理和按修改意见重新整理共用 Anthropic Messages API（`POST /v1/messages`），默认模型为 `claude-sonnet-5-5`。图片发送已缩小、方向校正的 JPEG 预览，不发原图；请求还包含识别提示词。默认经代理 `https://api.concertcalendar.cloud`（可由 `INVENTORY_ANTHROPIC_BASE_URL` 更改）发给云端 Claude。按修改意见重新整理时，还会发送修改意见和所选候选的完整 JSON，包括名称、型号、类别、备注、数量等字段，以及位置/照片标识和反馈历史。
+
+识别失败不影响库存保存；任务持久化到 SQLite，服务重启后继续排队。缺少密钥、无效地址、重定向、不可重试的 HTTP 4xx 或图片总量过大时直接标记失败，可修正后手动重试；连接失败、超时、HTTP 408/429/5xx 等临时错误沿用批量最多三次尝试。发送前限制所有图片 base64 数据合计不超过 20 MiB，超出时提示减少照片数量。
 
 配置使用应用专用环境变量：
 
 | 变量 | 用途 |
 | --- | --- |
-| `INVENTORY_ANTHROPIC_BASE_URL` | API 根地址，默认 `https://api.concertcalendar.cloud`，不包含 `/v1/messages` |
+| `INVENTORY_ANTHROPIC_BASE_URL` | API 根地址，默认 `https://api.concertcalendar.cloud`，不包含 `/v1/messages`；远程地址必须为 HTTPS，HTTP 仅限 localhost/127.0.0.1/::1 本机调试；不跟随重定向 |
 | `INVENTORY_ANTHROPIC_API_KEY` | 必填，启动时从 1Password 注入 |
 | `INVENTORY_VISION_MODEL` | 可选，覆盖默认模型 `claude-sonnet-5-5` |
 
@@ -140,4 +142,4 @@ op run --env-file .inventory.secrets.env -- .venv/bin/python app.py --port "$INV
 
 通过 Orca 创建 worktree 时，`orca.yaml` 的 setup 钩子运行 `scripts/worktree_setup.sh`：从主 checkout 写时复制一份 `data/` 快照，软链接 `.venv`，并在被 Git 忽略的 `.inventory.env` 中分配一个固定端口（从 8766 起，跳过其他 worktree 已认领或正在监听的端口）。`start.command` 读取该端口，主 checkout 仍为 8765。快照不会与主干同步，需要刷新时删除 worktree 内的 `data/` 后重新运行脚本。不用 Orca 时可手动执行 `scripts/worktree_setup.sh <主 checkout> <worktree>`。
 
-setup 钩子还会复制主 checkout 的 `.inventory.secrets.env`（仅包含 `op://` 引用），目标已有文件时保留原配置，不复制或落盘解密后的密钥。自动测试使用临时数据目录和假的 HTTP 响应，不调用真实模型；云端连通性实测应单独通过 `op run` 发送合成图片，不使用库存照片。
+setup 钩子还会复制主 checkout 的 `.inventory.secrets.env`（仅包含 `op://` 引用）并保留文件权限；只在目标 worktree 已将该文件加入 Git 忽略规则时复制，否则提示并跳过。目标已有文件时保留原配置，不复制或落盘解密后的密钥。自动测试使用临时数据目录和假的 HTTP 响应，不调用真实模型；云端连通性实测应单独通过 `op run` 发送合成图片，不使用库存照片。

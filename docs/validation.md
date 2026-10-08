@@ -189,3 +189,15 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `zsh -n start.command scripts/worktree_setup.sh` 通过。在临时目录用假 `op` 和假 Python 检查无引用文件时直接启动、有文件时 `op run --env-file` 注入、worktree 端口及 `--reload` 传递、缺少 `op` 时明确失败；setup 验证引用文件复制、已有配置不覆盖及带空格路径。
 - 真实 API 仅调用一次：2026-10-09 02:18:48（Asia/Singapore），通过 `op run --env-file .inventory.secrets.env` 执行 `vision_json`。输入为 Pillow 合成的 640×480 白底蓝色正方形，经 `render_preview` 转为 JPEG；模型 `claude-sonnet-5-5` 用时 1.52 秒，返回 `{"background_color":"white","shape":"square","shape_color":"blue"}`，JSON 校验成功。结果仅验证调用链路，不评估库存识别效果；记录在本地忽略文件 `artifacts/issue3-live-result.json`。
 - 未读取或发送库存照片，未连接 `127.0.0.1:8765`，未改动真实库存。`.inventory.secrets.env` 仅含指定 `op://` 引用且已确认被 Git 忽略；解密后的密钥没有写入文件、日志或提交。
+
+
+## 2026-10-09 PR #10 评审修订
+
+以下更新上一节中的批量错误重试规则和发送内容说明；原合成图片实测记录保留，本轮没有再次调用真实 API。
+
+- 清单 1–3：识别等待态、旧录入侧栏和详情固定说明均改为云端预览识别；新增前端断言，禁止 `static/` 出现旧的本机模型文案。通过禁用重定向的 urllib opener 拒绝所有 3xx，不把密钥带到第二个地址；README、设计和交互决策文档写明可配置的默认代理，以及重新整理会发送修改意见、完整候选 JSON（名称、型号、类别、备注、位置/照片标识、反馈历史等）。候选裁剪按评审约定留到后续，不改提示词或接口。
+- 清单 4–7：远程地址只接受 HTTPS，HTTP 仅限 localhost/127.0.0.1/::1；读取照片前完成地址校验。关闭 HTTPError 响应，统一处理 OSError/HTTPException（包括连接重置、SSL 和不完整读取）。图片 base64 合计限制为 20 MiB。配置、重定向、体积和永久 HTTP 4xx 错误不可自动重试；408/429/5xx 与连接错误保持最多三次尝试。`batches.py` 本轮只改一行重试判断。
+- 清单 8–9：缺少 `op` 时先报错并等待回车，不先打印访问地址；复制引用文件前检查目标 Git 忽略规则，不忽略则警告跳过，复制使用 `cp -p`。临时目录的假 `op`/Python 验证了未忽略时不复制、忽略后复制且保留 0600、保留既有文件、缺少 CLI 的输出顺序与回车退出、直接启动和注入路径的端口/参数。
+- `.venv/bin/python -m pytest -q`：188 项通过；`node --test tests/`：15 项通过。新增测试在真实 urllib 重定向处理链下替换底层响应，覆盖跨主机、HTTPS→HTTP 和同主机的 3xx，均只有一次请求且关闭响应；还覆盖协议、base64 总量边界、读取失败、HTTP 重试分类和批量手动恢复。pytest 拦截 `_open` 及底层 HTTP 连接，意外外连会使测试失败。
+- 两个浏览器脚本均通过（隔离临时库、假识别器）。旧版 smoke 首次在二维码图片可见但尚未完成加载时失败，补充等待 `img.complete` 后重跑通过，仍保留 naturalWidth 验证；未改产品二维码逻辑。日志保留在 `artifacts/fix10-browser-smoke.log`、`artifacts/fix10-browser-smoke-retry.log` 与 `artifacts/fix10-browser-batch.log`。
+- 已合并最新 `origin/main`（b983815）；shell 语法检查、`git diff --check` 通过。9 项清单均已处理，没有因 PR #9 跳过的项目。本轮没有使用真实库存照片、修改真实库存或连接 127.0.0.1:8765。

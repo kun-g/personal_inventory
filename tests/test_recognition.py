@@ -1,7 +1,11 @@
 import base64
 import io
 import json
+import ssl
+from email.message import Message
+from http.client import IncompleteRead, RemoteDisconnected
 from urllib.error import HTTPError, URLError
+from urllib.response import addinfourl
 
 import pytest
 
@@ -53,7 +57,7 @@ def test_anthropic_request_uses_only_inventory_configuration(tmp_path, monkeypat
             {'type': 'text', 'text': '```json\n{"items":'},
             {'type': 'text', 'text': ' []}\n```'}]})
 
-    monkeypatch.setattr(recognition.urllib.request, 'urlopen', fake)
+    monkeypatch.setattr(recognition, '_open', fake)
     assert recognition.vision_json(paths, '测试提示词', 5000) == {'items': []}
     assert len(calls) == 1
 
@@ -63,8 +67,9 @@ def test_missing_or_unresolved_key_never_uses_shell_key(monkeypatch, key):
     monkeypatch.setenv('ANTHROPIC_API_KEY', 'wrong-shell-key')
     if key is not None:
         monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', key)
-    with pytest.raises(recognition.ModelCallError, match='INVENTORY_ANTHROPIC_API_KEY'):
+    with pytest.raises(recognition.ModelCallError, match='INVENTORY_ANTHROPIC_API_KEY') as caught:
         recognition.vision_json([], 'prompt')
+    assert caught.value.retryable is False
 
 
 @pytest.mark.parametrize('error, expected', [
@@ -80,7 +85,7 @@ def test_http_errors_are_actionable_without_provider_details(monkeypatch, error,
     def fail(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(recognition.urllib.request, 'urlopen', fail)
+    monkeypatch.setattr(recognition, '_open', fail)
     with pytest.raises(recognition.ModelCallError, match=expected) as caught:
         recognition.vision_json([], 'prompt')
     assert 'private' not in str(caught.value)
@@ -91,15 +96,119 @@ def test_http_errors_are_actionable_without_provider_details(monkeypatch, error,
     b'{"content": []}', b'{"content": [{"type": "text", "text": null}]}'])
 def test_malformed_api_response_fails_clearly(monkeypatch, raw):
     monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
-    monkeypatch.setattr(recognition.urllib.request, 'urlopen', lambda *a, **kw: io.BytesIO(raw))
+    monkeypatch.setattr(recognition, '_open', lambda *a, **kw: io.BytesIO(raw))
     with pytest.raises(recognition.ModelCallError, match='云端识别响应'):
         recognition.vision_json([], 'prompt')
 
 
 def test_non_json_model_text_keeps_existing_diagnostics(monkeypatch):
     monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
-    monkeypatch.setattr(recognition.urllib.request, 'urlopen', lambda *a, **kw:
+    monkeypatch.setattr(recognition, '_open', lambda *a, **kw:
         response({'content': [{'type': 'text', 'text': 'not JSON'}]}))
     with pytest.raises(recognition.ModelOutputError) as caught:
         recognition.vision_json([], 'prompt')
     assert caught.value.raw == 'not JSON'
+
+
+@pytest.mark.parametrize('code', [300, 301, 302, 303, 304, 307, 308, 399])
+@pytest.mark.parametrize('target', ['https://other.invalid/messages',
+    'http://other.invalid/messages', 'https://api.concertcalendar.cloud/other'])
+def test_redirect_never_sends_a_second_request(monkeypatch, isolated_vision_http, code, target):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    # Exercise the production opener/redirect handlers, faking only the wire response.
+    monkeypatch.setattr(recognition, '_open', isolated_vision_http)
+    calls, bodies = [], []
+
+    def fake(handler, request):
+        calls.append(request)
+        headers = Message(); headers['Location'] = target
+        body = io.BytesIO(b'private provider details'); bodies.append(body)
+        reply = addinfourl(body, headers, request.full_url, code)
+        reply.msg = 'Redirect'
+        return reply
+
+    monkeypatch.setattr(recognition.urllib.request.HTTPSHandler, 'https_open', fake)
+    monkeypatch.setattr(recognition.urllib.request.HTTPHandler, 'http_open', fake)
+    with pytest.raises(recognition.ModelCallError, match='地址发生重定向，已拒绝发送') as caught:
+        recognition.vision_json([], 'prompt')
+    assert caught.value.retryable is False
+    assert len(calls) == 1
+    assert calls[0].full_url == 'https://api.concertcalendar.cloud/v1/messages'
+    assert calls[0].get_header('X-api-key') == 'test-key'
+    assert all(body.closed for body in bodies)
+
+
+@pytest.mark.parametrize('base', ['http://remote.invalid', 'ftp://remote.invalid',
+    'file:///tmp/model', 'remote.invalid', 'https://', 'http://localhost.remote.invalid', 'https://[broken'])
+def test_insecure_or_invalid_base_fails_before_reading_photos(monkeypatch, tmp_path, base):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_BASE_URL', base)
+    with pytest.raises(recognition.ModelCallError, match='必须使用 https') as caught:
+        recognition.vision_json([tmp_path/'must-not-be-read.jpg'], 'prompt')
+    assert caught.value.retryable is False
+
+
+@pytest.mark.parametrize('base', ['https://remote.invalid', 'http://localhost:19876',
+    'http://127.0.0.1:19876', 'http://[::1]:19876'])
+def test_https_and_loopback_http_configuration_allowed(monkeypatch, base):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_BASE_URL', base)
+    calls = []
+
+    def fake(req, timeout):
+        calls.append(req.full_url)
+        return response({'content': [{'type': 'text', 'text': '{}'}]})
+
+    monkeypatch.setattr(recognition, '_open', fake)
+    assert recognition.vision_json([], 'prompt') == {}
+    assert calls == [base+'/v1/messages']
+
+
+@pytest.mark.parametrize('code, retryable', [(400, False), (401, False), (403, False),
+    (404, False), (408, True), (413, False), (429, True), (500, True), (503, True)])
+def test_http_error_closes_response_and_classifies_retry(monkeypatch, code, retryable):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    body = io.BytesIO(b'private provider details')
+
+    def fail(*args, **kwargs):
+        raise HTTPError('https://private.invalid', code, 'private', {}, body)
+
+    monkeypatch.setattr(recognition, '_open', fail)
+    with pytest.raises(recognition.ModelCallError, match=f'HTTP {code}') as caught:
+        recognition.vision_json([], 'prompt')
+    assert caught.value.retryable is retryable
+    assert body.closed
+    assert 'private' not in str(caught.value)
+
+
+@pytest.mark.parametrize('error', [IncompleteRead(b'private'), RemoteDisconnected('private'),
+    ConnectionResetError('private'), ssl.SSLError('private')])
+def test_response_read_failure_becomes_retryable_network_error(monkeypatch, error):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+
+    class BrokenResponse(io.BytesIO):
+        def read(self, *args):
+            raise error
+
+    body = BrokenResponse()
+    monkeypatch.setattr(recognition, '_open', lambda *a, **kw: body)
+    with pytest.raises(recognition.ModelCallError, match='连接失败或超时') as caught:
+        recognition.vision_json([], 'prompt')
+    assert caught.value.retryable is True
+    assert body.closed
+    assert 'private' not in str(caught.value)
+
+
+def test_image_size_limit_counts_base64_across_all_photos(monkeypatch, tmp_path):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    paths = [tmp_path/'one.preview.jpg', tmp_path/'two.preview.jpg']
+    for path in paths:
+        path.write_bytes(b'abc')  # Three raw bytes become four base64 bytes.
+    monkeypatch.setattr(recognition, 'MAX_ENCODED_IMAGE_BYTES', 7)
+    with pytest.raises(recognition.ModelCallError, match='照片总量过大') as caught:
+        recognition.vision_json(paths, 'prompt')
+    assert caught.value.retryable is False
+    monkeypatch.setattr(recognition, 'MAX_ENCODED_IMAGE_BYTES', 8)
+    monkeypatch.setattr(recognition, '_open', lambda *a, **kw:
+        response({'content': [{'type': 'text', 'text': '{}'}]}))
+    assert recognition.vision_json(paths, 'prompt') == {}

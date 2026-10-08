@@ -260,7 +260,7 @@ def test_cloud_paths_send_only_resized_oriented_previews(app, client, location, 
         calls.append(body)
         return io.BytesIO(json.dumps({'content': [{'type': 'text', 'text': json.dumps(single if len(calls) == 1 else group)}]}).encode())
 
-    monkeypatch.setattr(recognition.urllib.request, 'urlopen', fake)
+    monkeypatch.setattr(recognition, '_open', fake)
     item = dict(id=uid(), operation_id=uid(), name='待识别', location_id=location,
                 precision='unknown', unit='件', photos=[pid])
     saved = client.post('/api/items', json=item, headers=H).json
@@ -300,12 +300,11 @@ def test_missing_cloud_key_fails_all_jobs_without_losing_saved_data(app, client,
         'location_id': location, 'source_item_id': p['id']}, headers=H)
     assert created.status_code == 201
     batch = created.json
-    for attempt in range(3):
-        assert app.run_batch_job()
-        with app.app_context(), app.db():
-            app.db().execute('UPDATE batches SET retry_at=0 WHERE id=?', (batch['id'],))
+    assert app.run_batch_job()
     batch = client.get('/api/batches/'+batch['id']).json
     assert batch['status'] == 'failed' and 'INVENTORY_ANTHROPIC_API_KEY' in batch['error']
+    assert batch['attempts'] == 1 and batch['retry_at'] is None
+    assert not app.run_batch_job()
     batch = client.post('/api/batches/'+batch['id']+'/manual', headers=H).json
     original_candidates = batch['candidates']
     result = client.post('/api/batches/'+batch['id']+'/feedback', json={
@@ -319,6 +318,44 @@ def test_missing_cloud_key_fails_all_jobs_without_losing_saved_data(app, client,
     assert result['feedback'][0]['opinion'] == '请重试'
     assert result['candidates'] == original_candidates
     assert client.get('/api/items').json == [saved]
+
+
+@pytest.mark.parametrize('code, attempts', [(400, 1), (401, 1), (403, 1), (408, 3), (429, 3), (503, 3)])
+def test_batch_cloud_error_retry_policy_and_manual_recovery(app, client, location, monkeypatch, code, attempts):
+    from urllib.error import HTTPError
+    import recognition
+
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    pid = photo(client)[0]
+    batch = client.post('/api/batches', json={'id': uid(), 'photos': [pid], 'location_id': location}, headers=H).json
+    calls = []
+    recovered = False
+
+    def fake(req, timeout):
+        calls.append(req)
+        if not recovered:
+            raise HTTPError(req.full_url, code, 'private', {}, io.BytesIO(b'private'))
+        groups = {'items': [dict(name='卡片', category='其他', model='', notes='', photo_indices=[1])]}
+        return io.BytesIO(json.dumps({'content': [{'type': 'text', 'text': json.dumps(groups)}]}).encode())
+
+    monkeypatch.setattr(recognition, '_open', fake)
+    for attempt in range(1, attempts+1):
+        assert app.run_batch_job()
+        batch = client.get('/api/batches/'+batch['id']).json
+        assert batch['attempts'] == attempt and len(calls) == attempt
+        assert batch['status'] == ('retrying' if attempt < attempts else 'failed')
+        assert f'HTTP {code}' in batch['error'] and 'private' not in batch['error']
+        assert not app.run_batch_job()
+        if attempt < attempts:
+            with app.app_context(), app.db():
+                app.db().execute('UPDATE batches SET retry_at=0 WHERE id=?', (batch['id'],))
+    assert batch['retry_at'] is None and batch['photos'] == [pid] and batch['candidates'] == []
+    assert client.get('/api/items').json == []
+    recovered = True
+    assert client.post('/api/batches/'+batch['id']+'/retry', headers=H).status_code == 202
+    assert app.run_batch_job()
+    assert client.get('/api/batches/'+batch['id']).json['status'] == 'ready'
+    assert len(calls) == attempts+1
 
 
 def test_photo_save_independent_of_processing_and_recoverable(app, client, location, tmp_path):
