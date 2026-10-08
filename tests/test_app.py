@@ -475,3 +475,34 @@ def test_imported_photo_links_existing_and_explicit_split_preserves_parent(app,c
     assert client.post('/api/batches/'+split['id']+'/commit',json={'version':split['version'],'operation_id':uid(),'candidates':[row]},headers=H).status_code==200
     assert len(client.get('/api/items').json)==2
     assert client.get('/api/batches/'+bid).json['candidates']==[]
+
+
+def test_grouping_tolerates_bare_list_and_keeps_partial_results(app,client,location,monkeypatch):
+    import batches
+    from recognition import ModelOutputError
+    ids=[]
+    for color in [(10,20,30),(40,50,60),(70,80,90)]:
+        image=io.BytesIO();Image.new('RGB',(80,60),color).save(image,'PNG')
+        ids.append(client.post('/api/photos',data={'photo':(io.BytesIO(image.getvalue()),'p.png')},headers=H).json['id'])
+    while app.run_photo_job():pass
+    calls=[]
+    # Real failure shape from the local model: correct grouping, but a bare array instead of {"items":[...]}.
+    monkeypatch.setattr(batches,'vision_json',lambda paths,prompt,tokens:calls.append(len(paths)) or [dict(name='读卡器',model='',category='工具',notes='正反面与包装',photo_indices=[1,2,3])])
+    bid=uid();client.post('/api/batches',json={'id':bid,'photos':ids,'location_id':location},headers=H)
+    assert app.run_batch_job()
+    b=client.get('/api/batches/'+bid).json
+    assert b['status']=='ready' and [r['photos'] for r in b['candidates']]==[ids]
+    assert calls==[3]
+    # One usable group survives; an invalid row and an uncovered photo become one explicit ungrouped row.
+    monkeypatch.setattr(batches,'vision_json',lambda *a:{'items':[dict(name='板',model='',category='',notes='',photo_indices=[1]),dict(name='坏',photo_indices=[9])]})
+    with app.app_context():rows=batches.recognize_groups([app.config['DATA_DIR']/'photos'/p for p in ids])
+    assert [(r['name'],r['photo_indices']) for r in rows]==[('板',[1]),('未分组照片',[2,3])]
+    log=(app.config['DATA_DIR']/'model-output.jsonl').read_text().splitlines()
+    assert '未被归组' in json.loads(log[-1])['reason']
+    # Nothing usable or unparseable output is still a failure (batch retry handles it), with raw text kept locally.
+    monkeypatch.setattr(batches,'vision_json',lambda *a:{'items':[dict(name='坏',photo_indices=[])]})
+    with app.app_context(),pytest.raises(ValueError):batches.recognize_groups([app.config['DATA_DIR']/'photos'/ids[0]])
+    def garbled(*a):raise ModelOutputError('{"items":[')
+    monkeypatch.setattr(batches,'vision_json',garbled)
+    with app.app_context(),pytest.raises(ValueError):batches.recognize_groups([app.config['DATA_DIR']/'photos'/ids[0]])
+    assert json.loads((app.config['DATA_DIR']/'model-output.jsonl').read_text().splitlines()[-1])['raw']=='{"items":['
