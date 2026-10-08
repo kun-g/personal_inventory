@@ -117,9 +117,8 @@ def install(app, validate_item, item_dict, now):
     @app.get('/api/batches/<bid>')
     def detail(bid):return jsonify(public(get(bid)))
 
-    @app.post('/api/batches')
-    def create():
-        b=request.get_json() or {}
+    def create_in_transaction(conn, b):
+        """Caller owns the transaction, including any operation receipt."""
         try:bid=str(uuid.UUID(b.get('id','')))
         except (ValueError,TypeError,AttributeError):abort(400,'批次编号无效')
         photos=b.get('photos');loc=b.get('location_id');source=b.get('source_item_id')
@@ -129,18 +128,26 @@ def install(app, validate_item, item_dict, now):
         if source is not None:
             parent=app.db().execute('SELECT * FROM items WHERE id=?',(source,)).fetchone() if isinstance(source,str) else None
             if not parent or not set(photos).issubset(json.loads(parent['photos'])):abort(400,'来源物品或照片无效')
-        with app.db():
-            app.db().execute('BEGIN IMMEDIATE')
-            old=app.db().execute('SELECT * FROM batches WHERE id=?',(bid,)).fetchone()
-            if old:
-                if json.loads(old['photos'])!=photos or old['location_id']!=loc or old['source_item_id']!=source:abort(409,'该批次已提交，请重新打开')
-                return jsonify(public(old))
-            for prior in app.db().execute('SELECT * FROM batches ORDER BY created_at'):
-                if set(photos)==set(json.loads(prior['photos'])) and prior['source_item_id']==source:
-                    return jsonify(public(prior))
-            app.db().execute('INSERT INTO batches(id,photos,location_id,status,created_at,updated_at,source_item_id) VALUES(?,?,?,?,?,?,?)',(bid,json.dumps(photos),loc,'queued',now(),now(),source))
+        old=conn.execute('SELECT * FROM batches WHERE id=?',(bid,)).fetchone()
+        if old:
+            if json.loads(old['photos'])!=photos or old['location_id']!=loc or old['source_item_id']!=source:abort(409,'该批次已提交，请重新打开')
+            return public(old), False
+        for prior in conn.execute('SELECT * FROM batches ORDER BY created_at'):
+            if set(photos)==set(json.loads(prior['photos'])) and prior['source_item_id']==source:
+                return public(prior), False
+        conn.execute('INSERT INTO batches(id,photos,location_id,status,created_at,updated_at,source_item_id) VALUES(?,?,?,?,?,?,?)',(bid,json.dumps(photos),loc,'queued',now(),now(),source))
         wake.set()
-        return jsonify(public(get(bid))),201
+        return public(get(bid)), True
+
+    @app.post('/api/batches')
+    def create():
+        conn = app.db()
+        with conn:
+            conn.execute('BEGIN IMMEDIATE')
+            result, created = create_in_transaction(conn, request.get_json() or {})
+        return jsonify(result), 201 if created else 200
+
+    app.create_batch_in_transaction = create_in_transaction
 
     @app.post('/api/batches/<bid>/retry')
     def retry_batch(bid):
@@ -183,6 +190,27 @@ def install(app, validate_item, item_dict, now):
         if not set(saved).issubset(seen):abort(400,'已入库条目不能从批次删除')
         return checked
 
+    def commit_rows(conn, rows, existing_links, reason='批量整理后确认入库'):
+        """Insert selected candidates and their history inside the caller's transaction."""
+        selected = [r for r in rows if r['selected'] and not r['saved']]
+        for r in selected:
+            if conn.execute('SELECT 1 FROM items WHERE id=?', (r['id'],)).fetchone():
+                abort(409, '候选编号已使用')
+        for r in selected:
+            if all(p in existing_links for p in r['photos']):
+                abort(409, '照片已关联库存，请打开已有物品，避免重复入库')
+            fields = validate_item(r)
+            names = ','.join(fields)
+            slots = ','.join('?' for _ in fields)
+            conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{slots},?,?)',
+                         (r['id'], *fields.values(), now(), now()))
+            item = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (r['id'],)).fetchone())
+            conn.execute('INSERT INTO history(item_id,after_json,reason,created_at) VALUES(?,?,?,?)',
+                         (r['id'], json.dumps(item), reason, now()))
+            r.update(saved=True, selected=False)
+
+    app.commit_batch_rows = commit_rows
+
     @app.put('/api/batches/<bid>')
     def save_draft(bid):return save(bid,False)
 
@@ -209,14 +237,8 @@ def install(app, validate_item, item_dict, now):
             if any(j['status'] in ('queued','running') for j in b['feedback']):abort(409,'这一组正在重新整理，请等待结果后再保存')
             rows=validate_candidates(b,payload.get('candidates'))
             if commit and not any(r['selected'] and not r['saved'] for r in rows):abort(400,'请先勾选要入库的候选')
-            for r in rows:
-                if not commit or not r['selected'] or r['saved']:continue
-                if all(p in b['existing_links'] for p in r['photos']):abort(409,'照片已关联库存，请打开已有物品，避免重复入库')
-                fields=validate_item(r);names=','.join(fields);slots=','.join('?' for _ in fields)
-                conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{slots},?,?)',(r['id'],*fields.values(),now(),now()))
-                item=item_dict(conn.execute('SELECT * FROM items WHERE id=?',(r['id'],)).fetchone())
-                conn.execute('INSERT INTO history(item_id,after_json,reason,created_at) VALUES(?,?,?,?)',(r['id'],json.dumps(item),'批量整理后确认入库',now()))
-                r['saved']=True;r['selected']=False
+            if commit:
+                commit_rows(conn, rows, b['existing_links'])
             conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',(json.dumps(rows),now(),bid))
             result=public(get(bid))
             if commit:conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',(op,'batch_commit',bid,digest,json.dumps(result),now()))

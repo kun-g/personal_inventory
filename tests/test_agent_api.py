@@ -133,3 +133,84 @@ def test_agent_recognition_receipt(app, client, location):
     assert client.post(path, json={**args, 'operation_id': uid()}, headers=H).json['id'] == result.json['id']
     with app.app_context():
         assert app.db().execute('SELECT count(*) FROM recognition_jobs').fetchone()[0] == 1
+
+
+def test_agent_candidate_id_collision_is_structured_and_atomic(app, client, location):
+    data = payload(client, location)
+    batch = client.post('/api/batches', json={'id': uid(), 'photos': data['photos'], 'location_id': location}, headers=H).json
+    app.config['GROUP_RECOGNIZER'] = lambda paths: [dict(name='A', photo_indices=[1]), dict(name='B', photo_indices=[1])]
+    assert app.run_batch_job()
+    batch = client.get('/api/batches/' + batch['id']).json
+    ids = [r['id'] for r in batch['candidates']]
+    existing = client.post('/api/items', json={**data, 'id': ids[1]}, headers=H).json
+    args = dict(version=batch['version'], candidate_ids=ids, operation_id=uid(), reason='核对')
+    result = client.post('/api/agent/batches/' + batch['id'] + '/commit', json=args, headers=H)
+    assert result.status_code == 409 and result.json['error'] == '候选编号已使用'
+    assert client.get('/api/items').json == [existing]
+    assert client.get('/api/batches/' + batch['id']).json['version'] == batch['version']
+    assert client.get('/api/agent/operations/' + args['operation_id']).status_code == 404
+
+
+def test_agent_collect_receipt_tracks_existing_batch(client, location):
+    data = payload(client, location)
+    batch = client.post('/api/batches', json={'id': uid(), 'photos': data['photos'], 'location_id': location}, headers=H).json
+    args = dict(id=uid(), operation_id=uid(), photos=data['photos'], location_id=location,
+                reason='收集照片', note='  原样保留\n', photo_notes={data['photos'][0]: '特写'})
+    result = client.post('/api/agent/batches', json=args, headers=H)
+    assert result.status_code == 200 and result.json['id'] == batch['id']
+    assert client.post('/api/agent/batches', json=args, headers=H).json == result.json
+    receipt = client.get('/api/agent/operations/' + args['operation_id']).json
+    assert receipt == {'kind': 'agent_collect', 'result': result.json}
+    assert client.post('/api/agent/batches', json={**args, 'note': '不同请求'}, headers=H).status_code == 409
+    assert len(client.get('/api/batches').json) == 1
+
+
+def test_agent_collect_rolls_back_batch_if_receipt_fails(app, client, location):
+    data = payload(client, location)
+    args = dict(id=uid(), operation_id=uid(), photos=data['photos'], location_id=location, reason='收集照片')
+    with app.app_context():
+        app.db().execute("CREATE TRIGGER reject_receipt BEFORE INSERT ON operations BEGIN SELECT RAISE(ABORT, 'test receipt failure'); END")
+        app.db().commit()
+    assert client.post('/api/agent/batches', json=args, headers=H).status_code == 409
+    assert client.get('/api/batches').json == []
+
+
+def test_recognition_shared_enqueue_wakes_and_keeps_transaction(monkeypatch, tmp_path):
+    import threading
+    from unittest.mock import Mock
+    from app import create_app
+    events = []
+    real_event = threading.Event
+    def event():
+        value = real_event()
+        value.set = Mock(wraps=value.set)
+        events.append(value)
+        return value
+    monkeypatch.setattr('recognition.threading.Event', event)
+    application = create_app(tmp_path / 'data', testing=True)
+    browser = application.test_client()
+    with browser.session_transaction() as session:
+        session['authenticated'] = True
+    loc = uid()
+    browser.post('/api/locations', json={'id': loc, 'name': '测试', 'code': 'TEST'}, headers=H)
+    data = {**payload(browser, loc), 'identity': 'confirmed'}
+    browser.post('/api/items', json=data, headers=H)
+    for value in events:
+        value.set.reset_mock()
+    args = {'operation_id': uid(), 'reason': '识别'}
+    assert browser.post(f"/api/agent/items/{data['id']}/recognition", json=args, headers=H).status_code == 202
+    assert sum(value.set.call_count for value in events) == 1
+    # The helper does not commit the caller's transaction.
+    with application.app_context():
+        conn = application.db()
+        conn.execute('BEGIN IMMEDIATE')
+        conn.execute('UPDATE items SET version=version+1 WHERE id=?', (data['id'],))
+        job = application.enqueue_recognition_in_transaction(conn, data['id'])
+        conn.rollback()
+        assert not conn.execute('SELECT 1 FROM recognition_jobs WHERE id=?', (job['id'],)).fetchone()
+    for value in events:
+        value.set.reset_mock()
+    legacy = {**data, 'id': uid(), 'operation_id': uid()}
+    browser.post('/api/items', json=legacy, headers=H)
+    assert browser.post(f"/api/items/{legacy['id']}/recognition", headers=H).status_code == 202
+    assert sum(value.set.call_count for value in events) == 1

@@ -39,6 +39,10 @@ def photo_bytes(color='green'):
     return stream.getvalue()
 
 
+def upload(client, source):
+    return anyio.run(client.upload, source)
+
+
 def test_configuration_priority_and_checkout_anchor(tmp_path, monkeypatch):
     # Only resolve the fallback string: no connection is made.
     assert configuration(tmp_path, {}) == ('http://127.0.0.1:8765', tmp_path / 'data')
@@ -67,13 +71,13 @@ def test_login_http_only_and_image_upload(tmp_path, monkeypatch, no_auth):
     raw = photo_bytes()
     file = tmp_path / 'photo.png'
     file.write_bytes(raw)
-    photo_id = client.upload(PhotoSource(path=str(file)))
-    assert client.upload(PhotoSource(base64=base64.b64encode(raw).decode())) == photo_id
-    assert client.upload(PhotoSource(base64='data:image/png;base64,' + base64.b64encode(raw).decode())) == photo_id
-    assert client.upload(PhotoSource(photo_id=photo_id)) == photo_id
+    photo_id = upload(client, PhotoSource(path=str(file)))
+    assert upload(client, PhotoSource(base64=base64.b64encode(raw).decode())) == photo_id
+    assert upload(client, PhotoSource(base64='data:image/png;base64,' + base64.b64encode(raw).decode())) == photo_id
+    assert upload(client, PhotoSource(photo_id=photo_id)) == photo_id
     for kwargs in [{'base64': '%wrong'}, {'path': 'relative.png'}, {'photo_id': '../x'}, {'path': '/does/not/exist'}]:
         with pytest.raises(InventoryError):
-            client.upload(PhotoSource(**kwargs))
+            upload(client, PhotoSource(**kwargs))
     for kwargs in [{}, {'path': str(file), 'url': 'https://example.test/p.png'}]:
         with pytest.raises(ValueError):
             PhotoSource(**kwargs)
@@ -86,16 +90,18 @@ def test_photo_url_uses_separate_session_and_bounds(tmp_path, monkeypatch):
         requests.append(request)
         assert 'cookie' not in request.headers and 'origin' not in request.headers
         return httpx.Response(200, content=photo_bytes())
-    real_client = httpx.Client
+    real_client = httpx.AsyncClient
     app = create_app(tmp_path / 'data', testing=True)
     inventory = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
     inventory.login()
-    monkeypatch.setattr('inventory_mcp.httpx.Client', lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
-    assert inventory.upload(PhotoSource(url='https://photos.example.test/photo.png')).endswith('.preview.jpg')
+    monkeypatch.setattr('inventory_mcp.httpx.AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(socket, 'getaddrinfo', lambda *a, **kw: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 443))])
+    assert upload(inventory, PhotoSource(url='https://photos.example.test/photo.png')).endswith('.preview.jpg')
     assert len(requests) == 1
     monkeypatch.setattr('inventory_mcp.MAX_PHOTO_BYTES', 10)
     with pytest.raises(InventoryError, match='20 MB'):
-        inventory.upload(PhotoSource(url='https://photos.example.test/photo.png'))
+        upload(inventory, PhotoSource(url='https://photos.example.test/photo.png'))
     inventory.close()
 
 
@@ -129,7 +135,9 @@ def test_collect_notes_pass_through_without_backend_support(tmp_path):
         assert request.headers['Origin'] == 'http://inventory.test'
         if request.url.path == '/api/session':
             return httpx.Response(200, json={'authenticated': True, 'no_auth': True})
-        assert request.method == 'POST' and request.url.path == '/api/batches'
+        if request.url.path.startswith('/api/agent/operations/'):
+            return httpx.Response(404)
+        assert request.method == 'POST' and request.url.path == '/api/agent/batches'
         payload = json.loads(request.content)
         submitted.append(payload)
         # Emulate the old backend, which ignores unknown keys.
@@ -163,7 +171,7 @@ def test_lost_write_response_retries_receipt_and_conflict_preserves_data(tmp_pat
     client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler))
     location_id = str(uuid.uuid4())
     client.json('POST', '/api/locations', json={'id': location_id, 'name': '测试', 'code': 'TEST'})
-    photo_id = client.upload(PhotoSource(base64=base64.b64encode(photo_bytes()).decode()))
+    photo_id = upload(client, PhotoSource(base64=base64.b64encode(photo_bytes()).decode()))
     item = client.json('POST', '/api/agent/items', json={'id': str(uuid.uuid4()),
         'operation_id': str(uuid.uuid4()), 'location_id': location_id, 'photos': [photo_id], 'reason': '测试新建'})
     prepared = []
@@ -175,6 +183,7 @@ def test_lost_write_response_retries_receipt_and_conflict_preserves_data(tmp_pat
     with pytest.raises(InventoryError, match='ReadTimeout'):
         client.write('update_item', arguments, '', prepare)
     result = client.write('update_item', arguments, '', prepare)
+    assert result['replayed'] is True
     assert result['result']['version'] == 2 and result['result']['category'] == '工具'
     assert len(writes) == len(prepared) == 1
     # A real optimistic-lock conflict is surfaced without overwriting newer fields.
@@ -190,6 +199,7 @@ def test_lost_write_response_retries_receipt_and_conflict_preserves_data(tmp_pat
         # A competing call observed the newly committed version after missing its receipt.
         return 'PUT', '/api/items/' + item['id'], {**payload, 'version': committed['version']}
     recovered = client.write('update_item', ['concurrent'], '', concurrent_prepare)
+    assert recovered['replayed'] is True
     assert recovered['result']['version'] == 3
     assert len(client.json('GET', '/api/items/' + item['id'] + '/history')) == 3
     client.close()
@@ -249,7 +259,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
             assert len(await call(session, 'list_locations')) == 1
             create_args = {'photos': images[:1], 'location_id': loc_id, 'reason': '由本机图片新建'}
             created = await call(session, 'create_item', **create_args)
-            assert await call(session, 'create_item', **create_args) == created
+            assert await call(session, 'create_item', **create_args) == {**created, 'replayed': True}
             item = created['result']
             assert item['quantity'] is None and item['precision'] == 'unknown' and item['identity'] == 'pending'
             photo = await session.call_tool('get_photo', {'photo_id': item['photos'][0]})
@@ -263,7 +273,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
             update_args = dict(item_id=item['id'], changes={'category': '电子元器件/芯片'}, reason='根据预览核对分类')
             updated = await call(session, 'update_item', **update_args)
             assert updated['result']['version'] == 2
-            assert await call(session, 'update_item', **update_args) == updated
+            assert await call(session, 'update_item', **update_args) == {**updated, 'replayed': True}
             bad = await session.call_tool('update_item', {'item_id': item['id'], 'changes': {'identity': 'confirmed'}, 'reason': '猜测'})
             assert bad.isError
             details = await call(session, 'get_item', item_id=item['id'])
@@ -274,7 +284,9 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
             revert_args = dict(item_id=item['id'], history_id=details['history'][0]['id'], reason='恢复原分类')
             reverted = await call(session, 'revert_change', **revert_args)
             assert reverted['result']['category'] == '' and reverted['result']['version'] == 3
-            assert await call(session, 'revert_change', **revert_args) == reverted
+            assert await call(session, 'revert_change', **revert_args) == {**reverted, 'replayed': True}
+            # Receipt replays never undo the later revert, and are explicitly marked stale.
+            assert await call(session, 'update_item', **update_args) == {**updated, 'replayed': True}
             collect_args = {'photos': images[1:], 'location_id': loc_id}
             batch = (await call(session, 'collect_photos', **collect_args))['result']
             assert (await call(session, 'collect_photos', **collect_args))['result']['id'] == batch['id']
@@ -294,7 +306,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
             commit_args = dict(batch_id=batch['id'], candidate_ids=[candidate['id']], reason='核对照片后入库',
                                changes={candidate['id']: {'category': '开发板与模块/开发板'}})
             committed = await call(session, 'commit_candidates', **commit_args)
-            assert await call(session, 'commit_candidates', **commit_args) == committed
+            assert await call(session, 'commit_candidates', **commit_args) == {**committed, 'replayed': True}
             new_details = await call(session, 'get_item', item_id=candidate['id'])
             assert new_details['history'][0]['reason'].startswith('[agent] ')
             assert new_details['item']['identity'] == 'pending'
@@ -302,13 +314,17 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
             recognition = await call(session, 'start_recognition', **recognition_args)
             while app.run_recognition_job():
                 pass
-            assert await call(session, 'start_recognition', **recognition_args) == recognition
+            repeated_recognition = await call(session, 'start_recognition', **recognition_args)
+            assert repeated_recognition['replayed'] is True
+            assert repeated_recognition['result'] == recognition['result']
+            assert repeated_recognition['current_job']['id'] == recognition['result']['id']
+            assert repeated_recognition['current_job']['status'] == 'ready'
             # An actual MCP process restart exercises receipt-based replay, not a memory cache.
         async with mcp_session(url, app.config['DATA_DIR']) as session:
-            assert await call(session, 'create_item', **create_args) == created
-            assert await call(session, 'update_item', **update_args) == updated
-            assert await call(session, 'commit_candidates', **commit_args) == committed
-            assert await call(session, 'revert_change', **revert_args) == reverted
+            assert await call(session, 'create_item', **create_args) == {**created, 'replayed': True}
+            assert await call(session, 'update_item', **update_args) == {**updated, 'replayed': True}
+            assert await call(session, 'commit_candidates', **commit_args) == {**committed, 'replayed': True}
+            assert await call(session, 'revert_change', **revert_args) == {**reverted, 'replayed': True}
             details = await call(session, 'get_item', item_id=item['id'])
             assert details['item']['version'] == 3 and len(details['history']) == 3
             disposed = await call(session, 'revert_change', item_id=item['id'],
@@ -321,3 +337,53 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize('tool_name', ['create_item', 'collect_photos'])
+@pytest.mark.parametrize('source_type', ['path', 'url', 'base64'])
+def test_photo_receipt_precedes_source_io(tmp_path, monkeypatch, tool_name, source_type):
+    app = create_app(tmp_path / 'data', testing=True)
+    backend = httpx.WSGITransport(app)
+    requests = []
+    def handler(request):
+        requests.append(request)
+        return backend.handle_request(request)
+    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler))
+    loc = str(uuid.uuid4())
+    client.json('POST', '/api/locations', json={'id': loc, 'name': '测试', 'code': 'TEST'})
+    image_path = tmp_path / 'photo.png'
+    image_path.write_bytes(photo_bytes())
+    async def download(url):
+        assert url == 'https://photos.example.test/photo.jpg'
+        return photo_bytes()
+    monkeypatch.setattr('inventory_mcp.download_photo', download)
+    source = {'path': str(image_path)} if source_type == 'path' else (
+        {'url': 'https://photos.example.test/photo.jpg'} if source_type == 'url' else
+        {'base64': base64.b64encode(photo_bytes()).decode()})
+    arguments = dict(photos=[source], location_id=loc)
+    if tool_name == 'create_item':
+        arguments['reason'] = '核对新建'
+    else:
+        # The server can deduplicate to a pre-existing ID, distinct from operation_id.
+        photo_id = upload(client, PhotoSource(base64=base64.b64encode(photo_bytes()).decode()))
+        client.json('POST', '/api/batches', json={'id': str(uuid.uuid4()), 'photos': [photo_id], 'location_id': loc})
+    async def run():
+        result = json.loads((await create_server(client).call_tool(tool_name, arguments))[0].text)
+        assert result['replayed'] is False
+        before = sum(r.url.path == '/api/photos' for r in requests)
+        image_path.unlink()
+        async def forbidden(source):
+            raise AssertionError('Replay must precede local reads, URL downloads and uploads')
+        client.close()
+        restarted = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler))
+        monkeypatch.setattr(restarted, 'upload', forbidden)
+        repeated = json.loads((await create_server(restarted).call_tool(tool_name, arguments))[0].text)
+        assert repeated == {**result, 'replayed': True}
+        assert sum(r.url.path == '/api/photos' for r in requests) == before
+        if tool_name == 'create_item':
+            assert len(restarted.json('GET', '/api/items')) == 1
+        else:
+            assert result['result']['id'] != result['operation_id']
+            assert len(restarted.json('GET', '/api/batches')) == 1
+        restarted.close()
+    anyio.run(run)

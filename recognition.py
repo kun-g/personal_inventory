@@ -69,22 +69,26 @@ def install(app):
         app.db().execute("UPDATE recognition_jobs SET status='queued' WHERE status='running'")
         app.db().commit()
 
+    def enqueue_in_transaction(conn, item_id, retry=False):
+        """Caller owns BEGIN/commit; worker waits for that transaction before reading."""
+        item = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
+        if not item:
+            abort(404)
+        if not json.loads(item['photos']):
+            abort(400, '请先添加物品照片')
+        existing = conn.execute("SELECT * FROM recognition_jobs WHERE item_id=? AND version=? AND status IN ('queued','running','ready') ORDER BY rowid DESC LIMIT 1", (item_id,item['version'])).fetchone()
+        if existing and (not retry or existing['status'] in ('queued','running')):
+            return dict(existing)
+        job = dict(id=str(uuid.uuid4()),item_id=item_id,version=item['version'],photos=item['photos'],status='queued',candidate=None,error=None,model=MODEL,created_at=stamp(),updated_at=stamp())
+        conn.execute('INSERT INTO recognition_jobs VALUES(:id,:item_id,:version,:photos,:status,:candidate,:error,:model,:created_at,:updated_at)', job)
+        wake.set()
+        return job
+
     def enqueue(item_id, retry=False):
         conn = app.db()
         with conn:
             conn.execute('BEGIN IMMEDIATE')
-            item = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
-            if not item:
-                abort(404)
-            if not json.loads(item['photos']):
-                abort(400, '请先添加物品照片')
-            existing = conn.execute("SELECT * FROM recognition_jobs WHERE item_id=? AND version=? AND status IN ('queued','running','ready') ORDER BY rowid DESC LIMIT 1", (item_id,item['version'])).fetchone()
-            if existing and (not retry or existing['status'] in ('queued','running')):
-                return dict(existing)
-            job = dict(id=str(uuid.uuid4()),item_id=item_id,version=item['version'],photos=item['photos'],status='queued',candidate=None,error=None,model=MODEL,created_at=stamp(),updated_at=stamp())
-            conn.execute('INSERT INTO recognition_jobs VALUES(:id,:item_id,:version,:photos,:status,:candidate,:error,:model,:created_at,:updated_at)', job)
-        wake.set()
-        return job
+            return enqueue_in_transaction(conn, item_id, retry)
 
     def public(job):
         value = dict(job)
@@ -136,6 +140,7 @@ def install(app):
                 wake.clear()
 
     app.enqueue_recognition = enqueue
+    app.enqueue_recognition_in_transaction = enqueue_in_transaction
     app.run_recognition_job = run_one
     if not app.testing:
         threading.Thread(target=worker, daemon=True, name='inventory-vision').start()

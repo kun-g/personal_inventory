@@ -14,6 +14,15 @@ def agent_reason(value):
     return text(reason if reason.startswith('[agent] ') else '[agent] ' + reason, 250)
 
 
+def replay(conn, operation_id, kind, item_id, digest):
+    previous = conn.execute('SELECT * FROM operations WHERE id=?', (operation_id,)).fetchone()
+    if previous is None:
+        return None
+    if (previous['kind'], previous['item_id'], previous['payload_hash']) != (kind, item_id, digest):
+        abort(409, '操作编号已用于其他修改')
+    return json.loads(previous['result'])
+
+
 def install(app, transaction_item, validate_item, item_dict, body, now):
     @app.get('/api/agent/operations/<operation_id>')
     def agent_operation(operation_id):
@@ -33,6 +42,24 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
             app.enqueue_recognition(item['id'])
         return jsonify(item), 201
 
+    @app.post('/api/agent/batches')
+    def agent_collect_photos():
+        payload = body()
+        operation_id = identifier(payload.get('operation_id'))
+        batch_id = identifier(payload.get('id'))
+        agent_reason(payload.get('reason', ''))
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        conn = app.db()
+        with conn:
+            conn.execute('BEGIN IMMEDIATE')
+            previous = replay(conn, operation_id, 'agent_collect', batch_id, digest)
+            if previous is not None:
+                return jsonify(previous)
+            result, created = app.create_batch_in_transaction(conn, payload)
+            conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
+                         (operation_id, 'agent_collect', batch_id, digest, json.dumps(result), now()))
+        return jsonify(result), 201 if created else 200
+
     @app.post('/api/agent/batches/<batch_id>/commit')
     def agent_commit_candidates(batch_id):
         """Commit a reviewed subset atomically without changing the UI's draft API."""
@@ -50,11 +77,9 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
         conn = app.db()
         with conn:
             conn.execute('BEGIN IMMEDIATE')
-            previous = conn.execute('SELECT * FROM operations WHERE id=?', (operation_id,)).fetchone()
-            if previous:
-                if (previous['kind'], previous['item_id'], previous['payload_hash']) != ('agent_commit', batch_id, digest):
-                    abort(409, '操作编号已用于其他修改')
-                return jsonify(json.loads(previous['result']))
+            previous = replay(conn, operation_id, 'agent_commit', batch_id, digest)
+            if previous is not None:
+                return jsonify(previous)
             # Reuse the existing public projection, including authoritative photo links.
             batch = app.view_functions['detail'](batch_id).get_json()
             if batch['status'] != 'ready' or payload.get('version') != batch['version']:
@@ -76,16 +101,8 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                 photos = json.loads(fields['photos'])
                 if not photos or not set(photos).issubset(batch['photos']):
                     abort(400, '候选需关联本批次照片')
-                if all(p in batch['existing_links'] for p in photos):
-                    abort(409, '照片已关联库存，请打开已有物品，避免重复入库')
-                names = ','.join(fields)
-                slots = ','.join('?' for _ in fields)
-                conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{slots},?,?)',
-                             (row['id'], *fields.values(), now(), now()))
-                item = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (row['id'],)).fetchone())
-                conn.execute('INSERT INTO history(item_id,after_json,reason,created_at) VALUES(?,?,?,?)',
-                             (row['id'], json.dumps(item), reason, now()))
-                row.update(fields, photos=photos, saved=True, selected=False)
+                row.update(fields, photos=photos, selected=True)
+            app.commit_batch_rows(conn, [row for row in rows if row['id'] in ids], batch['existing_links'], reason)
             conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
                          (json.dumps(rows), now(), batch_id))
             result = app.view_functions['detail'](batch_id).get_json()
@@ -106,11 +123,9 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
         conn = app.db()
         with conn:
             conn.execute('BEGIN IMMEDIATE')
-            previous = conn.execute('SELECT * FROM operations WHERE id=?', (operation_id,)).fetchone()
-            if previous:
-                if (previous['kind'], previous['item_id'], previous['payload_hash']) != ('revert', item_id, digest):
-                    abort(409, '操作编号已用于其他修改')
-                return jsonify(json.loads(previous['result']))
+            previous = replay(conn, operation_id, 'revert', item_id, digest)
+            if previous is not None:
+                return jsonify(previous)
             current = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
             if not current:
                 abort(404, '物品不存在')
@@ -141,7 +156,6 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
 
     @app.post('/api/agent/items/<item_id>/recognition')
     def agent_start_recognition(item_id):
-        from recognition import MODEL
         payload = body()
         operation_id = identifier(payload.get('operation_id'))
         item_id = identifier(item_id)
@@ -150,27 +164,12 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
         conn = app.db()
         with conn:
             conn.execute('BEGIN IMMEDIATE')
-            previous = conn.execute('SELECT * FROM operations WHERE id=?', (operation_id,)).fetchone()
-            if previous:
-                if (previous['kind'], previous['item_id'], previous['payload_hash']) != ('recognition', item_id, digest):
-                    abort(409, '操作编号已用于其他修改')
-                return jsonify(json.loads(previous['result']))
-            item = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
-            if not item:
-                abort(404, '物品不存在')
-            if not json.loads(item['photos']):
-                abort(400, '请先添加物品照片')
-            existing = conn.execute("SELECT * FROM recognition_jobs WHERE item_id=? AND version=? AND status IN ('queued','running','ready') ORDER BY rowid DESC LIMIT 1",
-                                    (item_id, item['version'])).fetchone()
-            if existing:
-                job = dict(existing)
-            else:
-                job = dict(id=operation_id, item_id=item_id, version=item['version'], photos=item['photos'],
-                           status='queued', candidate=None, error=None, model=MODEL, created_at=now(), updated_at=now())
-                conn.execute('INSERT INTO recognition_jobs VALUES(:id,:item_id,:version,:photos,:status,:candidate,:error,:model,:created_at,:updated_at)', job)
+            previous = replay(conn, operation_id, 'recognition', item_id, digest)
+            if previous is not None:
+                return jsonify(previous)
+            job = app.enqueue_recognition_in_transaction(conn, item_id)
             job.pop('photos', None)
             job['candidate'] = json.loads(job['candidate']) if job['candidate'] else None
             conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
                          (operation_id, 'recognition', item_id, digest, json.dumps(job), now()))
-        # The existing durable worker polls queued jobs, including those committed here.
         return jsonify(job), 202

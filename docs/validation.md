@@ -178,3 +178,13 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - 候选数据沿用会话缓存，已填充的 datalist 不再重建；核对弹窗重建的节点从缓存填充一次。网络失败及 HTTP 401 仍静默处理，不改变全站连接状态、不跳转登录。浏览器测试实际 abort 第一次分类请求后，仍往 `#review-category` 输入并核对值。
 - `.venv/bin/python -m pytest -q`：112 项通过；`node --test tests/*.test.cjs`：14 项通过；`tests/browser_batch.py`、`tests/browser_smoke.py` 均通过。模型单元测试使用假识别器；写入和浏览器测试只用临时数据库、合成照片。本轮未执行真实照片识别。
 - worktree 快照重新运行不带/带确认文件的只读预览：43 条；自动建议改值 38 条、需确认 25 条；带文件后建议改值 40 条，其中 39 条可写、1 条待定，用户确认 25 条，实际写入 0，失败 0。预览前后数据库逻辑摘要一致。未对 worktree 快照或主 checkout 执行 `--apply`，确认文件和预览仍仅在忽略目录；完整清单更新在 PR 描述。“待识别物品”仍待用户决定，既有批次草稿不处理。
+
+## 2026-10-09 PR #7 评审修复（MCP M1）
+
+- 合入最新 main 的模块级 `transaction_item`，用关键字参数 `creation_reason='首次登记'` 保留旧 POST/PUT 行为；agent 创建、候选入库和撤销仍记录 `[agent]` history。
+- 照片 URL 校验全部 DNS 地址、拒绝私网/回环及其他非公网地址，连接固定到已检查 IP，逐跳复核（最多 5 跳），总时限包含 DNS、响应头与正文。本机输入拒绝设备、FIFO 和目录，非阻塞打开后复查普通文件类型；支持 `INVENTORY_PHOTO_DIRS` 与符号链接目标检查。base64 接受 MIME 折行。
+- 配置优先级补入进程 `INVENTORY_PORT`，隐式 8765 只输出警告；非 loopback 库存地址要求 HTTPS。所有测试只用 mock 或临时库/随机端口，没有连接真实 8765，也没有实时模型调用。
+- 共享候选入库和识别入队事务函数，补候选 id 冲突 409、worker 唤醒；统一 agent 回执检查。新建和收集先按原始来源参数查回执，再处理照片，收集与回执原子提交，覆盖去重到其他批次 id 的情况。重放标记 `replayed=true`，识别重放附物品最新任务 `current_job`。
+- `.venv/bin/python -m pytest -q`：169 passed；`node --test tests/`：14 passed。真实 stdio 流程验证口令/免口令、新建、查看照片、分类、收集、候选核对、撤销与跨进程重放。新增回归还覆盖阻塞 DNS/响应头/慢速正文总时限、文件打开前替换为 FIFO、回执失败原子回滚。
+- `tests/browser_batch.py`、`tests/browser_smoke.py` 均通过。保留 main 的页面初始化等待；smoke 首次复现二维码元素已可见但图片未加载完成，增加等待图片完成后通过，原断言语义不变。仅使用桌面 Chromium 的手机视口、临时数据库和合成图片。
+- README 与工具说明明确位置创建、照片收集、启动识别不写物品 history；`note`/`photo_notes` 字段与原文透传不变，仍需 #6 才会用于识别。本轮不改表结构、不实现按组入口/视频或 M2，不修改 static/。
