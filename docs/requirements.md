@@ -102,6 +102,8 @@
 
 附加说明：收集时可以给整批照片写一段说明，也可以给单张照片写，例如「这袋是买 ESP32 时送的杜邦线，大概 40 根」。说明可以打字，也可以用系统听写输入。说明随照片草稿一起保存在本机，提交批次时一并发送，AI 识别时作为参考信息，候选的备注里保留说明原文。后端支持见对应 issue；后端未就绪前，前端先把说明保存在草稿里，等接口可用后再发送。说明里提到的数量按用户提供的信息处理，具体规则见 #5 中待确认的数量约定。
 
+#6 实现范围：收集页提供可选的整批说明，单张说明本轮只开放后端字段。`note` 和 `photo_notes` 的每段说明最多 1,000 字，两者原文合计最多 3,000 字；不去掉首尾空白。单张说明的键必须是本批次的照片 id。整批说明附到每条候选，单张说明只附到关联该照片的候选；重新整理和转手动整理也保留原文。说明中的数量目前仅保留在备注，候选数量仍为未知。同一批次 id 或同一组照片（且来源物品相同）重试时，说明相同返回已有批次，说明不同返回 409，原批次保持不变，前端保留草稿供核对。
+
 位置选择中包含「随身 / 在用」（短编号 CARRY）。手机、在用电脑这类随身物品放在这里，挪动时不必更新位置。
 
 ### 7.3 待整理
@@ -205,7 +207,7 @@ AI 识别：可手动触发 `POST /api/items/<id>/recognition`，轮询 GET 获�
 | POST/GET | /api/items/:id/recognition | 触发 / 查询单件识别 |
 | GET | /api/batches | 全部批次，含 `candidates`、`existing_links`、`feedback` |
 | GET | /api/batches/:id | 单个批次 |
-| POST | /api/batches | `{id, photos[1..20], location_id, source_item_id?}` |
+| POST | /api/batches | `{id, photos[1..20], location_id, source_item_id?, note?, photo_notes?}`；`note` 为字符串，`photo_notes` 为 `{照片id: 说明}` |
 | POST | /api/batches/:id/manual | 停止 AI，转手动整理 |
 | PUT | /api/batches/:id | 保存草稿，`{version, candidates}` |
 | POST | /api/batches/:id/commit | 入库选中项，`{version, candidates, operation_id}` |

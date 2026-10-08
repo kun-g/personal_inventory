@@ -1,5 +1,5 @@
 'use strict';
-let batchUpload={id:uid(),photos:[],location_id:''},batchBusy=false,batchURLs=[],batchLocalChain=Promise.resolve();
+let batchUpload={id:uid(),photos:[],location_id:'',note:''},batchBusy=false,batchURLs=[],batchLocalChain=Promise.resolve();
 const batchMessage=text=>$('batch-feedback').textContent=text;
 // Store each photo once; the manifest contains metadata and keys, never all image bytes.
 let batchStoredKeys=new Set();
@@ -25,7 +25,7 @@ async function restoreBatchUpload(){
   if(!body)throw new Error('照片草稿读取失败，请重试；原草稿仍保留');
   keys.add(p.draftKey);return {...body,...p};
  }));
- batchStoredKeys=keys;batchUpload=saved;
+ batchStoredKeys=keys;batchUpload={note:'',...saved};
 }
 function renderBatchPhotos(){
  batchURLs.forEach(URL.revokeObjectURL);batchURLs=[];
@@ -57,9 +57,13 @@ async function addBatchPhotos(e){
 $('batch-clear').onclick=async()=>{if(batchBusy)return;batchBusy=true;const previous=batchUpload.photos;try{batchUpload.photos=[];await persistBatchUpload();$('batch-files').value='';renderBatchPhotos();}catch{batchUpload.photos=previous;renderBatchPhotos();$('batch-upload-status').textContent='清空未完成，原照片已保留，请重试';}finally{batchBusy=false;}};
 $('batch-files').onchange=addBatchPhotos;$('batch-camera').onchange=addBatchPhotos;
 $('batch-location').onchange=()=>{batchUpload.location_id=$('batch-location').value;persistBatchUpload();};
+$('batch-note').oninput=async()=>{
+ batchUpload.note=$('batch-note').value;
+ try{await persistBatchUpload();}catch{$('batch-upload-status').textContent='说明草稿保存失败，请保持页面打开后重试。';}
+};
 $('batch-start').onclick=async()=>{
  if(batchBusy)return;if(!batchUpload.photos.length||!$('batch-location').value){$('batch-upload-status').textContent='请先选择照片和统一存放位置';return;}
- batchBusy=true;$('batch-start').disabled=true;
+ batchBusy=true;$('batch-start').disabled=true;$('batch-note').disabled=true;
  try{
   batchUpload.location_id=$('batch-location').value;await persistBatchUpload();
   for(let i=0;i<batchUpload.photos.length;i++){
@@ -72,12 +76,12 @@ $('batch-start').onclick=async()=>{
    const transfer=uploadPhotoWithProgress(form,progress=>{$('batch-upload-status').textContent=prefix+(progress.phase==='processing'?' 已发送，等待原文件保存':progress.total?` 上传 ${Math.floor(progress.sent/progress.total*100)}%`:' 正在发送…');});
    p.id=(await transfer.promise).id;await persistBatchUpload();
   }
-  const b=await api('/api/batches',{method:'POST',body:{id:batchUpload.id,location_id:batchUpload.location_id,photos:[...new Set(batchUpload.photos.map(p=>p.id))]}});
-  batchUpload={id:uid(),photos:[],location_id:batchUpload.location_id};await persistBatchUpload();renderBatchPhotos();await loadBatchList();switchView('batch');$('batch-upload-status').textContent='照片已保存，后台整理中。可以继续上传下一批。';
+  const b=await api('/api/batches',{method:'POST',body:{id:batchUpload.id,location_id:batchUpload.location_id,photos:[...new Set(batchUpload.photos.map(p=>p.id))],note:batchUpload.note}});
+  batchUpload={id:uid(),photos:[],location_id:batchUpload.location_id,note:''};await persistBatchUpload();$('batch-note').value='';renderBatchPhotos();await loadBatchList();switchView('batch');$('batch-upload-status').textContent='照片已保存，后台整理中。可以继续上传下一批。';
  }catch(e){$('batch-upload-status').textContent=e.message+(e.reselectPhoto?'。其他照片和位置已保留。':'。草稿已保留，可再次点击重试。');}
- finally{batchBusy=false;$('batch-start').disabled=false;}
+ finally{batchBusy=false;$('batch-start').disabled=false;$('batch-note').disabled=false;}
 };
 async function initBatchView(){
  if(batchBusy)return;
- try{await restoreBatchUpload();$('batch-location').innerHTML=locationOptions('选择统一位置');$('batch-location').value=batchUpload.location_id||$('capture-location').value;renderBatchPhotos();await loadBatchList();}catch(e){$('batch-upload-status').textContent=e.message;}
+ try{await batchLocalChain;await restoreBatchUpload();$('batch-location').innerHTML=locationOptions('选择统一位置');$('batch-location').value=batchUpload.location_id||$('capture-location').value;$('batch-note').value=batchUpload.note;renderBatchPhotos();await loadBatchList();}catch(e){$('batch-upload-status').textContent=e.message;}
 }
