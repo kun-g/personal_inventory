@@ -1,0 +1,27 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const fs=require('node:fs');
+const context=vm.createContext({Blob,ArrayBuffer,Error});
+vm.runInContext(fs.readFileSync('static/photos.js','utf8'),context);
+test('snapshot owns bytes after original mobile File becomes invalid',async()=>{
+ let valid=true;
+ const file={name:'camera.jpg',type:'image/jpeg',size:3,arrayBuffer:async()=>{if(!valid)throw new Error('The object can not be found here.');return new Uint8Array([1,2,3]).buffer;}};
+ const saved=structuredClone(await context.snapshotPhoto(file));
+ valid=false;
+ assert.deepEqual([...new Uint8Array(await context.photoBytes(saved))],[1,2,3]);
+ assert.equal(context.photoBlob(saved).size,3);
+});
+test('legacy expired File gives a recoverable message',async()=>{
+ await assert.rejects(context.photoBytes({arrayBuffer:async()=>{throw new Error('NotFoundError');}}),/补选照片/);
+});
+test('batch snapshot owns an immutable Blob and does not keep a duplicate byte buffer',async()=>{
+ const bytes=new Uint8Array([4,5,6]);
+ const saved=await context.snapshotBatchPhoto({name:'part.jpg',type:'image/jpeg',arrayBuffer:async()=>bytes.buffer});
+ bytes.fill(0);
+ assert.equal(saved.bytes,undefined);
+ assert.ok(saved.blob instanceof Blob);
+ assert.deepEqual([...new Uint8Array(await context.photoBytes(saved))],[4,5,6]);
+ const restored=structuredClone(saved);
+ assert.equal(context.photoBlob(restored).size,3);
+});

@@ -1,0 +1,63 @@
+"""Optional isolated browser regression for collection and the compact review queue.
+Run manually with a local Chromium; never points at personal inventory.
+"""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from PIL import Image
+from playwright.sync_api import sync_playwright,expect
+from werkzeug.serving import make_server
+from app import create_app
+ROOT=Path(__file__).resolve().parents[1]
+CHROME='/Users/kun/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
+with tempfile.TemporaryDirectory() as temp:
+    app=create_app(Path(temp)/'data',password='batch-test',testing=True)
+    app.config['GROUP_RECOGNIZER']=lambda paths,*args:[dict(name='新建议' if args else '读写器',model='',category='工具',notes='需核对',photo_indices=list(range(1,len(paths)+1)))]
+    server=make_server('127.0.0.1',0,app,threaded=True)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(executable_path=os.environ.get('CHROME_PATH',CHROME),headless=True)
+        page=browser.new_page(viewport={'width':390,'height':844},is_mobile=True)
+        errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+        page.goto(f'http://127.0.0.1:{server.server_port}')
+        page.locator('#password').fill('batch-test');page.locator('#login-form button').click()
+        page.locator('nav [data-view=collect]').click()
+        page.locator('#collect-location').click();page.locator('#location-name').fill('元件盒');page.locator('#location-code').fill('B01');page.locator('#location-form button').click()
+        expect(page.locator('#batch-location')).not_to_have_value('')
+        paths=[]
+        for i,color in enumerate([(50,90,65),(90,30,40)]):
+            path=Path(temp)/f'{i}.png';Image.new('RGB',(200,200),color).save(path);paths.append(str(path))
+        page.locator('#batch-files').set_input_files(paths)
+        expect(page.locator('#batch-photo-draft img')).to_have_count(2)
+        page.reload();page.locator('nav [data-view=collect]').click()
+        expect(page.locator('#batch-photo-draft img')).to_have_count(2)
+        page.locator('#batch-start').click()
+        expect(page.locator('#batch-list')).to_contain_text('后台整理中')
+        while app.run_photo_job():pass
+        while app.run_batch_job():pass
+        page.locator('#review-refresh').click()
+        expect(page.locator('.review-row')).to_have_count(1)
+        page.locator('[data-review-open]').click()
+        expect(page.locator('#review-detail .photo-preview img')).to_have_count(2)
+        page.locator('#review-close').click()
+        expect(page.locator('.review-row')).to_have_count(1)
+        page.locator('[data-review-open]').click();page.locator('#review-feedback-button').click()
+        page.locator('#feedback-opinion').fill('请重新分类为开发工具');page.locator('#feedback-form button').click()
+        expect(page.locator('#batch-feedback')).to_contain_text('修改意见已保存')
+        while app.run_batch_job():pass
+        page.locator('#review-refresh').click();page.locator('[data-review-open]').click()
+        expect(page.locator('#review-detail')).to_contain_text('请重新分类为开发工具')
+        expect(page.locator('#review-name')).to_have_value('新建议')
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        page.locator('#review-form button[type=submit]').click()
+        expect(page.locator('#batch-feedback')).to_contain_text('1 件已入库')
+        expect(page.locator('[data-review-open]')).to_have_count(0)
+        page.locator('#review-existing').click();page.locator('[data-existing-item]').click()
+        expect(page.locator('#detail-dialog')).to_be_visible()
+        with app.app_context():assert app.db().execute('SELECT COUNT(*) FROM items').fetchone()[0]==1
+        assert not errors,errors
+        browser.close()
+    server.shutdown()

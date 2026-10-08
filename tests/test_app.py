@@ -1,0 +1,439 @@
+import io
+import json
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PIL import Image
+import pytest
+from app import create_app
+from manage import import_notes, backup, restore
+
+H = {'X-Inventory-Client': 'web'}
+
+def uid():
+    return str(uuid.uuid4())
+
+@pytest.fixture
+def app(tmp_path):
+    return create_app(tmp_path/'data', password='test-password', testing=True)
+
+@pytest.fixture
+def client(app):
+    client = app.test_client()
+    assert client.post('/api/login', json={'password':'test-password'}, headers=H).status_code == 200
+    return client
+
+@pytest.fixture
+def location(client):
+    loc = dict(id=uid(), code='A01', name='元件盒')
+    assert client.post('/api/locations', json=loc, headers=H).status_code == 201
+    return loc['id']
+
+
+def photo(client):
+    image = io.BytesIO()
+    Image.new('RGB',(80,60),(55,90,70)).save(image,'JPEG')
+    raw = image.getvalue()
+    response = client.post('/api/photos', data={'photo':(io.BytesIO(raw),'image.jpg')}, headers=H)
+    assert response.status_code == 200
+    while client.application.run_photo_job():
+        pass
+    return response.json['id'], raw
+
+
+def payload(client, location):
+    return dict(id=uid(),operation_id=uid(),name='开发板',location_id=location,
+                precision='exact',quantity=3,unit='块',photos=[photo(client)[0]])
+
+
+def test_private_data_and_csrf(app, client):
+    anonymous=app.test_client()
+    assert anonymous.get('/api/items').status_code == 401
+    assert anonymous.get('/photos/anything.jpg').status_code == 401
+    assert anonymous.post('/api/login',json={'password':'test-password'}).status_code == 403
+    assert client.post('/api/locations',json={},headers={**H,'Origin':'https://evil.example'}).status_code == 403
+    assert 'HttpOnly' in client.post('/api/login',json={'password':'test-password'},headers=H).headers['Set-Cookie']
+
+
+def test_retry_persists_once(client, location):
+    p=payload(client,location)
+    first=client.post('/api/items',json=p,headers=H)
+    assert first.status_code == 201
+    assert client.post('/api/items',json=p,headers=H).json==first.json
+    assert len(client.get('/api/items').json)==1
+    assert len(client.get(f'/api/items/{p["id"]}/history').json)==1
+    assert client.post('/api/items',json={**p,'quantity':7},headers=H).status_code==409
+    photo_id, raw=photo(client)
+    assert client.post('/api/photos',data={'photo':(io.BytesIO(raw),'retry.jpg')},headers=H).json['id']==photo_id
+
+
+def test_unknown_zero_and_invalid_quantities(client, location):
+    p=payload(client,location)
+    for value in [-1,'NaN','Infinity',True,None]:
+        assert client.post('/api/items',json={**p,'quantity':value},headers=H).status_code==400
+    for precision,quantity,expected in [('unknown',22,None),('exact',0,0),('estimate',3.5,3.5)]:
+        response=client.post('/api/items',json={**p,'id':uid(),'operation_id':uid(),'precision':precision,'quantity':quantity},headers=H)
+        assert response.status_code==201
+        assert response.json['quantity']==expected
+
+
+def test_invalid_photos_and_locations(client,location):
+    assert client.post('/api/photos',data={'photo':(io.BytesIO(b'<script>oops</script>'),'fake.jpg')},headers=H).status_code==400
+    p=payload(client,location)
+    assert client.post('/api/items',json={**p,'photos':[]},headers=H).status_code==400
+    assert client.post('/api/items',json={**p,'photos':['../../anything.preview.jpg']},headers=H).status_code==400
+    assert client.post('/api/items',json={**p,'location_id':uid()},headers=H).status_code==400
+
+
+def test_version_conflict_and_move_history(client,location):
+    p=payload(client,location)
+    saved=client.post('/api/items',json=p,headers=H).json
+    other=dict(id=uid(),name='B盒',code='B01')
+    client.post('/api/locations',json=other,headers=H)
+    update={**p,'operation_id':uid(),'version':saved['version'],'reason':'整理移位','location_id':other['id'],'quantity':2}
+    response=client.put('/api/items/'+p['id'],json=update,headers=H)
+    assert response.status_code==200
+    assert response.json['version']==2
+    assert response.json['location_id']==other['id']
+    assert client.put('/api/items/'+p['id'],json=update,headers=H).json==response.json
+    assert client.put('/api/items/'+p['id'],json={**update,'operation_id':uid()},headers=H).status_code==409
+    history=client.get('/api/items/'+p['id']+'/history').json
+    assert json.loads(history[0]['before_json'])['quantity']==3
+    assert len(history)==2
+
+
+def test_concurrent_retry(app,client,location):
+    p=payload(client,location)
+    def post(_):
+        with app.test_client() as c:
+            with c.session_transaction() as s:
+                s['authenticated']=True
+            return c.post('/api/items',json=p,headers=H).status_code
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(post,range(4)))==[201]*4
+    assert len(client.get('/api/items').json)==1
+
+
+def test_locations_hierarchy_rename_qr(client,location):
+    child=dict(id=uid(),name='第一格',code='A01-1',parent_id=location)
+    assert client.post('/api/locations',json=child,headers=H).status_code==201
+    assert client.post('/api/locations',json=child,headers=H).status_code==200
+    assert client.post('/api/locations',json={**child,'id':uid()},headers=H).status_code==409
+    first=client.get('/api/locations/'+location+'/qr').data
+    assert client.patch('/api/locations/'+location,json={'name':'改名'},headers=H).status_code==200
+    assert client.get('/api/locations/'+location+'/qr').data==first
+    assert Image.open(io.BytesIO(first)).format=='PNG'
+
+
+def test_import_and_restore(app,client,location,tmp_path):
+    source=tmp_path/'vault';source.mkdir()
+    note=source/'旧设备.md'
+    raw='---\n数量: 2\n状态: 已处理/送人\n自定义: 保留\n---\n正文保留'
+    note.write_text(raw)
+    assert import_notes(app,source)['new']==1
+    assert len(client.get('/api/items').json)==0
+    assert import_notes(app,source,True)['new']==1
+    assert import_notes(app,source,True)['existing']==1
+    item=client.get('/api/items').json[0]
+    assert item['condition']=='disposed' and item['identity']=='pending'
+    with app.app_context():
+        assert app.db().execute('SELECT original FROM items').fetchone()[0]==raw
+    assert note.read_text()==raw
+    p=payload(client,location)
+    client.post('/api/items',json=p,headers=H)
+    target=backup(app.config['DATA_DIR'],tmp_path/'backup.zip')
+    restored=restore(target,tmp_path/'restored')
+    new_app=create_app(restored,password='test-password',testing=True)
+    c=new_app.test_client();c.post('/api/login',json={'password':'test-password'},headers=H)
+    assert len(c.get('/api/items').json)==2
+    assert c.get('/photos/'+p['photos'][0]).status_code==200
+    with pytest.raises(ValueError):
+        restore(target,restored)
+
+
+def test_heic_iphone_photos(client):
+    from pillow_heif import register_heif_opener
+    register_heif_opener()
+    image=io.BytesIO()
+    Image.new('RGB',(80,60),(90,70,50)).save(image,'HEIF')
+    response=client.post('/api/photos',data={'photo':(io.BytesIO(image.getvalue()),'iphone.heic')},headers=H)
+    assert response.status_code==200
+    assert response.json['original'].endswith('.heic')
+    assert client.application.run_photo_job()
+    result=client.get('/photos/'+response.json['id'])
+    assert Image.open(io.BytesIO(result.data)).format=='JPEG'
+
+
+def test_photo_without_filename_from_mobile_queue(client):
+    image = io.BytesIO()
+    Image.new('RGB', (80, 60), (30, 70, 50)).save(image, 'JPEG')
+    response = client.post('/api/photos', data={'photo': (io.BytesIO(image.getvalue()), '')}, headers=H)
+    assert response.status_code == 200, response.json
+    assert response.json['id'].endswith('.preview.jpg')
+
+
+def test_iphone_multiframe_jpeg_upload(client):
+    image = io.BytesIO()
+    first = Image.new('RGB', (80, 60), (30, 70, 50))
+    second = Image.new('RGB', (80, 60), (40, 80, 60))
+    first.save(image, 'MPO', save_all=True, append_images=[second])
+    assert Image.open(io.BytesIO(image.getvalue())).format == 'MPO'
+    response = client.post('/api/photos', data={'photo': (io.BytesIO(image.getvalue()), 'iphone.jpg')}, headers=H)
+    assert response.status_code == 200, response.json
+    while client.application.run_photo_job():
+        pass
+    assert Image.open(io.BytesIO(client.get('/photos/'+response.json['id']).data)).format == 'JPEG'
+
+
+def test_recognition_is_durable_deduplicated_and_non_mutating(app, client, location):
+    p=payload(client,location)
+    original=client.post('/api/items',json=p,headers=H).json
+    url=f'/api/items/{p["id"]}/recognition'
+    job=client.get(url).json
+    assert job['status']=='queued'
+    assert client.post(url,headers=H).json['id']==job['id']
+    candidate=dict(name='候选模块',category='模块',model='',evidence='接口可见',uses='实验',uncertainty='需补拍',confidence='low')
+    app.config['RECOGNIZER']=lambda paths:candidate
+    assert app.run_recognition_job()
+    assert client.get(url).json['candidate']==candidate
+    assert client.get('/api/items').json[0]==original
+    edited=client.put('/api/items/'+p['id'],json={**original,'quantity':8,'version':1,'operation_id':uid(),'reason':'清点'},headers=H).json
+    assert edited['version']==2
+    assert client.get(url).json['version']==1
+    assert client.post(url,headers=H).json['version']==2
+    def fail(paths):
+        raise TimeoutError('private provider details')
+    app.config['RECOGNIZER']=fail
+    assert app.run_recognition_job()
+    failed=client.get(url).json
+    assert failed['status']=='failed' and 'private' not in failed['error']
+    assert client.get('/api/items').json[0]==edited
+    assert client.post(url,headers=H).json['status']=='queued'
+    restarted=create_app(app.config['DATA_DIR'],password='test-password',testing=True)
+    restarted.config['RECOGNIZER']=lambda paths:candidate
+    assert restarted.run_recognition_job()
+
+
+def test_photo_save_independent_of_processing_and_recoverable(app, client, location, tmp_path):
+    # No decoding can run in the request, even when the processor is broken.
+    def broken(raw):
+        raise RuntimeError('decoder failure')
+    app.config['PREVIEW_PROCESSOR']=broken
+    image=io.BytesIO();Image.new('RGB',(40,60)).save(image,'JPEG')
+    uploaded=client.post('/api/photos',data={'photo':(io.BytesIO(image.getvalue()),'part.jpg')},headers=H)
+    assert uploaded.status_code==200
+    pid=uploaded.json['id']
+    assert not (app.config['DATA_DIR']/'photos'/pid).exists()
+    p=dict(id=uid(),operation_id=uid(),name='已保存原文件',location_id=location,precision='exact',quantity=1,unit='个',photos=[pid])
+    saved=client.post('/api/items',json=p,headers=H)
+    assert saved.status_code==201
+    assert not app.run_recognition_job()  # Recognition waits, inventory doesn't.
+    assert client.get('/photos/'+pid).mimetype=='image/svg+xml'
+    assert app.run_photo_job()
+    assert client.get('/api/photos/status').json[0]['status']=='failed'
+    assert client.get('/api/items').json[0]['photos']==[pid]
+    # A backup with originals but no preview is valid and recoverable.
+    archive=backup(app.config['DATA_DIR'],tmp_path/'pending.zip')
+    restore(archive,tmp_path/'restored')
+    restarted=create_app(tmp_path/'restored',password='test-password',testing=True)
+    c=restarted.test_client();c.post('/api/login',json={'password':'test-password'},headers=H)
+    assert c.post('/api/photos/'+pid+'/retry',headers=H).status_code==200
+    assert restarted.run_photo_job()
+    assert c.get('/api/photos/status').json[0]['status']=='ready'
+    assert Image.open(io.BytesIO(c.get('/photos/'+pid).data)).format=='JPEG'
+    assert c.get('/api/items').json[0]==saved.json
+
+
+def test_slow_preview_does_not_hold_inventory_save(app, client, location):
+    import threading
+    started,release=threading.Event(),threading.Event()
+    from photo_processing import render_preview
+    def slow(raw):
+        started.set()
+        assert release.wait(5)
+        return render_preview(raw)
+    app.config['PREVIEW_PROCESSOR']=slow
+    image=io.BytesIO();Image.new('RGB',(25,25)).save(image,'PNG')
+    uploaded=client.post('/api/photos',data={'photo':(io.BytesIO(image.getvalue()),'part.png')},headers=H).json
+    worker=threading.Thread(target=app.run_photo_job)
+    worker.start()
+    try:
+        assert started.wait(2)
+        p=dict(id=uid(),operation_id=uid(),name='预览处理中也能保存',location_id=location,precision='unknown',quantity=None,unit='件',photos=[uploaded['id']])
+        response=client.post('/api/items',json=p,headers=H)
+        assert response.status_code==201
+        edited=client.put('/api/items/'+p['id'],json={**response.json,'operation_id':uid(),'reason':'修改名称','name':'已修改'},headers=H)
+        assert edited.status_code==200 and edited.json['name']=='已修改'
+        assert client.get('/api/photos/status').json[0]['status']=='running'
+    finally:
+        release.set();worker.join(3)
+    assert client.get('/api/photos/status').json[0]['status']=='ready'
+
+
+def test_batch_review_commit_atomic_and_retry_safe(app, client, location):
+    pid=photo(client)[0];bid=uid()
+    created=client.post('/api/batches',json={'id':bid,'photos':[pid],'location_id':location},headers=H)
+    assert created.status_code==201
+    assert client.get('/api/items').json==[]
+    app.config['BATCH_RECOGNIZER']=lambda path:[dict(name='电路板',model='',category='模块',notes='需核对'),dict(name='线材',model='',category='配件',notes='数量未知')]
+    assert app.run_batch_job()
+    batch=client.get('/api/batches/'+bid).json
+    assert len(batch['candidates'])==2 and batch['status']=='ready'
+    assert all(r['quantity'] is None and not r['selected'] for r in batch['candidates'])
+    # Invalid second row must not partially commit the valid first one.
+    import copy
+    invalid=copy.deepcopy(batch['candidates']);invalid[0]['selected']=True;invalid[1]['location_id']=uid()
+    assert client.post('/api/batches/'+bid+'/commit',json={'version':batch['version'],'candidates':invalid,'operation_id':uid()},headers=H).status_code==400
+    assert client.get('/api/items').json==[]
+    batch['candidates'][0]['selected']=True
+    payload={'version':batch['version'],'candidates':batch['candidates'],'operation_id':uid()}
+    committed=client.post('/api/batches/'+bid+'/commit',json=payload,headers=H)
+    assert committed.status_code==200, committed.json
+    assert client.post('/api/batches/'+bid+'/commit',json=payload,headers=H).json==committed.json
+    assert len(client.get('/api/items').json)==1
+    assert committed.json['candidates'][0]['saved'] and not committed.json['candidates'][1]['saved']
+    assert client.put('/api/batches/'+bid,json={'version':batch['version'],'candidates':batch['candidates']},headers=H).status_code==409
+    current=committed.json;current['candidates'][1]['selected']=True
+    assert client.post('/api/batches/'+bid+'/commit',json={'version':current['version'],'candidates':current['candidates'],'operation_id':uid()},headers=H).status_code==200
+    assert len(client.get('/api/items').json)==2
+
+
+def test_batch_manual_stop_cannot_be_overwritten(app, client, location):
+    import threading
+    pid=photo(client)[0];bid=uid();client.post('/api/batches',json={'id':bid,'photos':[pid],'location_id':location},headers=H)
+    started,release=threading.Event(),threading.Event()
+    def slow(path):
+        started.set();assert release.wait(5)
+        return [dict(name='迟到的结果',model='',category='',notes='')]
+    app.config['BATCH_RECOGNIZER']=slow
+    worker=threading.Thread(target=app.run_batch_job);worker.start()
+    try:
+        assert started.wait(2)
+        manual=client.post('/api/batches/'+bid+'/manual',headers=H).json
+        manual['candidates'][0]['name']='人工整理结果'
+        response=client.put('/api/batches/'+bid,json={'version':manual['version'],'candidates':manual['candidates']},headers=H)
+        assert response.status_code==200
+    finally:release.set();worker.join(3)
+    assert client.get('/api/batches/'+bid).json['candidates'][0]['name']=='人工整理结果'
+    assert client.get('/api/items').json==[]
+
+
+def test_batch_model_failure_keeps_reviewable_photo(app, client, location):
+    pid=photo(client)[0];bid=uid();client.post('/api/batches',json={'id':bid,'photos':[pid],'location_id':location},headers=H)
+    def fail(path):raise TimeoutError()
+    app.config['BATCH_RECOGNIZER']=fail
+    assert app.run_batch_job()
+    b=client.get('/api/batches/'+bid).json
+    assert b['status']=='ready' and b['candidates'][0]['photos']==[pid]
+    assert '未完成' in b['candidates'][0]['notes']
+
+
+def test_temporary_no_auth_keeps_request_guards_and_is_reversible(tmp_path,monkeypatch):
+    monkeypatch.setenv('INVENTORY_NO_AUTH','1')
+    app=create_app(tmp_path/'open-data',password='test-password',testing=True)
+    c=app.test_client()
+    assert c.get('/api/session').json=={'authenticated':True,'no_auth':True}
+    assert c.get('/api/items').status_code==200
+    assert c.post('/api/locations',json={}).status_code==403
+    assert c.post('/api/locations',json={},headers={**H,'Origin':'https://elsewhere.example'}).status_code==403
+    assert c.post('/api/locations',json={'id':uid(),'name':'试用位置','code':'T01'},headers=H).status_code==201
+    monkeypatch.delenv('INVENTORY_NO_AUTH')
+    protected=create_app(tmp_path/'open-data',password='test-password',testing=True)
+    assert protected.test_client().get('/api/items').status_code==401
+
+
+def review_batch(app, client, location):
+    pid=photo(client)[0];bid=uid()
+    app.config['GROUP_RECOGNIZER']=lambda paths, *args:[dict(name='读写器',model='',category='模块',notes='待核对',photo_indices=list(range(1,len(paths)+1)))]
+    client.post('/api/batches',json={'id':bid,'photos':[pid],'location_id':location},headers=H)
+    assert app.run_batch_job()
+    return client.get('/api/batches/'+bid).json
+
+
+def test_review_feedback_is_durable_idempotent_and_requires_confirmation(app,client,location):
+    b=review_batch(app,client,location);old=b['candidates'][0]
+    payload={'operation_id':uid(),'version':b['version'],'candidate_ids':[old['id']],'opinion':'这是开发工具，请重新分类'}
+    first=client.post('/api/batches/'+b['id']+'/feedback',json=payload,headers=H)
+    assert first.status_code==202
+    assert client.post('/api/batches/'+b['id']+'/feedback',json=payload,headers=H).status_code==200
+    assert len(client.get('/api/batches/'+b['id']).json['feedback'])==1
+    pending=first.json
+    old['selected']=True
+    assert client.post('/api/batches/'+b['id']+'/commit',json={'operation_id':uid(),'version':pending['version'],'candidates':[old]},headers=H).status_code==409
+    received=[]
+    def classify(paths,opinion,originals):
+        received.append((opinion,originals))
+        return [dict(name='开发读写器',model='',category='开发工具',notes='根据实物重新核对',photo_indices=[1])]
+    app.config['GROUP_RECOGNIZER']=classify
+    assert app.run_batch_job()
+    b=client.get('/api/batches/'+b['id']).json
+    assert b['feedback'][0]['status']=='ready'
+    assert received[0][0]==payload['opinion'] and received[0][1][0]['name']=='读写器'
+    row=b['candidates'][0]
+    assert row['name']=='开发读写器' and not row['selected'] and not row['saved']
+    assert row['feedback_history'][0]['opinion']==payload['opinion']
+    assert client.get('/api/items').json==[]
+    row['selected']=True
+    assert client.post('/api/batches/'+b['id']+'/commit',json={'operation_id':uid(),'version':b['version'],'candidates':[row]},headers=H).status_code==200
+    assert len(client.get('/api/items').json)==1
+
+
+def test_feedback_failure_preserves_original_and_opinion(app,client,location):
+    b=review_batch(app,client,location)
+    client.post('/api/batches/'+b['id']+'/feedback',json={'operation_id':uid(),'version':b['version'],'candidate_ids':[b['candidates'][0]['id']],'opinion':'请再核对'},headers=H)
+    app.config['GROUP_RECOGNIZER']=lambda *args: (_ for _ in ()).throw(ValueError('unavailable'))
+    assert app.run_batch_job()
+    result=client.get('/api/batches/'+b['id']).json
+    assert result['candidates']==b['candidates']
+    assert result['feedback'][0]['status']=='failed' and result['feedback'][0]['opinion']=='请再核对'
+    assert client.get('/api/items').json==[]
+
+
+def test_feedback_cannot_target_saved_or_stale_candidate(app,client,location):
+    b=review_batch(app,client,location)
+    body={'operation_id':uid(),'version':b['version']-1,'candidate_ids':[b['candidates'][0]['id']],'opinion':'重新核对'}
+    assert client.post('/api/batches/'+b['id']+'/feedback',json=body,headers=H).status_code==409
+    body['version']=b['version'];body['candidate_ids']=[uid()]
+    assert client.post('/api/batches/'+b['id']+'/feedback',json=body,headers=H).status_code==400
+
+
+def test_existing_photo_links_inventory_without_duplicate_suggestions(app,client,location):
+    b=review_batch(app,client,location);r=b['candidates'][0];r['selected']=True
+    client.post('/api/batches/'+b['id']+'/commit',json={'operation_id':uid(),'version':b['version'],'candidates':[r]},headers=H)
+    response=client.post('/api/batches',json={'id':uid(),'photos':b['photos'],'location_id':location},headers=H)
+    assert response.json['id']==b['id']
+    assert not app.run_batch_job()
+    assert response.json['candidates'][0]['saved']
+    assert len(client.get('/api/items').json)==1
+
+
+def test_grouping_keeps_multi_angle_sources_together(app,client,location):
+    p1=photo(client)[0]
+    image=io.BytesIO();Image.new('RGB',(80,60),(120,50,70)).save(image,'PNG')
+    p2=client.post('/api/photos',data={'photo':(io.BytesIO(image.getvalue()),'back.png')},headers=H).json['id']
+    while app.run_photo_job():pass
+    app.config['GROUP_RECOGNIZER']=lambda paths:[dict(name='同一块板',model='',category='开发板',notes='正反面',photo_indices=[1,2])]
+    bid=uid();client.post('/api/batches',json={'id':bid,'photos':[p1,p2],'location_id':location},headers=H)
+    assert app.run_batch_job()
+    result=client.get('/api/batches/'+bid).json
+    assert len(result['candidates'])==1 and result['candidates'][0]['photos']==[p1,p2]
+
+
+def test_imported_photo_links_existing_and_explicit_split_preserves_parent(app,client,location):
+    data=payload(client,location)
+    item=client.post('/api/items',json=data,headers=H).json
+    bid=uid();client.post('/api/batches',json={'id':bid,'photos':data['photos'],'location_id':location},headers=H)
+    assert app.run_batch_job()
+    b=client.get('/api/batches/'+bid).json
+    assert b['candidates']==[] and b['existing_links'][data['photos'][0]][0]['id']==item['id']
+    app.config['GROUP_RECOGNIZER']=lambda paths,*args:[dict(name='拆出的模块',model='',category='模块',notes='',photo_indices=[1])]
+    response=client.post('/api/batches',json={'id':uid(),'photos':data['photos'],'location_id':location,'source_item_id':item['id']},headers=H)
+    assert response.status_code==201
+    assert app.run_batch_job()
+    split=client.get('/api/batches/'+response.json['id']).json
+    assert len(split['candidates'])==1 and not split['existing_links']
+    row=split['candidates'][0];row['selected']=True
+    assert client.post('/api/batches/'+split['id']+'/commit',json={'version':split['version'],'operation_id':uid(),'candidates':[row]},headers=H).status_code==200
+    assert len(client.get('/api/items').json)==2
+    assert client.get('/api/batches/'+bid).json['candidates']==[]

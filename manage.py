@@ -1,0 +1,158 @@
+"""Read-only Obsidian source import and consistent local backups."""
+import argparse
+import io
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import uuid
+import zipfile
+
+import yaml
+from app import create_app, now
+
+UNLOCATED = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:unlocated'))
+
+
+def read_notes(source):
+    notes = []
+    for path in sorted(Path(source).glob('*.md')):
+        raw = path.read_text(encoding='utf-8')
+        meta = {}
+        if raw.startswith('---\n'):
+            parts = raw.split('---', 2)
+            if len(parts) >= 3:
+                loaded = yaml.safe_load(parts[1])
+                if isinstance(loaded, dict):
+                    meta = loaded
+        notes.append((path.resolve(), raw, meta))
+    return notes
+
+
+def import_notes(app, source, apply=False):
+    notes = read_notes(source)
+    result = {'found': len(notes), 'new': 0, 'existing': 0, 'applied': apply}
+    with app.app_context():
+        conn = app.db()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            if apply:
+                conn.execute('INSERT OR IGNORE INTO locations VALUES(?,?,?,?,?)', (UNLOCATED, 'UNLOCATED', '未定位', None, now()))
+            for path, raw, meta in notes:
+                source_key = str(path)
+                if conn.execute('SELECT 1 FROM items WHERE source=?', (source_key,)).fetchone():
+                    result['existing'] += 1
+                    continue
+                result['new'] += 1
+                if not apply:
+                    continue
+                loc_name = str(meta.get('存放位置') or '').strip()
+                loc_id = UNLOCATED
+                if loc_name:
+                    loc_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:legacy-location:' + loc_name))
+                    code = 'OLD-' + loc_id[:6].upper()
+                    conn.execute('INSERT OR IGNORE INTO locations VALUES(?,?,?,?,?)', (loc_id, code, loc_name, None, now()))
+                quantity, precision = None, 'unknown'
+                try:
+                    if isinstance(meta.get('数量'), bool):
+                        raise ValueError()
+                    quantity = float(meta.get('数量'))
+                    if not math.isfinite(quantity) or quantity < 0:
+                        raise ValueError()
+                    precision = 'exact'
+                except (TypeError, ValueError):
+                    quantity = None
+                state = str(meta.get('状态') or '')
+                condition = {'已处理/送人':'disposed', '待发货':'incoming'}.get(state, 'untested')
+                item_id = str(uuid.uuid5(uuid.NAMESPACE_URL, source_key))
+                conn.execute('''INSERT INTO items(id,name,location_id,quantity,precision,unit,category,model,condition,
+                               identity,notes,photos,source,original,created_at,updated_at)
+                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                             (item_id, path.stem, loc_id, quantity, precision, '件', str(meta.get('类别') or ''),
+                              str(meta.get('型号') or ''), condition, 'pending', str(meta.get('备注') or ''), '[]',
+                              source_key, raw, now(), now()))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return result
+
+
+def backup(data, target):
+    data = Path(data).resolve()
+    target = Path(target).resolve()
+    if target.exists():
+        raise ValueError('备份目标已存在，请使用新文件名')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temp:
+        snapshot = Path(temp) / 'inventory.sqlite3'
+        source = sqlite3.connect(f'file:{data / "inventory.sqlite3"}?mode=ro', uri=True)
+        destination = sqlite3.connect(snapshot)
+        source.backup(destination)
+        source.close()
+        destination.close()
+        try:
+            with zipfile.ZipFile(target, 'x', zipfile.ZIP_DEFLATED) as archive:
+                archive.write(snapshot, 'inventory.sqlite3')
+                for path in (data / 'photos').iterdir():
+                    if path.is_file() and not path.name.endswith('.tmp'):
+                        archive.write(path, 'photos/' + path.name)
+                archive.writestr('backup.json', json.dumps({'version': 1, 'created_at': now()}))
+            target.chmod(0o600)
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
+    return target
+
+
+def restore(archive_path, target):
+    target = Path(target).resolve()
+    if target.exists():
+        raise ValueError('恢复目录必须尚不存在，避免覆盖现有库存')
+    with zipfile.ZipFile(archive_path) as archive:
+        names = set(archive.namelist())
+        if 'inventory.sqlite3' not in names or 'backup.json' not in names:
+            raise ValueError('无效备份')
+        for name in names:
+            path = Path(name)
+            if path.is_absolute() or '..' in path.parts:
+                raise ValueError('备份包含非法路径')
+            if name not in ('inventory.sqlite3', 'backup.json') and not (len(path.parts) == 2 and path.parts[0] == 'photos'):
+                raise ValueError('备份包含不支持的文件')
+        target.mkdir(parents=True, mode=0o700)
+        archive.extractall(target)
+    with sqlite3.connect(target / 'inventory.sqlite3') as conn:
+        if conn.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+            raise ValueError('数据库完整性检查失败')
+        for (photo_json,) in conn.execute('SELECT photos FROM items'):
+            for photo in json.loads(photo_json):
+                if not (target / 'photos' / photo).is_file():
+                    table = conn.execute("SELECT 1 FROM sqlite_master WHERE name='photo_jobs'").fetchone()
+                    row = conn.execute('SELECT original FROM photo_jobs WHERE id=?', (photo,)).fetchone() if table else None
+                    if not row or not (target / 'photos' / row[0]).is_file():
+                        raise ValueError('备份缺少引用的照片')
+    return target
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest='command', required=True)
+    imp = sub.add_parser('import-obsidian')
+    imp.add_argument('source')
+    imp.add_argument('--apply', action='store_true')
+    imp.add_argument('--data', default='data')
+    bak = sub.add_parser('backup')
+    bak.add_argument('target')
+    bak.add_argument('--data', default='data')
+    res = sub.add_parser('restore')
+    res.add_argument('archive')
+    res.add_argument('target')
+    args = parser.parse_args()
+    if args.command == 'import-obsidian':
+        print(json.dumps(import_notes(create_app(args.data), args.source, args.apply), ensure_ascii=False))
+    elif args.command == 'backup':
+        print(backup(args.data, args.target))
+    else:
+        print(restore(args.archive, args.target))

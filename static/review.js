@@ -1,0 +1,98 @@
+'use strict';
+// Production review queue. Upload drafts keep their original IndexedDB keys.
+let reviewBatches=[],reviewFilter='pending',reviewFocus=null,reviewSaving=false,reviewPoll=false;
+const linkedCandidate=(b,r)=>!r.saved&&r.photos.every(p=>b.existing_links?.[p]?.length);
+const activeFeedback=b=>(b.feedback||[]).find(j=>['queued','running'].includes(j.status));
+const reviewEditable=b=>b.status==='ready'&&!activeFeedback(b);
+function reviewPending(b){return b.candidates.filter(r=>!r.saved&&!linkedCandidate(b,r));}
+function reviewSelected(){return reviewBatches.flatMap(b=>reviewPending(b).filter(r=>r.selected&&reviewEditable(b)).map(r=>({b,r})));}
+async function loadBatchList(){
+ const rows=await api('/api/batches');
+ const local=await Promise.all(rows.map(b=>store('draft','readonly',s=>s.get('batch-review:'+b.id))));
+ const next=rows.map((b,i)=>local[i]?.version===b.version?{...b,...local[i],existing_links:b.existing_links,feedback:b.feedback}:b);
+ if(JSON.stringify(next)!==JSON.stringify(reviewBatches)||!$('batch-list').children.length){reviewBatches=next;renderReviewList();}
+ const oldDraft=await store('draft','readonly',s=>s.get('active'));const queue=await queueSnapshot();
+ $('legacy-draft').classList.toggle('hidden',!oldDraft?.photos?.length&&!oldDraft?.data?.name&&!queue.length);
+}
+function renderReviewList(){
+ let count=0,existing=new Map(),html='';
+ for(const b of reviewBatches){
+  for(const entries of Object.values(b.existing_links||{}))for(const entry of entries)existing.set(entry.id,entry);
+  for(const r of b.candidates.filter(r=>r.saved))existing.set(r.id,{id:r.id,name:r.name});
+  const rows=reviewPending(b);count+=rows.length;
+  if(reviewFilter!=='pending')continue;
+  const job=activeFeedback(b);
+  if(b.status!=='ready')html+=`<div class="panel soft"><strong>照片已保存，后台整理中</strong><p>${b.photos.length} 张 · ${escapeHTML(new Date(b.created_at).toLocaleString())}</p><button class="secondary" data-manual="${b.id}">手动整理</button></div>`;
+  if(job)html+=`<div class="panel soft" role="status">正在根据修改意见重新整理…<p>${escapeHTML(job.opinion)}</p><span class="small">可以继续处理其他组，结果会自动更新。</span></div>`;
+  for(const j of (b.feedback||[]).filter(j=>j.status==='failed'))html+=`<div class="panel soft"><strong>重新整理未完成</strong><p>${escapeHTML(j.error)}</p><p>你的意见：${escapeHTML(j.opinion)}</p><button data-feedback-retry="${j.id}" data-batch="${b.id}" class="secondary">重试</button></div>`;
+  html+=rows.map(r=>`<article class="review-row"><input type="checkbox" data-review-select="${r.id}" data-batch="${b.id}" aria-label="选择${escapeHTML(r.name)}" ${r.selected?'checked':''} ${reviewEditable(b)?'':'disabled'}><img src="/photos/${escapeHTML(r.photos[0])}" alt="${escapeHTML(r.name)}" loading="lazy"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>${r.photos.length} 张照片 · ${escapeHTML(pathName(r.location_id))}</p><small>${job?'重新整理中':r.feedback_history?.length?'新建议待核对':escapeHTML(r.category||'待核对')} · ${escapeHTML(quantityText(r))}</small></div><button class="text-button" data-review-open="${r.id}" data-batch="${b.id}">核对 ›</button></article>`).join('');
+ }
+ $('review-summary').textContent=`${count} 件待核对 · ${existing.size} 件已关联库存`;
+ if(reviewFilter==='existing')html=[...existing.values()].map(r=>`<div class="review-row"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>照片已关联已有记录</p></div><button class="secondary" data-existing-item="${r.id}">打开原记录</button></div>`).join('');
+ $('batch-list').innerHTML=html||'<div class="panel empty">'+(reviewFilter==='existing'?'暂无已关联的库存':'没有待整理物品，照片可以从“收集”添加。')+'</div>';
+ $('review-all').classList.toggle('active',reviewFilter==='pending');$('review-existing').classList.toggle('active',reviewFilter==='existing');
+ for(const input of document.querySelectorAll('[data-review-select]'))input.onchange=async()=>{const b=reviewBatches.find(b=>b.id===input.dataset.batch);b.candidates.find(r=>r.id===input.dataset.reviewSelect).selected=input.checked;await persistReview(b);renderReviewActions();};
+ for(const button of document.querySelectorAll('[data-review-open]'))button.onclick=()=>openReview(button.dataset.batch,button.dataset.reviewOpen);
+ for(const button of document.querySelectorAll('[data-existing-item]'))button.onclick=async()=>{try{await refresh();if(items.some(i=>i.id===button.dataset.existingItem))await openItem(button.dataset.existingItem);else toast('该记录已变化，请刷新');}catch(e){toast(e.message);}};
+ for(const button of document.querySelectorAll('[data-manual]'))button.onclick=async()=>{try{await api('/api/batches/'+button.dataset.manual+'/manual',{method:'POST'});await loadBatchList();}catch(e){batchMessage(e.message);}};
+ for(const button of document.querySelectorAll('[data-feedback-retry]'))button.onclick=()=>{const b=reviewBatches.find(b=>b.id===button.dataset.batch),j=b.feedback.find(j=>j.id===button.dataset.feedbackRetry);openFeedback(b,j.candidate_ids,j.opinion);};
+ renderReviewActions();
+}
+function renderReviewActions(){const n=reviewSelected().length;$('review-selected').textContent=`已选 ${n} 件`;$('review-commit').disabled=!n||reviewSaving;$('review-merge').disabled=n<2||reviewSaving;$('review-actions').classList.toggle('hidden',reviewFilter!=='pending');}
+async function persistReview(b){try{await store('draft','readwrite',s=>s.put(structuredClone(b),'batch-review:'+b.id));}catch(e){batchMessage('本机草稿保存失败，请保持页面打开。');throw e;}}
+function reviewStatus(text){$('review-detail-status').textContent=text;}
+function openReview(bid,rid){
+ const b=reviewBatches.find(b=>b.id===bid),r=b?.candidates.find(r=>r.id===rid);if(!r)return;
+ reviewFocus={b,r};reviewStatus('');
+ const history=(r.feedback_history||[]).map(h=>`<div class="review-history"><strong>你的修改意见</strong><p>${escapeHTML(h.opinion)}</p><p class="small">原建议：${escapeHTML((h.before||[]).join('、'))}</p></div>`).join('');
+ $('review-detail').innerHTML=`<div class="photo-preview">${r.photos.map(p=>`<a href="/photos/${escapeHTML(p)}" target="_blank" rel="noopener"><img src="/photos/${escapeHTML(p)}" alt="物品来源照片"></a>`).join('')}</div>${history}<form id="review-form"><fieldset ${reviewEditable(b)?'':'disabled'}><label>名称<input id="review-name" required maxlength="150" value="${escapeHTML(r.name)}"></label><label>存放位置<select id="review-location">${locationOptions()}</select></label><details><summary>型号、分类、数量与状态</summary><label>型号<input id="review-model" maxlength="150" value="${escapeHTML(r.model)}"></label><label>分类<input id="review-category" maxlength="80" value="${escapeHTML(r.category)}"></label><div class="form-grid"><label>数量精度<select id="review-precision"><option value="unknown">未知</option><option value="exact">精确</option><option value="estimate">估计</option></select></label><label>数量<input id="review-quantity" type="number" min="0" step="any" value="${r.quantity??''}"></label><label>单位<input id="review-unit" required maxlength="20" value="${escapeHTML(r.unit)}"></label></div><label>实物状态<select id="review-condition"><option value="untested">待测试</option><option value="usable">可用</option><option value="broken">损坏</option><option value="disposed">已处理</option><option value="incoming">待发货</option></select></label></details><label>识别依据 / 备注<textarea id="review-notes" maxlength="5000">${escapeHTML(r.notes)}</textarea></label><button id="review-feedback-button" class="secondary" type="button">识别有误，重新整理</button><div class="edit-actions"><button class="primary full" type="submit">确认入库</button></div></fieldset></form>`;
+ for(const f of ['location','precision','condition'])$('review-'+f).value=r[f==='location'?'location_id':f];
+ $('review-quantity').disabled=r.precision==='unknown';$('review-precision').onchange=()=>{$('review-quantity').disabled=$('review-precision').value==='unknown';if($('review-quantity').disabled)$('review-quantity').value='';};
+ $('review-feedback-button').onclick=()=>openFeedback(b,[r.id]);
+ $('review-form').onsubmit=async e=>{e.preventDefault();if(reviewSaving)return;const copy=structuredClone(b);const row=copy.candidates.find(x=>x.id===r.id);for(const f of ['name','model','category','notes','unit','condition','precision'])row[f]=$('review-'+f).value;row.location_id=$('review-location').value;row.quantity=row.precision==='unknown'?null:Number($('review-quantity').value);if(row.precision!=='unknown'&&$('review-quantity').value==='')return reviewStatus('请填写数量或选择未知');row.identity='confirmed';try{await commitReviews([{b:copy,r:row}]);$('review-dialog').close();}catch(e){reviewStatus(e.message);}};
+ if(!reviewEditable(b))reviewStatus('正在后台整理，原照片和建议已保留。关闭后可以处理其他物品。');
+ if(!$('review-dialog').open)$('review-dialog').showModal();
+}
+async function commitReviews(entries){
+ if(reviewSaving)return;reviewSaving=true;renderReviewActions();let completed=0;
+ $('review-dialog').querySelectorAll('button,input,select,textarea').forEach(e=>e.disabled=true);
+ try{
+  const grouped=new Map();for(const {b,r} of entries){if(!grouped.has(b.id))grouped.set(b.id,{b,ids:[]});grouped.get(b.id).ids.push(r.id);}
+  for(const {b,ids} of grouped.values()){
+   const copy=structuredClone(b);copy.candidates.forEach(r=>{r.selected=ids.includes(r.id);if(r.selected)r.identity='confirmed';});
+   const payload={version:copy.version,candidates:copy.candidates};const signature=JSON.stringify(payload);
+   const key='review-operation:'+b.id,old=await store('draft','readonly',s=>s.get(key));const op=old?.signature===signature?old:{signature,id:uid()};await store('draft','readwrite',s=>s.put(op,key));payload.operation_id=op.id;
+   reviewStatus('正在保存到库存…');batchMessage(`正在确认入库，已完成 ${completed} 件…`);
+   await api('/api/batches/'+b.id+'/commit',{method:'POST',body:payload});completed+=ids.length;
+   await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));await store('draft','readwrite',s=>s.delete(key));
+  }
+  await refresh();await loadBatchList();batchMessage(`${completed} 件已入库，其他物品继续留在待整理。`);
+ }catch(e){batchMessage(`${completed} 件已完成；其余未完成：${e.message}`);throw e;}
+ finally{reviewSaving=false;renderReviewActions();$('review-dialog').querySelectorAll('button,input,select,textarea').forEach(e=>e.disabled=false);if($('review-quantity'))$('review-quantity').disabled=$('review-precision').value==='unknown';}
+}
+function openFeedback(b,ids,opinion=''){
+ reviewFocus={b,ids};reviewStatus('');
+ $('review-detail').innerHTML=`<h3>让 AI 重新整理</h3><p class="muted">说明哪里不对、希望怎样分类、合并或拆分。原照片与修改意见都会保留，新结果仍需你核对。</p><form id="feedback-form"><label>修改意见<textarea id="feedback-opinion" required maxlength="2000" placeholder="例如：这两张是同一件物品的正反面，请合并。">${escapeHTML(opinion)}</textarea></label><button class="primary full">提交意见并重新整理</button></form>`;
+ const operation=uid();
+ $('feedback-form').onsubmit=async e=>{e.preventDefault();if(reviewSaving)return;const opinion=$('feedback-opinion').value.trim();if(!opinion)return;reviewSaving=true;e.submitter.disabled=true;reviewStatus('正在保存修改意见…');try{
+  await api('/api/batches/'+b.id+'/feedback',{method:'POST',body:{version:b.version,candidate_ids:ids,opinion,operation_id:operation}});
+  await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));$('review-dialog').close();await loadBatchList();batchMessage('修改意见已保存，后台正在重新整理。');
+ }catch(err){reviewStatus(err.message);}finally{reviewSaving=false;e.submitter.disabled=false;}};
+ if(!$('review-dialog').open)$('review-dialog').showModal();
+}
+$('review-close').onclick=()=>{if(!reviewSaving)$('review-dialog').close();};
+$('review-dialog').addEventListener('cancel',e=>{if(reviewSaving)e.preventDefault();});
+$('review-all').onclick=()=>{reviewFilter='pending';renderReviewList();};$('review-existing').onclick=()=>{reviewFilter='existing';renderReviewList();};
+$('review-refresh').onclick=()=>loadBatchList().catch(e=>batchMessage(e.message));
+$('review-commit').onclick=()=>commitReviews(reviewSelected()).catch(()=>{});
+$('review-merge').onclick=()=>{const selected=reviewSelected();if(new Set(selected.map(x=>x.b.id)).size!==1)return batchMessage('请先选择同一次收集的物品进行合并；不同次收集请分别核对。');openFeedback(selected[0].b,selected.map(x=>x.r.id),'这些照片属于同一件实物，请合并为一件；数量保持未知。');};
+$('review-collect').onclick=()=>{switchView('collect');initBatchView();};$('collect-location').onclick=()=>switchView('locations');
+$('legacy-draft').onclick=()=>switchView('capture');
+for(const view of ['collect','batch'])document.querySelector(`nav [data-view=${view}]`).addEventListener('click',()=>initBatchView());
+setInterval(async()=>{if(document.hidden||$('view-batch').classList.contains('hidden')||$('review-dialog').open||batchBusy||reviewSaving||reviewPoll)return;reviewPoll=true;try{await loadBatchList();}catch(e){batchMessage(e.message);}finally{reviewPoll=false;}},4000);
+
+$('organize-existing').onclick=async()=>{
+ if(!editItem?.photos.length)return toast('请先添加并保存照片');
+ const button=$('organize-existing');button.disabled=true;
+ try{await api('/api/batches',{method:'POST',body:{id:uid(),photos:editItem.photos,location_id:editItem.location_id,source_item_id:editItem.id}});$('detail-dialog').close();switchView('batch');await loadBatchList();batchMessage('已开始整理照片中的独立物品，原库存记录继续保留。');}catch(e){toast(e.message);}finally{button.disabled=false;}
+};

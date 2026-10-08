@@ -1,0 +1,6 @@
+Flask>=3.1,<4
+Pillow>=11,<13
+qrcode>=8,<9
+PyYAML>=6,<7
+waitress>=3,<4
+pillow-heif>=1,<2
