@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory, session
+from categories import category_table
 from PIL import Image
 import qrcode
 from pillow_heif import register_heif_opener
@@ -42,6 +43,55 @@ def text(value, limit=200):
     if not isinstance(value, str) or len(value) > limit:
         abort(400, '文本格式不正确或过长')
     return value.strip()
+
+
+def item_dict(row):
+    value = dict(row)
+    value['photos'] = json.loads(value['photos'])
+    value.pop('original', None)
+    return value
+
+
+def transaction_item(conn, b, fields, editing=False):
+    """Persist validated fields with the shared version, operation and history rules."""
+    item_id = identifier(b.get('id'))
+    op_id = identifier(b.get('operation_id'))
+    payload_hash = hashlib.sha256(json.dumps(b, sort_keys=True).encode()).hexdigest()
+    with conn:
+        conn.execute('BEGIN IMMEDIATE')
+        op = conn.execute('SELECT * FROM operations WHERE id=?', (op_id,)).fetchone()
+        if op:
+            if op['payload_hash'] != payload_hash or op['kind'] != ('edit' if editing else 'create'):
+                abort(409, '该操作已经提交，请刷新查看记录')
+            return json.loads(op['result'])
+        before = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
+        if editing:
+            if not before:
+                abort(404)
+            if b.get('version') != before['version']:
+                abort(409, '记录已被修改，请重新打开后编辑')
+            reason = text(b.get('reason', ''), 250)
+            if not reason:
+                abort(400, '请填写修改原因')
+            assignments = ','.join(f'{key}=?' for key in fields)
+            conn.execute(f'UPDATE items SET {assignments}, updated_at=?,version=version+1 WHERE id=?',
+                         (*fields.values(), now(), item_id))
+        else:
+            if before:
+                abort(409, '该记录已经存在，请刷新查看')
+            if not json.loads(fields['photos']):
+                abort(400, '请先添加一张照片')
+            names = ','.join(fields)
+            placeholders = ','.join('?' for _ in fields)
+            conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{placeholders},?,?)',
+                         (item_id, *fields.values(), now(), now()))
+            reason = '首次登记'
+        after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
+        conn.execute('INSERT INTO history(item_id,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?)',
+                     (item_id, json.dumps(item_dict(before)) if before else None, json.dumps(after), reason, now()))
+        conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
+                     (op_id, 'edit' if editing else 'create', item_id, payload_hash, json.dumps(after), now()))
+    return after
 
 
 def create_app(data_dir=None, password=None, testing=False):
@@ -173,11 +223,9 @@ def create_app(data_dir=None, password=None, testing=False):
             abort(400, '需要 JSON 对象')
         return value
 
-    def item_dict(row):
-        value = dict(row)
-        value['photos'] = json.loads(value['photos'])
-        value.pop('original', None)
-        return value
+    @app.get('/api/categories')
+    def categories():
+        return jsonify(category_table())
 
     @app.get('/api/locations')
     def locations():
@@ -272,51 +320,10 @@ def create_app(data_dir=None, password=None, testing=False):
                     condition=condition, identity=identity, notes=text(b.get('notes', ''), 5000),
                     photos=json.dumps(photos))
 
-    def transaction_item(b, editing=False):
-        item_id = identifier(b.get('id'))
-        op_id = identifier(b.get('operation_id'))
-        fields = validate_item(b)
-        payload_hash = hashlib.sha256(json.dumps(b, sort_keys=True).encode()).hexdigest()
-        conn = db()
-        with conn:
-            conn.execute('BEGIN IMMEDIATE')
-            op = conn.execute('SELECT * FROM operations WHERE id=?', (op_id,)).fetchone()
-            if op:
-                if op['payload_hash'] != payload_hash or op['kind'] != ('edit' if editing else 'create'):
-                    abort(409, '该操作已经提交，请刷新查看记录')
-                return json.loads(op['result'])
-            before = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
-            if editing:
-                if not before:
-                    abort(404)
-                if b.get('version') != before['version']:
-                    abort(409, '记录已被修改，请重新打开后编辑')
-                reason = text(b.get('reason', ''), 250)
-                if not reason:
-                    abort(400, '请填写修改原因')
-                assignments = ','.join(f'{key}=?' for key in fields)
-                conn.execute(f'UPDATE items SET {assignments}, updated_at=?,version=version+1 WHERE id=?',
-                             (*fields.values(), now(), item_id))
-            else:
-                if before:
-                    abort(409, '该记录已经存在，请刷新查看')
-                if not json.loads(fields['photos']):
-                    abort(400, '请先添加一张照片')
-                names = ','.join(fields)
-                placeholders = ','.join('?' for _ in fields)
-                conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{placeholders},?,?)',
-                             (item_id, *fields.values(), now(), now()))
-                reason = '首次登记'
-            after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
-            conn.execute('INSERT INTO history(item_id,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?)',
-                         (item_id, json.dumps(item_dict(before)) if before else None, json.dumps(after), reason, now()))
-            conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
-                         (op_id, 'edit' if editing else 'create', item_id, payload_hash, json.dumps(after), now()))
-        return after
-
     @app.post('/api/items')
     def create_item():
-        item = transaction_item(body())
+        b = body()
+        item = transaction_item(db(), b, validate_item(b))
         if item['identity'] == 'pending':
             app.enqueue_recognition(item['id'])
         return jsonify(item), 201
@@ -326,7 +333,7 @@ def create_app(data_dir=None, password=None, testing=False):
         b = body()
         if b.get('id') != item_id:
             abort(400)
-        return jsonify(transaction_item(b, True))
+        return jsonify(transaction_item(db(), b, validate_item(b), True))
 
     @app.get('/api/items')
     def items():

@@ -56,6 +56,21 @@ def test_private_data_and_csrf(app, client):
     assert 'HttpOnly' in client.post('/api/login',json={'password':'test-password'},headers=H).headers['Set-Cookie']
 
 
+def test_categories_read_only_and_free_text_preserved(app, client, location):
+    from categories import category_table
+    assert app.test_client().get('/api/categories').status_code == 401
+    response = client.get('/api/categories')
+    assert response.status_code == 200
+    assert response.json == category_table()
+    assert {'name': '开发板与模块', 'children': ['开发板', '功能模块', '套件']} in response.json
+    assert {'name': '配饰', 'children': []} in response.json
+    assert client.post('/api/categories', json=[], headers=H).status_code == 405
+    assert client.get('/api/items').json == []
+    # Category choices remain suggestions: existing free-text clients still work.
+    p = {**payload(client, location), 'category': '用户自定义分类'}
+    assert client.post('/api/items', json=p, headers=H).json['category'] == p['category']
+
+
 def test_retry_persists_once(client, location):
     p=payload(client,location)
     first=client.post('/api/items',json=p,headers=H)

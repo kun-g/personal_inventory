@@ -11,6 +11,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright,expect
 from werkzeug.serving import make_server
 from app import create_app
+from categories import category_table
 ROOT=Path(__file__).resolve().parents[1]
 CHROME='/Users/kun/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
 with tempfile.TemporaryDirectory() as temp:
@@ -42,6 +43,12 @@ with tempfile.TemporaryDirectory() as temp:
         expect(page.locator('.review-row')).to_have_count(1)
         page.locator('[data-review-open]').click()
         expect(page.locator('#review-detail .photo-preview img')).to_have_count(2)
+        option_count = sum(1 + len(c['children']) for c in category_table())
+        expect(page.locator('#review-categories option')).to_have_count(option_count)
+        expect(page.locator('#review-category')).to_have_attribute('list', 'review-categories')
+        page.locator('#review-form details').evaluate('(el)=>el.open=true')
+        page.locator('#review-category').fill('电子元器件/连接器')
+        expect(page.locator('#review-category')).to_have_value('电子元器件/连接器')
         page.locator('#review-close').click()
         expect(page.locator('.review-row')).to_have_count(1)
         page.locator('[data-review-open]').click();page.locator('#review-feedback-button').click()
@@ -57,6 +64,13 @@ with tempfile.TemporaryDirectory() as temp:
         expect(page.locator('[data-review-open]')).to_have_count(0)
         page.locator('#review-existing').click();page.locator('[data-existing-item]').click()
         expect(page.locator('#detail-dialog')).to_be_visible()
+        expect(page.locator('#edit-categories option')).to_have_count(option_count)
+        expect(page.locator('#edit-category')).to_have_attribute('list', 'edit-categories')
+        page.route('**/api/categories', lambda route: route.abort())
+        page.locator('#close-detail').click()
+        page.locator('[data-existing-item]').click()
+        page.locator('#edit-category').fill('自定义分类')
+        expect(page.locator('#edit-category')).to_have_value('自定义分类')
         with app.app_context():assert app.db().execute('SELECT COUNT(*) FROM items').fetchone()[0]==1
         assert not errors,errors
         browser.close()

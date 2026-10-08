@@ -45,10 +45,24 @@ uv pip install --python .venv/bin/python -r requirements.lock.txt
 
 数据目录默认权限为仅当前系统用户访问，且被 Git 忽略。上传照片保留原文件，预览图自动缩小并校正方向。照片识别使用本机 oMLX，不发送到云端。
 
+## 分类与存量归一
+
+分类和旧值映射以 [taxonomy.json](taxonomy.json) 为准，人读说明见 [分类体系](.agents/skills/inventory-intake-classification/references/taxonomy.md)。`GET /api/categories` 返回 `[{"name":"一级","children":["二级"]}]`，沿用访问认证。核对页和编辑页提供完整分类候选，仍允许手填。模型表外分类会归一为表内建议，原分类写入不确定点或备注并标记需确认；库存写入 API 保留自由文本。
+
+```sh
+.venv/bin/python manage.py normalize-categories --data /绝对路径/库存快照
+.venv/bin/python manage.py normalize-categories --data /绝对路径/已核对的库存副本 --apply
+```
+
+默认通过 SQLite 只读连接输出全部物品的 JSON 核对清单：id、名称、原分类、建议分类、依据、是否需确认、是否改值。不会初始化应用或运行后台任务。`--apply` 仅写入映射明确的变化，名称/型号推断项和未能确定的二级分类始终跳过，留给用户通过编辑页或 `PUT /api/items/:id` 确认。写入逐件复用编辑事务、版本检查、operation 和 history；原因记录原分类，重跑跳过已归一项。遇到版本冲突或错误即停止，该条事务回滚，之前已提交的条目保留。
+
+分类新增需用户确认后修改 JSON，再同步生成说明表。当前真实库存迁移须先核对 PR 中的预览清单，另行安排执行。
+
 ## 验证
 
 ```sh
 .venv/bin/python -m pytest -q
+node --test tests/*.test.cjs
 CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/browser_smoke.py
 ```
 

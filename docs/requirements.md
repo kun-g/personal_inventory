@@ -120,7 +120,7 @@
 
 数量精度为未知时数量输入禁用；选精确或估计时必须填数字。提供一键设为 1 件的快捷操作。
 
-分类输入提供已有分类的建议列表（从现有库存的 category 去重得到），减少同义分类（例如数码和数码产品并存）。
+分类输入提供 `GET /api/categories` 的完整两级分类建议列表（数据源为 `taxonomy.json`），减少同义分类（例如数码和数码产品并存），仍允许手填。
 
 三个动作：关闭、识别有误重新整理、确认入库。重新整理弹出一个输入框写意见，提交 `POST /api/batches/<id>/feedback` 后关闭；重新整理中的条目在列表里显示状态，完成后出现新建议，失败显示错误和重试。
 
@@ -185,6 +185,7 @@ AI 识别：可手动触发 `POST /api/items/<id>/recognition`，轮询 GET 获�
 | GET | /api/session | `{authenticated, no_auth}` |
 | POST | /api/login | `{password}` |
 | POST | /api/logout | |
+| GET | /api/categories | `[{name, children}]`，完整一级名称及其二级名称数组 |
 | GET | /api/locations | 位置列表，含 `count` 和 `parent_id` |
 | POST | /api/locations | `{id, name, code, parent_id?}`，id 由客户端生成 |
 | PATCH | /api/locations/:id | `{name}` |

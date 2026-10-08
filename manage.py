@@ -1,5 +1,6 @@
-"""Read-only Obsidian source import and consistent local backups."""
+"""Previewable inventory maintenance, Obsidian import and consistent backups."""
 import argparse
+from contextlib import closing
 import io
 import json
 import math
@@ -11,9 +12,40 @@ import uuid
 import zipfile
 
 import yaml
-from app import create_app, now
+from app import create_app, now, transaction_item
+from categories import suggest_category
 
 UNLOCATED = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:unlocated'))
+
+
+def normalize_categories(data, apply=False):
+    """Preview all records read-only; --apply writes only deterministic mappings."""
+    database = (Path(data).resolve() / 'inventory.sqlite3').as_uri()
+    # Do not create an app: startup changes job states and starts worker threads.
+    with closing(sqlite3.connect(database + '?mode=ro', uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        items = [dict(row) for row in conn.execute('SELECT id,name,model,category,version FROM items ORDER BY name,id')]
+    rows = []
+    for item in items:
+        target, basis, confirmation = suggest_category(item['name'], item['model'], item['category'])
+        rows.append(dict(id=item['id'], name=item['name'], original_category=item['category'],
+                         suggested_category=target, basis=basis, needs_confirmation=confirmation,
+                         changed=target != item['category'], applied=False))
+    if apply:
+        with closing(sqlite3.connect(database + '?mode=rw', uri=True, timeout=20)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute('PRAGMA foreign_keys=ON')
+            for item, row in zip(items, rows):
+                if not row['changed'] or row['needs_confirmation']:
+                    continue
+                reason = '分类归一；原分类：' + json.dumps(item['category'], ensure_ascii=False)
+                payload = dict(id=item['id'], version=item['version'], operation_id=str(uuid.uuid4()),
+                               category=row['suggested_category'], reason=reason)
+                transaction_item(conn, payload, {'category': row['suggested_category']}, editing=True)
+                row['applied'] = True
+    return dict(total=len(rows), changed=sum(r['changed'] for r in rows),
+                needs_confirmation=sum(r['needs_confirmation'] for r in rows),
+                applied=sum(r['applied'] for r in rows), items=rows)
 
 
 def read_notes(source):
@@ -149,10 +181,15 @@ if __name__ == '__main__':
     res = sub.add_parser('restore')
     res.add_argument('archive')
     res.add_argument('target')
+    norm = sub.add_parser('normalize-categories', help='预览分类归一；需确认项始终留给人工核对')
+    norm.add_argument('--data', default=os.environ.get('INVENTORY_DATA', 'data'))
+    norm.add_argument('--apply', action='store_true', help='仅写入映射明确的改动；名称/型号推断项跳过')
     args = parser.parse_args()
     if args.command == 'import-obsidian':
         print(json.dumps(import_notes(create_app(args.data), args.source, args.apply), ensure_ascii=False))
     elif args.command == 'backup':
         print(backup(args.data, args.target))
+    elif args.command == 'normalize-categories':
+        print(json.dumps(normalize_categories(args.data, args.apply), ensure_ascii=False, indent=2))
     else:
         print(restore(args.archive, args.target))
