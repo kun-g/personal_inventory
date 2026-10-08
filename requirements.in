@@ -4,3 +4,5 @@ qrcode>=8,<9
 PyYAML>=6,<7
 waitress>=3,<4
 pillow-heif>=1,<2
+mcp>=1.28,<2
+httpx>=0.28,<1

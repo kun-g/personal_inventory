@@ -272,7 +272,7 @@ def create_app(data_dir=None, password=None, testing=False):
                     condition=condition, identity=identity, notes=text(b.get('notes', ''), 5000),
                     photos=json.dumps(photos))
 
-    def transaction_item(b, editing=False):
+    def transaction_item(b, editing=False, creation_reason='首次登记'):
         item_id = identifier(b.get('id'))
         op_id = identifier(b.get('operation_id'))
         fields = validate_item(b)
@@ -306,7 +306,7 @@ def create_app(data_dir=None, password=None, testing=False):
                 placeholders = ','.join('?' for _ in fields)
                 conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{placeholders},?,?)',
                              (item_id, *fields.values(), now(), now()))
-                reason = '首次登记'
+                reason = creation_reason
             after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
             conn.execute('INSERT INTO history(item_id,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?)',
                          (item_id, json.dumps(item_dict(before)) if before else None, json.dumps(after), reason, now()))
@@ -343,6 +343,8 @@ def create_app(data_dir=None, password=None, testing=False):
     install(app)
     from batches import install as install_batches
     install_batches(app, validate_item, item_dict, now)
+    from agent_api import install as install_agent_api
+    install_agent_api(app, transaction_item, validate_item, item_dict, body, now)
     return app
 
 
