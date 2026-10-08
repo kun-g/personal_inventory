@@ -334,14 +334,52 @@ def test_batch_manual_stop_cannot_be_overwritten(app, client, location):
     assert client.get('/api/items').json==[]
 
 
-def test_batch_model_failure_keeps_reviewable_photo(app, client, location):
-    pid=photo(client)[0];bid=uid();client.post('/api/batches',json={'id':bid,'photos':[pid],'location_id':location},headers=H)
+def test_batch_failure_retries_without_candidates(app, client, location, monkeypatch):
+    import time
+    clock=[time.time()]
+    monkeypatch.setattr(time, 'time', lambda: clock[0])
+    pid=photo(client)[0];bid=uid()
+    client.post('/api/batches',json={'id':bid,'photos':[pid],'location_id':location},headers=H)
+    calls=[]
+    def fail(path):
+        calls.append(path)
+        raise TimeoutError()
+    app.config['BATCH_RECOGNIZER']=fail
+    for attempt in range(1,4):
+        assert app.run_batch_job()
+        b=client.get('/api/batches/'+bid).json
+        assert b['status']==('failed' if attempt==3 else 'retrying')
+        assert b['candidates']==[] and b['photos']==[pid] and b['progress']==0
+        assert b['attempts']==attempt
+        assert not app.run_batch_job()
+        clock[0]+=60
+    assert len(calls)==3 and client.get('/api/items').json==[]
+    assert client.post('/api/batches/'+bid+'/retry',headers=H).status_code==202
+    assert client.post('/api/batches/'+bid+'/retry',headers=H).status_code==202
+    app.config['BATCH_RECOGNIZER']=lambda path:[dict(name='设备',model='',category='',notes='')]
+    assert app.run_batch_job()
+    b=client.get('/api/batches/'+bid).json
+    assert b['status']=='ready' and len(b['candidates'])==1
+    assert client.post('/api/batches/'+bid+'/retry',headers=H).status_code==409
+
+
+def test_batch_auto_retry_recovers_and_manual_cancels_retry(app, client, location, monkeypatch):
+    import time
+    clock=[time.time()];monkeypatch.setattr(time,'time',lambda:clock[0])
+    pid=photo(client)[0];bid=uid()
+    client.post('/api/batches',json={'id':bid,'photos':[pid],'location_id':location},headers=H)
     def fail(path):raise TimeoutError()
     app.config['BATCH_RECOGNIZER']=fail
     assert app.run_batch_job()
-    b=client.get('/api/batches/'+bid).json
-    assert b['status']=='ready' and b['candidates'][0]['photos']==[pid]
-    assert '未完成' in b['candidates'][0]['notes']
+    clock[0]+=60
+    app.config['BATCH_RECOGNIZER']=lambda path:[dict(name='设备',model='',category='',notes='')]
+    assert app.run_batch_job()
+    assert client.get('/api/batches/'+bid).json['attempts']==2
+    with app.app_context():
+        with app.db():app.db().execute("UPDATE batches SET status='retrying', candidates='[]', progress=0 WHERE id=?",(bid,))
+    assert client.post('/api/batches/'+bid+'/manual',headers=H).json['status']=='ready'
+    assert not app.run_batch_job()
+
 
 
 def test_temporary_no_auth_keeps_request_guards_and_is_reversible(tmp_path,monkeypatch):

@@ -1,0 +1,48 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const fs=require('node:fs');
+function harness(){
+ const data=new Map();let writes=0,id=0,fail=false;
+ const context=vm.createContext({ArrayBuffer,Uint8Array,Blob,Error,Set,Promise,console,uid:()=>String(++id),$:()=>({}),store:async(name,mode,fn)=>{
+  const staged=new Map(data);const result=fn({get:k=>({result:structuredClone(data.get(k))}),put:(v,k)=>{if(v.bytes)writes++;staged.set(k,structuredClone(v));return {};},delete:k=>staged.delete(k)});
+  if(fail){fail=false;throw new Error('disk full');}
+  if(mode==='readwrite'){data.clear();for(const entry of staged)data.set(...entry);}return result?.result;
+ }});
+ vm.runInContext(fs.readFileSync('static/photos.js','utf8'),context);
+ vm.runInContext(fs.readFileSync('static/batches.js','utf8'),context);
+ return {context,data,run:s=>vm.runInContext(s,context),writes:()=>writes,fail:()=>{fail=true;}};
+}
+test('12 sequential additions write each photo once; metadata saves do not rewrite photos',async()=>{
+ const h=harness();
+ for(let i=0;i<12;i++)await h.run(`batchUpload.photos.push({bytes:new Uint8Array([${i}]).buffer,name:'photo'});persistBatchUpload()`);
+ assert.equal(h.writes(),12);
+ await h.run("batchUpload.location_id='box';persistBatchUpload()");assert.equal(h.writes(),12);
+ assert.ok(h.data.get('batch-upload').photos.every(p=>!p.bytes&&!p.blob));
+ await h.run('batchUpload.photos=[];batchStoredKeys=new Set();restoreBatchUpload()');
+ assert.equal(h.run('batchUpload.photos.length'),12);
+ assert.equal(h.run('new Uint8Array(batchUpload.photos[11].bytes)[0]'),11);
+ await h.run('batchUpload.photos.splice(0,1);persistBatchUpload()');
+ assert.equal(h.data.size,12);
+});
+test('legacy inline draft migrates and failed transaction is retried without losing bytes',async()=>{
+ const h=harness();h.data.set('batch-upload',{id:'old',photos:[{bytes:new Uint8Array([8]).buffer}],location_id:'box'});
+ await h.run('restoreBatchUpload()');h.fail();
+ await assert.rejects(h.run('persistBatchUpload()'),/disk full/);
+ assert.ok(h.data.get('batch-upload').photos[0].bytes);
+ await h.run('persistBatchUpload()');
+ await h.run('batchStoredKeys=new Set();restoreBatchUpload()');
+ assert.equal(h.run('new Uint8Array(batchUpload.photos[0].bytes)[0]'),8);
+});
+test('deduplication compares contents, not photo names or only size',()=>{
+ const h=harness();
+ assert.equal(h.run("samePhotoBytes({bytes:new Uint8Array([1,2]).buffer,name:'a'},{bytes:new Uint8Array([1,2]).buffer,name:'b'})"),true);
+ assert.equal(h.run("samePhotoBytes({bytes:new Uint8Array([1,2]).buffer,name:'a'},{bytes:new Uint8Array([1,3]).buffer,name:'a'})"),false);
+});
+test('same JPEG pixels with changed EXIF metadata are duplicates; changed pixels are not',()=>{
+ const h=harness();
+ const a=[255,216,255,225,0,4,1,2,255,219,0,3,8,255,218,0,2,7,255,217];
+ const b=[255,216,255,225,0,5,3,4,5,255,219,0,3,8,255,218,0,2,7,255,217];
+ const compare=()=>h.run(`samePhotoBytes({bytes:new Uint8Array(${JSON.stringify(a)}).buffer},{bytes:new Uint8Array(${JSON.stringify(b)}).buffer})`);
+ assert.equal(compare(),true);b[b.length-3]=9;assert.equal(compare(),false);
+});
