@@ -11,6 +11,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright,expect
 from werkzeug.serving import make_server
 from app import create_app
+from categories import category_table
 ROOT=Path(__file__).resolve().parents[1]
 CHROME='/Users/kun/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
 with tempfile.TemporaryDirectory() as temp:
@@ -33,7 +34,8 @@ with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/f'{i}.png';Image.new('RGB',(200,200),color).save(path);paths.append(str(path))
         page.locator('#batch-files').set_input_files(paths)
         expect(page.locator('#batch-photo-draft img')).to_have_count(2)
-        page.reload();expect(page.locator('#view-batch')).to_be_visible();page.locator('nav [data-view=collect]').click()
+        page.reload();expect(page.locator('#view-batch')).to_be_visible()
+        page.locator('nav [data-view=collect]').click()
         expect(page.locator('#batch-photo-draft img')).to_have_count(2)
         page.locator('#batch-start').click()
         expect(page.locator('#batch-list')).to_contain_text('后台整理中')
@@ -41,8 +43,26 @@ with tempfile.TemporaryDirectory() as temp:
         while app.run_batch_job():pass
         page.locator('#review-refresh').click()
         expect(page.locator('.review-row')).to_have_count(1)
+        category_requests=[]
+        def category_response(route):
+            category_requests.append(route.request.url)
+            route.abort() if len(category_requests)==1 else route.continue_()
+        page.route('**/api/categories', category_response)
+        with page.expect_event('requestfailed', predicate=lambda req: req.url.endswith('/api/categories')):
+            page.locator('[data-review-open]').click()
+        expect(page.locator('#network')).to_have_text('已连接')
+        page.locator('#review-form details').evaluate('(el)=>el.open=true')
+        page.locator('#review-category').fill('请求失败时仍可手填')
+        expect(page.locator('#review-category')).to_have_value('请求失败时仍可手填')
+        page.locator('#review-close').click()
         page.locator('[data-review-open]').click()
         expect(page.locator('#review-detail .photo-preview img')).to_have_count(2)
+        option_count = sum(1 + len(c['children']) for c in category_table())
+        expect(page.locator('#review-categories option')).to_have_count(option_count)
+        expect(page.locator('#review-category')).to_have_attribute('list', 'review-categories')
+        page.locator('#review-form details').evaluate('(el)=>el.open=true')
+        page.locator('#review-category').fill('电子元器件/连接器')
+        expect(page.locator('#review-category')).to_have_value('电子元器件/连接器')
         page.locator('#review-close').click()
         expect(page.locator('.review-row')).to_have_count(1)
         page.locator('[data-review-open]').click();page.locator('#review-feedback-button').click()
@@ -58,6 +78,13 @@ with tempfile.TemporaryDirectory() as temp:
         expect(page.locator('[data-review-open]')).to_have_count(0)
         page.locator('#review-existing').click();page.locator('[data-existing-item]').click()
         expect(page.locator('#detail-dialog')).to_be_visible()
+        expect(page.locator('#edit-categories option')).to_have_count(option_count)
+        expect(page.locator('#edit-category')).to_have_attribute('list', 'edit-categories')
+        page.locator('#close-detail').click()
+        page.locator('[data-existing-item]').click()
+        page.locator('#edit-category').fill('自定义分类')
+        expect(page.locator('#edit-category')).to_have_value('自定义分类')
+        assert len(category_requests)==2  # One failed request, one successful session cache.
         with app.app_context():assert app.db().execute('SELECT COUNT(*) FROM items').fetchone()[0]==1
         assert not errors,errors
         browser.close()

@@ -57,10 +57,29 @@ uv pip install --python .venv/bin/python -r requirements.lock.txt
 
 数据目录默认权限为仅当前系统用户访问，且被 Git 忽略。上传照片保留原文件，预览图自动缩小并校正方向。照片识别使用本机 oMLX，不发送到云端。
 
+## 分类与存量归一
+
+分类和旧值映射以 [taxonomy.json](taxonomy.json) 为准，人读说明见 [分类体系](.agents/skills/inventory-intake-classification/references/taxonomy.md)。`GET /api/categories` 返回 `[{"name":"一级","children":["二级"]}]`，沿用访问认证。核对页和编辑页提供完整分类候选，仍允许手填。模型表外分类会归一为表内建议，原分类写入不确定点或备注并标记需确认；库存写入 API 保留自由文本。
+
+```sh
+.venv/bin/python manage.py normalize-categories --data /绝对路径/库存快照
+.venv/bin/python manage.py normalize-categories --data /绝对路径/库存快照 --confirmed /绝对路径/确认清单.json
+.venv/bin/python manage.py normalize-categories --data /绝对路径/已核对的库存副本 --confirmed /绝对路径/确认清单.json --apply
+```
+
+默认通过 SQLite 只读连接输出全部物品的 JSON 核对清单：id、名称、原分类、建议分类、依据、是否需确认、是否改值。不会初始化应用或运行后台任务。预览未传 `--data` 时使用 `INVENTORY_DATA` 或 `data/`；`--apply` 必须显式传 `--data`，环境变量不能代替。
+
+`--confirmed` 文件格式为 `{物品id: 分类}`，分类必须是表内二级分类或没有二级的一级分类；id 必须存在于本次数据目录且不能重复。文件错误在任何写入前报告。确认值优先于所有自动建议，包括原本映射明确的条目。没有列在文件里的、映射明确的改动仍然会写入；未列出的需确认项仍跳过。预览也会显示覆盖结果及 `confirmed: true`。确认文件应保存在本地忽略目录或仓库外，不提交 Git。
+
+`--apply` 写入用户确认或映射明确的变化，其余需确认项跳过。逐件复用编辑事务、版本检查、operation 和 history；原因记录原分类，确认文件指定的条目额外注明“用户确认”。重跑跳过已归一项。单条版本冲突等 HTTP 错误回滚该条并继续；数据库锁定、只读、磁盘满等存储错误及其他意外异常立即停止后续写入，先前成功提交保留。两种情况都会输出 JSON 汇总：`applied` / `failed` 为成功/失败条数；`aborted` 和 `fatal_error` 表明是否因系统错误中止及原因；每行 `attempted` 表示是否已尝试写入，`error` 为 null 或带 `code`（conflict / write_failed）与 `message` 的失败原因。只要 `failed > 0` 或 `aborted`，进程以非零码退出。
+
+分类新增需用户确认后修改 JSON，再同步生成说明表。当前真实库存迁移仍另行安排执行。归一命令只处理库存物品，已有批次草稿候选不在范围内。
+
 ## 验证
 
 ```sh
 .venv/bin/python -m pytest -q
+node --test tests/*.test.cjs
 CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/browser_smoke.py
 ```
 

@@ -27,7 +27,8 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
     @app.post('/api/agent/items')
     def agent_create_item():
         payload = body()
-        item = transaction_item(payload, creation_reason=agent_reason(payload.get('reason', '')))
+        item = transaction_item(app.db(), payload, validate_item(payload),
+                                creation_reason=agent_reason(payload.get('reason', '')))
         if item['identity'] == 'pending':
             app.enqueue_recognition(item['id'])
         return jsonify(item), 201

@@ -1,0 +1,444 @@
+{
+  "categories": [
+    {
+      "name": "电子元器件",
+      "description": "",
+      "children": [
+        {
+          "name": "芯片",
+          "description": "裸芯片、芯片管、贴片 IC",
+          "keywords": [
+            "裸芯片",
+            "芯片管",
+            "贴片IC"
+          ]
+        },
+        {
+          "name": "被动元件",
+          "description": "电阻、电容、电感、晶振",
+          "keywords": [
+            "电阻",
+            "电容",
+            "电感",
+            "晶振"
+          ]
+        },
+        {
+          "name": "分立器件",
+          "description": "二极管、三极管、MOS 管、LED",
+          "keywords": []
+        },
+        {
+          "name": "机电元件",
+          "description": "按键、开关、继电器、蜂鸣器、电机",
+          "keywords": []
+        },
+        {
+          "name": "连接器",
+          "description": "排针排母、端子、接插件",
+          "keywords": []
+        }
+      ]
+    },
+    {
+      "name": "开发板与模块",
+      "description": "",
+      "children": [
+        {
+          "name": "开发板",
+          "description": "ESP32、Arduino、树莓派等主控板",
+          "keywords": [
+            "开发板",
+            "DevKit",
+            "Arduino",
+            "树莓派"
+          ]
+        },
+        {
+          "name": "功能模块",
+          "description": "传感器、显示屏、通信、电源模块",
+          "keywords": [
+            "传感器",
+            "功能模块"
+          ]
+        },
+        {
+          "name": "套件",
+          "description": "教育套件、成套实验包",
+          "keywords": [
+            "教育套件",
+            "实验套件"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "电子工具与耗材",
+      "description": "",
+      "children": [
+        {
+          "name": "工具",
+          "description": "烙铁、万用表、示波器、剥线钳",
+          "keywords": [
+            "烙铁",
+            "万用表",
+            "示波器",
+            "剥线钳"
+          ]
+        },
+        {
+          "name": "耗材",
+          "description": "焊锡、助焊剂、热缩管、杜邦线、面包板",
+          "keywords": [
+            "焊锡",
+            "助焊剂",
+            "热缩管",
+            "杜邦线",
+            "面包板"
+          ]
+        },
+        {
+          "name": "线材与电源",
+          "description": "数据线、电源适配器、电池",
+          "keywords": [
+            "数据线",
+            "电源适配器",
+            "电池"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "数码设备",
+      "description": "",
+      "children": [
+        {
+          "name": "手机与平板",
+          "description": "",
+          "keywords": [
+            "手机",
+            "平板",
+            "iPhone",
+            "iPad"
+          ]
+        },
+        {
+          "name": "音频",
+          "description": "耳机、音箱",
+          "keywords": [
+            "耳机",
+            "音箱",
+            "录音",
+            "AirPods",
+            "HomePod"
+          ]
+        },
+        {
+          "name": "影像",
+          "description": "相机、镜头、云台",
+          "keywords": [
+            "相机",
+            "镜头",
+            "云台"
+          ]
+        },
+        {
+          "name": "配件",
+          "description": "充电器、保护壳、存储卡",
+          "keywords": [
+            "充电器",
+            "保护壳",
+            "存储卡"
+          ]
+        },
+        {
+          "name": "可穿戴",
+          "description": "智能手表、头显、手环",
+          "keywords": [
+            "智能手表",
+            "智能腕表",
+            "运动手表",
+            "头显",
+            "手环",
+            "Apple Watch",
+            "Watch Ultra",
+            "Vision Pro"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "电脑与配件",
+      "description": "",
+      "children": [
+        {
+          "name": "电脑",
+          "description": "笔记本、主机",
+          "keywords": [
+            "笔记本",
+            "主机",
+            "MacBook"
+          ]
+        },
+        {
+          "name": "外设",
+          "description": "键盘、鼠标、显示器、扩展坞",
+          "keywords": [
+            "键盘",
+            "鼠标",
+            "显示器",
+            "扩展坞"
+          ]
+        },
+        {
+          "name": "存储",
+          "description": "硬盘、U 盘",
+          "keywords": [
+            "硬盘",
+            "U盘",
+            "U 盘"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "家电",
+      "description": "",
+      "children": [
+        {
+          "name": "大家电",
+          "description": "洗衣机、烘干机",
+          "keywords": [
+            "洗衣机",
+            "烘干机",
+            "电视",
+            "冰箱"
+          ]
+        },
+        {
+          "name": "小家电",
+          "description": "电水壶、咖啡机、吹风机",
+          "keywords": [
+            "电水壶",
+            "咖啡机",
+            "吹风机"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "工具",
+      "description": "",
+      "children": [
+        {
+          "name": "手工具",
+          "description": "螺丝刀、扳手、卷尺",
+          "keywords": [
+            "螺丝刀",
+            "扳手",
+            "卷尺"
+          ]
+        },
+        {
+          "name": "3D 打印",
+          "description": "打印机配件、耗材",
+          "keywords": [
+            "3D打印",
+            "3D 打印"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "衣物",
+      "description": "",
+      "children": [
+        {
+          "name": "上装",
+          "description": "",
+          "keywords": [
+            "卫衣",
+            "上衣",
+            "短袖",
+            "长袖",
+            "防晒衣",
+            "打底衫"
+          ]
+        },
+        {
+          "name": "下装",
+          "description": "",
+          "keywords": [
+            "长裤",
+            "牛仔裤",
+            "卫裤",
+            "短裤"
+          ]
+        },
+        {
+          "name": "内衣",
+          "description": "",
+          "keywords": [
+            "内裤",
+            "内衣"
+          ]
+        },
+        {
+          "name": "运动服",
+          "description": "",
+          "keywords": [
+            "泳裤",
+            "泳衣",
+            "运动服"
+          ]
+        },
+        {
+          "name": "鞋袜",
+          "description": "鞋、袜子",
+          "keywords": [
+            "布鞋",
+            "运动鞋",
+            "拖鞋",
+            "皮鞋",
+            "凉鞋",
+            "靴子",
+            "袜子",
+            "棉袜",
+            "短袜",
+            "长袜"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "配饰",
+      "description": "帽子、围巾、首饰、非智能手表",
+      "children": []
+    },
+    {
+      "name": "箱包",
+      "description": "背包、收纳包、行李箱",
+      "children": []
+    },
+    {
+      "name": "书籍与资料",
+      "description": "",
+      "children": [
+        {
+          "name": "书籍",
+          "description": "",
+          "keywords": [
+            "书籍"
+          ]
+        },
+        {
+          "name": "文档与票据",
+          "description": "说明书、保修卡、发票",
+          "keywords": [
+            "说明书",
+            "保修卡",
+            "发票"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "厨房与餐具",
+      "description": "",
+      "children": [
+        {
+          "name": "水杯",
+          "description": "",
+          "keywords": [
+            "水杯",
+            "咖啡杯"
+          ]
+        },
+        {
+          "name": "餐具",
+          "description": "",
+          "keywords": [
+            "餐具"
+          ]
+        },
+        {
+          "name": "咖啡器具",
+          "description": "",
+          "keywords": [
+            "滤杯",
+            "咖啡滤纸"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "日用与家居",
+      "description": "",
+      "children": [
+        {
+          "name": "收纳",
+          "description": "",
+          "keywords": [
+            "书架",
+            "收纳盒"
+          ]
+        },
+        {
+          "name": "清洁",
+          "description": "",
+          "keywords": [
+            "清洁剂"
+          ]
+        },
+        {
+          "name": "洗护",
+          "description": "",
+          "keywords": [
+            "护理液",
+            "洗发水",
+            "沐浴露"
+          ]
+        },
+        {
+          "name": "家居装饰",
+          "description": "",
+          "keywords": [
+            "装饰画"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "玩具与收藏",
+      "description": "徽章、手办、模型",
+      "children": []
+    },
+    {
+      "name": "运动户外",
+      "description": "",
+      "children": []
+    },
+    {
+      "name": "其他",
+      "description": "无法归类时使用，备注写建议分类",
+      "children": []
+    }
+  ],
+  "legacy_mappings": {
+    "数码": "数码设备",
+    "数码产品": "数码设备",
+    "电脑": "电脑与配件/电脑",
+    "衣物": "衣物",
+    "书籍": "书籍与资料/书籍",
+    "水杯": "厨房与餐具/水杯",
+    "日用品": "日用与家居",
+    "家居": "日用与家居/家居装饰",
+    "玩具": "玩具与收藏",
+    "教育用机械电子套件": "开发板与模块/套件",
+    "家电": "家电",
+    "箱包": "箱包",
+    "配饰": "配饰",
+    "工具": "工具",
+    "": ""
+  }
+}

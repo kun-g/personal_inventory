@@ -35,7 +35,8 @@ with tempfile.TemporaryDirectory() as temp:
         page.goto(base)
         page.locator('#password').fill('browser-test')
         page.locator('#login-form button').click()
-        # start() finishes async draft/batch restoration after showing the shell.
+        expect(page.locator('#shell')).to_be_visible()
+        # Wait for start() to finish its initial navigation before entering legacy capture.
         expect(page.locator('#view-batch')).to_be_visible()
         page.evaluate("switchView('capture')")
         page.locator('#new-location-shortcut').click()
@@ -162,7 +163,7 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('nav [data-view=locations]').click()
         page.locator('[data-label]').click()
         expect(page.locator('#print-area img')).to_be_visible()
-        page.wait_for_function("() => { const img=document.querySelector('#print-area img'); return img.complete && img.naturalWidth>0; }")
+        assert page.locator('#print-area img').evaluate('(img)=>img.complete && img.naturalWidth>0')
         page.locator('#close-label').click()
         page.evaluate("switchView('capture')")
         # Recover a legacy queue with two expired photos using only one replacement.
