@@ -22,16 +22,16 @@ async function closeReview(){
  const b=reviewFocus?.r&&$('review-form')?reviewFocus.b:null;
  // Closing waits only for durable local storage, never a network request.
  if(b&&await captureReviewFields()===false)return;
- $('review-dialog').close();reviewFocus=null;renderReviewList();
+ closeReviewSession(reviewSession);renderReviewList();
  if(b&&!reviewSaving&&!InventoryUI.incompleteDraft(b))syncReview(b).catch(reportReviewSyncError);
 }
 async function openReview(bid,rid){
  const b=reviewBatches.find(batch=>batch.id===bid),r=b?.candidates.find(row=>row.id===rid);
  if(!r||r.saved)return;
  if(linkedCandidate(b,r))return openExistingItem(InventoryUI.linkedItems(b,r)[0].id);
- reviewFocus={b,r};reviewStatus('');
+ reviewSession++;reviewFocus={b,r};reviewStatus('');
  const history=(r.feedback_history||[]).map(entry=>`<div class="review-history"><strong>你的修改意见</strong><p>${escapeHTML(entry.opinion)}</p><p class="small">原建议：${escapeHTML((entry.before||[]).join('、'))}</p></div>`).join('');
- $('review-detail').innerHTML=`<div class="photo-preview candidate-photos">${r.photos.map(photo=>`<a href="/photos/${escapeHTML(photo)}" target="_blank" rel="noopener"><img src="/photos/${escapeHTML(photo)}" alt="物品来源照片"></a>`).join('')}</div><form id="review-form"><fieldset ${reviewEditable(b)?'':'disabled'}><label>名称<input id="review-name" required maxlength="150" value="${escapeHTML(r.name)}"></label><label>存放位置<select id="review-location">${locationOptions('选择位置',{activeOnly:true,selected:r.location_id})}</select></label><div class="form-grid"><label>数量精度<select id="review-precision"><option value="exact">精确</option><option value="estimate">估计</option><option value="unknown">未知</option></select></label><label>数量<input id="review-quantity" type="number" min="0" step="any" inputmode="decimal" value="${r.quantity??''}"></label><label>单位<input id="review-unit" required maxlength="20" value="${escapeHTML(r.unit)}"></label></div><div class="quick-actions"><button id="review-one" class="chip" type="button">就是 1 件</button></div>${r.quantity_locked?'<p class="quantity-lock-note">自动识别不会恢复数量，请手工核对并填写。</p>':''}<div class="form-grid two"><label>分类<input id="review-category" maxlength="80" list="review-categories" value="${escapeHTML(r.category)}"><datalist id="review-categories"></datalist></label><label>型号<input id="review-model" maxlength="150" value="${escapeHTML(r.model)}"></label></div><label>实物状态<select id="review-condition"><option value="untested">待测试</option><option value="usable">可用</option><option value="broken">损坏</option><option value="disposed">已处理</option><option value="incoming">待发货</option></select></label><label>备注<textarea id="review-notes" maxlength="5000">${escapeHTML(r.notes)}</textarea></label>${typeof attributeCandidateLine==='function'?attributeCandidateLine(r.attributes):''}${history}<div id="review-duplicates"></div><div class="candidate-secondary"><button id="review-split" class="text-button" type="button">拆分一条</button><button id="review-delete" class="text-button danger" type="button">删除此条</button></div><footer class="sheet-footer"><button id="review-close-footer" class="secondary" type="button">关闭</button><button id="review-feedback-button" class="secondary" type="button">识别有误</button><button id="review-confirm" class="primary" type="submit">确认入库</button></footer></fieldset></form>`;
+ $('review-detail').innerHTML=`<div class="photo-preview candidate-photos">${r.photos.map(photo=>`<a href="/photos/${escapeHTML(photo)}" target="_blank" rel="noopener"><img src="/photos/${escapeHTML(photo)}" alt="物品来源照片"></a>`).join('')}</div><form id="review-form"><fieldset ${reviewReady(b)?'':'disabled'}><label>名称<input id="review-name" required maxlength="150" value="${escapeHTML(r.name)}"></label><label>存放位置<select id="review-location">${locationOptions('选择位置',{activeOnly:true,selected:r.location_id})}</select></label><div class="form-grid"><label>数量精度<select id="review-precision"><option value="exact">精确</option><option value="estimate">估计</option><option value="unknown">未知</option></select></label><label>数量<input id="review-quantity" type="number" min="0" step="any" inputmode="decimal" value="${r.quantity??''}"></label><label>单位<input id="review-unit" required maxlength="20" value="${escapeHTML(r.unit)}"></label></div><div class="quick-actions"><button id="review-one" class="chip" type="button">就是 1 件</button></div>${r.quantity_locked?'<p class="quantity-lock-note">自动识别不会恢复数量，请手工核对并填写。</p>':''}<div class="form-grid two"><label>分类<input id="review-category" maxlength="80" list="review-categories" value="${escapeHTML(r.category)}"><datalist id="review-categories"></datalist></label><label>型号<input id="review-model" maxlength="150" value="${escapeHTML(r.model)}"></label></div><label>实物状态<select id="review-condition"><option value="untested">待测试</option><option value="usable">可用</option><option value="broken">损坏</option><option value="disposed">已处理</option><option value="incoming">待发货</option></select></label><label>备注<textarea id="review-notes" maxlength="5000">${escapeHTML(r.notes)}</textarea></label>${typeof attributeCandidateLine==='function'?attributeCandidateLine(r.attributes):''}${history}<div id="review-duplicates"></div><div class="candidate-secondary"><button id="review-split" class="text-button" type="button">拆分一条</button><button id="review-delete" class="text-button danger" type="button">删除此条</button></div><footer class="sheet-footer"><button id="review-close-footer" class="secondary" type="button">关闭</button><button id="review-feedback-button" class="secondary" type="button">识别有误</button><button id="review-confirm" class="primary" type="submit">确认入库</button></footer></fieldset></form>`;
  for(const field of ['location','precision','condition'])$('review-'+field).value=r[field==='location'?'location_id':field];
  enhanceLocationSelect('review-location');applyReviewQuantityState();
  $('review-precision').addEventListener('change',applyReviewQuantityState);
@@ -39,31 +39,34 @@ async function openReview(bid,rid){
  $('review-form').addEventListener('input',captureReviewFields);$('review-form').addEventListener('change',captureReviewFields);
  $('review-close-footer').onclick=closeReview;
  $('review-feedback-button').onclick=async()=>{
-  await captureReviewFields();reviewSaving=true;
-  try{await syncReview(b);if(reviewFocus?.r===r)openFeedback(b,[r.id]);}catch(error){reviewStatus(error.message);}finally{reviewSaving=false;}
+  await captureReviewFields();setReviewSaving(true,[b]);
+  try{await syncReview(b);if(reviewFocus?.r===r)openFeedback(b,[r.id]);}catch(error){reviewStatus(error.message);}finally{setReviewSaving(false);}
  };
  $('review-split').onclick=()=>mutateCandidate('split');$('review-delete').onclick=()=>mutateCandidate('delete');
  $('review-form').onsubmit=async event=>{
   event.preventDefault();if(reviewSaving)return;await captureReviewFields();
   if(r.precision!=='unknown'&&(r.quantity===null||!Number.isFinite(r.quantity)))return reviewStatus('请填写数量或选择未知');
-  r.identity='confirmed';
-  try{await commitReviews([{b,r}]);$('review-dialog').close();reviewFocus=null;}catch(error){reviewStatus(error.message);}
+  r.identity='confirmed';const session=reviewSession;
+  try{await commitReviews([{b,r}]);closeReviewSession(session);}catch(error){reviewStatus(error.message);}
  };
- if(!reviewEditable(b))reviewStatus('正在后台整理，原照片和建议已保留。');
+ if(!reviewReady(b))reviewStatus('正在后台整理，原照片和建议已保留。');
+ applyReviewWriteState();
  if(!$('review-dialog').open)$('review-dialog').showModal();loadCategorySuggestions();
  if(reviewEditable(b))loadReviewDuplicates(b,r);
 }
 async function mutateCandidate(action){
  if(reviewSaving||!reviewFocus?.r)return;
- await captureReviewFields();const {b,r}=reviewFocus;
+ const focus=reviewFocus,session=reviewSession;
+ if(await captureReviewFields()===false||reviewFocus!==focus)return;
+ const {b,r}=focus;
  if(action==='delete'&&!confirm('删除这条候选？原照片仍保留在批次中。'))return;
- reviewSaving=true;
+ setReviewSaving(true,[b]);
  try{
   await reviewSyncChain.catch(()=>{});
   const copy=structuredClone(b);
   if(action==='delete')copy.candidates=copy.candidates.filter(row=>row.id!==r.id);
   const saved=action==='split'?await regroupReview(b,'split',[r.id]):await api('/api/batches/'+b.id,{method:'PUT',body:{version:b.version,candidates:copy.candidates}});
   Object.assign(b,saved);reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));
-  $('review-dialog').close();reviewFocus=null;renderReviewList();toast(action==='delete'?'已删除候选，原照片保留':'已拆分一条，请分别核对数量');
- }catch(error){reviewStatus(error.message);}finally{reviewSaving=false;}
+  closeReviewSession(session);renderReviewList();toast(action==='delete'?'已删除候选，原照片保留':'已拆分一条，请分别核对数量');
+ }catch(error){reviewStatus(error.message);}finally{setReviewSaving(false);}
 }

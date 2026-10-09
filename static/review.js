@@ -3,7 +3,36 @@
 let reviewBatches=[],reviewFocus=null,reviewSaving=false,reviewPoll=false,reviewFeedbackNotice=null,reviewTargetBatch=null;
 const linkedCandidate=InventoryUI.inStock;
 const activeFeedback=b=>(b.feedback||[]).find(j=>['queued','running'].includes(j.status));
-const reviewEditable=b=>b.status==='ready'&&!activeFeedback(b);
+let reviewSession=0,reviewWriteBatches=null;
+const reviewReady=b=>b.status==='ready'&&!activeFeedback(b);
+const reviewBusy=b=>reviewSaving&&(!reviewWriteBatches||reviewWriteBatches.has(b.id));
+const reviewEditable=b=>reviewReady(b)&&!reviewBusy(b);
+const reviewBusyNotice='操作尚未完成，本批次暂时只读；可以关闭，稍后继续编辑。';
+function setReviewSaving(saving,batches=null){
+ reviewSaving=saving;reviewWriteBatches=saving&&batches?new Set(batches.map(b=>b.id)):null;renderReviewList();
+ if(!saving&&reviewFocus?.r&&$('review-form')&&$('review-dialog').open){
+  const b=reviewBatches.find(b=>b.id===reviewFocus.b.id),r=b?.candidates.find(r=>r.id===reviewFocus.r.id&&!r.saved);
+  if(!r){reviewFocus=null;$('review-detail').innerHTML='<p>这条候选已更新，请关闭后在列表中核对最新结果。</p>';reviewStatus('');}
+  else if(r!==reviewFocus.r){openReview(b.id,r.id);return;}
+ }
+ applyReviewWriteState();
+ if(!saving&&reviewFocus?.r&&$('review-form')&&reviewEditable(reviewFocus.b))loadReviewDuplicates(reviewFocus.b,reviewFocus.r);
+}
+function applyReviewWriteState(){
+ const busy=reviewFocus?.b&&reviewBusy(reviewFocus.b);
+ for(const el of $('review-detail').querySelectorAll('button,input,select,textarea')){
+  if(el.id==='review-close-footer')continue;
+  if(busy){if(!('reviewDisabled' in el.dataset))el.dataset.reviewDisabled=String(el.disabled);el.disabled=true;}
+  else if('reviewDisabled' in el.dataset){el.disabled=el.dataset.reviewDisabled==='true';delete el.dataset.reviewDisabled;}
+ }
+ if(busy)reviewStatus(reviewBusyNotice);
+ else if($('review-detail-status').textContent===reviewBusyNotice)reviewStatus('');
+ applyReviewQuantityState();
+}
+function closeReviewSession(session){
+ if(session!==reviewSession)return;
+ $('review-dialog').close();reviewFocus=null;reviewSession++;
+}
 function reviewPending(b){return InventoryUI.pending(b);}
 function reviewSelected(){return reviewBatches.flatMap(b=>reviewPending(b).filter(r=>r.selected&&reviewEditable(b)).map(r=>({b,r})));}
 async function loadBatchList(){
@@ -12,7 +41,7 @@ async function loadBatchList(){
  const previous=JSON.stringify(reviewBatches),next=[];
  for(const [i,b] of rows.entries()){
   const current=reviewBatches.find(row=>row.id===b.id),draft=local[i];
-  if(current&&(reviewSyncing.has(b.id)||current.version>b.version||(reviewFocus?.b===current&&$('review-dialog').open))){next.push(current);continue;}
+  if(current&&(reviewSyncing.has(b.id)||current.version>b.version||(reviewFocus?.b===current&&$('review-dialog').open&&!reviewBusy(current)))){next.push(current);continue;}
   if(draft&&draft.version!==b.version){
    reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));
    toast('批次已由其他操作更新，已载入最新内容。');
@@ -75,7 +104,7 @@ function renderReviewList(){
  for(const button of document.querySelectorAll('[data-linked-choices]'))button.onclick=()=>{
   const b=reviewBatches.find(b=>b.id===button.dataset.batch),r=b.candidates.find(r=>r.id===button.dataset.linkedChoices);
   $('review-detail').innerHTML=InventoryUI.linkedItems(b,r).map(item=>`<button class="secondary full" data-linked-item="${escapeHTML(item.id)}">${escapeHTML(item.name)} · 在库</button>`).join('');
-  reviewFocus=null;reviewStatus('');$('review-dialog').showModal();
+  reviewSession++;reviewFocus=null;reviewStatus('');$('review-dialog').showModal();
   for(const item of $('review-detail').querySelectorAll('[data-linked-item]'))item.onclick=()=>{$('review-dialog').close();openExistingItem(item.dataset.linkedItem);};
  };
  for(const button of document.querySelectorAll('[data-manual]'))button.onclick=async()=>{try{await api('/api/batches/'+button.dataset.manual+'/manual',{method:'POST'});await loadBatchList();}catch(e){batchMessage(e.message);}};
@@ -91,8 +120,8 @@ function reviewStatus(text){$('review-detail-status').textContent=text;}
 async function commitReviews(entries){
  if(reviewSaving)return;
  entries=entries.filter(({b,r})=>!r.saved&&!linkedCandidate(b,r)&&reviewEditable(b));if(!entries.length)return;
- await reviewSyncChain.catch(()=>{});reviewSaving=true;renderReviewActions();let completed=0;
- $('review-dialog').querySelectorAll('button,input,select,textarea').forEach(e=>e.disabled=true);
+ setReviewSaving(true,entries.map(({b})=>b));let completed=0;
+ await reviewSyncChain.catch(()=>{});
  try{
   const grouped=new Map();for(const {b,r} of entries){if(!grouped.has(b.id))grouped.set(b.id,{b,ids:[]});grouped.get(b.id).ids.push(r.id);}
   for(const {b,ids} of grouped.values()){
@@ -100,22 +129,22 @@ async function commitReviews(entries){
    const payload={version:copy.version,candidates:copy.candidates};const separate=copy.candidates.filter(r=>r.selected&&r.separate_item).map(r=>r.id);if(separate.length)payload.separate_candidate_ids=separate;const signature=JSON.stringify(payload);
    const key='review-operation:'+b.id,old=await store('draft','readonly',s=>s.get(key));const op=old?.signature===signature?old:{signature,id:uid()};await store('draft','readwrite',s=>s.put(op,key));payload.operation_id=op.id;
    reviewStatus('正在保存到库存…');batchMessage(`正在确认入库，已完成 ${completed} 件…`);
-   await api('/api/batches/'+b.id+'/commit',{method:'POST',body:payload});completed+=ids.length;
+   Object.assign(b,await api('/api/batches/'+b.id+'/commit',{method:'POST',body:payload}));completed+=ids.length;
    reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));await store('draft','readwrite',s=>s.delete(key));
   }
   await refresh();await loadBatchList();batchMessage(`${completed} 件已入库，其他物品继续留在待整理。`);
  }catch(e){batchMessage(`${completed} 件已完成；其余未完成：${e.message}`);throw e;}
- finally{reviewSaving=false;renderReviewActions();$('review-dialog').querySelectorAll('button,input,select,textarea').forEach(e=>e.disabled=false);applyReviewQuantityState();}
+ finally{setReviewSaving(false);}
 }
 function openFeedback(b,ids,opinion=''){
- reviewFocus={b,ids};reviewStatus('');
+ reviewSession++;reviewFocus={b,ids};reviewStatus('');
  $('review-detail').innerHTML=`<h3>让 AI 重新整理</h3><p class="muted">说明哪里不对、希望怎样分类、合并或拆分。原照片与修改意见都会保留，新结果仍需你核对。</p><form id="feedback-form"><label>修改意见<textarea id="feedback-opinion" required maxlength="2000" placeholder="例如：这两张是同一件物品的正反面，请合并。">${escapeHTML(opinion)}</textarea></label><p class="muted small">修改意见和所选建议会发送到云端模型。</p><button class="primary full">提交意见并重新整理</button></form>`;
  const operation=uid();
- $('feedback-form').onsubmit=async e=>{e.preventDefault();if(reviewSaving)return;const opinion=$('feedback-opinion').value.trim();if(!opinion)return;reviewSaving=true;e.submitter.disabled=true;reviewStatus('正在保存修改意见…');try{
-  await api('/api/batches/'+b.id+'/feedback',{method:'POST',body:{version:b.version,candidate_ids:ids,opinion,operation_id:operation}});
-  await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));$('review-dialog').close();reviewFeedbackNotice=operation;batchMessage('修改意见已保存，后台正在重新整理。');await loadBatchList();
- }catch(err){reviewStatus(err.message);}finally{reviewSaving=false;e.submitter.disabled=false;}};
- if(!$('review-dialog').open)$('review-dialog').showModal();
+ $('feedback-form').onsubmit=async e=>{e.preventDefault();if(reviewSaving)return;const opinion=$('feedback-opinion').value.trim();if(!opinion)return;const session=reviewSession;setReviewSaving(true,[b]);try{
+  Object.assign(b,await api('/api/batches/'+b.id+'/feedback',{method:'POST',body:{version:b.version,candidate_ids:ids,opinion,operation_id:operation}}));
+  await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));closeReviewSession(session);reviewFeedbackNotice=operation;batchMessage('修改意见已保存，后台正在重新整理。');await loadBatchList();
+ }catch(err){reviewStatus(err.message);}finally{setReviewSaving(false);}};
+ applyReviewWriteState();if(!$('review-dialog').open)$('review-dialog').showModal();
 }
 $('review-close').onclick=()=>closeReview();
 $('review-dialog').addEventListener('cancel',event=>{event.preventDefault();closeReview();});
@@ -137,7 +166,7 @@ const reviewDirty=new Set(),reviewSyncing=new Set();
 let reviewSyncChain=Promise.resolve();
 function syncReview(b){
  const task=async()=>{
-  if(!reviewDirty.has(b.id)||!reviewEditable(b))return b;
+  if(!reviewDirty.has(b.id)||!reviewReady(b))return b;
   const signature=JSON.stringify(b.candidates),version=b.version;reviewSyncing.add(b.id);
   try{
    const saved=await api('/api/batches/'+b.id,{method:'PUT',body:{version,candidates:JSON.parse(signature)}});
@@ -167,20 +196,20 @@ async function regroupReview(b,action,ids){
  await store('draft','readwrite',s=>s.delete(key));return saved;
 }
 async function mergeReviewCandidates(selected){
- if(selected.length<2)return;
- const b=selected[0].b,first=selected[0].r;reviewSaving=true;
+ if(reviewSaving||selected.length<2)return;
+ const b=selected[0].b,first=selected[0].r,session=reviewSession;setReviewSaving(true,[b]);
  try{
   const saved=await regroupReview(b,'merge',selected.map(({r})=>r.id));
-  Object.assign(b,saved);reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));renderReviewList();openReview(b.id,first.id);
- }finally{reviewSaving=false;renderReviewActions();}
+  Object.assign(b,saved);reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));renderReviewList();if(reviewSession===session&&!$('review-dialog').open)openReview(b.id,first.id);
+ }finally{setReviewSaving(false);renderReviewActions();}
 }
 async function dismissLinkedReview(button){
  if(reviewSaving)return;
- const b=reviewBatches.find(row=>row.id===button.dataset.batch);reviewSaving=true;button.disabled=true;
+ const b=reviewBatches.find(row=>row.id===button.dataset.batch);setReviewSaving(true,[b]);button.disabled=true;
  try{
   await syncReview(b);
   const body={version:b.version,operation_id:uid(),...(button.dataset.dismissCandidate?{candidate_id:button.dataset.dismissCandidate}:{item_id:button.dataset.dismissItem,photos:JSON.parse(button.dataset.dismissPhotos)})};
   const saved=await api('/api/batches/'+b.id+'/dismiss-linked',{method:'POST',body});
   Object.assign(b,saved);reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));renderReviewList();toast('已从批次移除，库存和原照片保留');
- }catch(error){batchMessage(error.message);button.disabled=false;}finally{reviewSaving=false;renderReviewActions();}
+ }catch(error){batchMessage(error.message);button.disabled=false;}finally{setReviewSaving(false);renderReviewActions();}
 }

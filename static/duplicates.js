@@ -4,7 +4,7 @@ async function loadReviewDuplicates(b,r){
  const panel=$('review-duplicates');
  try{
   const data=await api(`/api/batches/${b.id}/candidates/${r.id}/duplicates`);
-  if(reviewFocus?.r!==r||$('review-duplicates')!==panel)return;
+  if(reviewFocus?.r!==r||$('review-duplicates')!==panel||!reviewEditable(b))return;
   panel.innerHTML=data.matches.map(match=>`<div class="panel soft"><strong>疑似重复：${escapeHTML(match.name)}</strong><p class="small">${escapeHTML(match.reasons.join('；'))}</p><button class="secondary" data-merge-target="${match.item_id}">合并到已有物品</button></div>`).join('');
   if(data.matches.length||linkedCandidate(b,r))panel.innerHTML+='<button id="review-separate" type="button" class="secondary">作为同款另一件新建</button> <button id="review-not-same" type="button" class="text-button">不是同一件</button>';
   for(const button of panel.querySelectorAll('[data-merge-target]'))button.onclick=()=>openCandidateMerge(b,r,button.dataset.mergeTarget);
@@ -22,18 +22,18 @@ function reviewFormCandidate(r){
 }
 async function openCandidateMerge(b,r,itemId){
  if(reviewSaving)return;
- reviewSaving=true;
+ const session=reviewSession;setReviewSaving(true,[b]);
  try{
   const copy=structuredClone(b),row=reviewFormCandidate(r);
   copy.candidates=copy.candidates.map(candidate=>candidate.id===r.id?row:candidate);
   const saved=await api('/api/batches/'+b.id,{method:'PUT',body:{version:b.version,candidates:copy.candidates}});
   // Keep the visible review state in sync even if fetching the plan fails.
-  Object.assign(b,saved);reviewFocus.r=b.candidates.find(candidate=>candidate.id===r.id);
+  Object.assign(b,saved);if(reviewSession===session)reviewFocus.r=b.candidates.find(candidate=>candidate.id===r.id);
   reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));
   const data=await api(`/api/batches/${b.id}/candidates/${r.id}/duplicates?item_id=${encodeURIComponent(itemId)}`);
-  renderCandidateMerge(b,reviewFocus.r,data);
+  if(reviewSession===session)renderCandidateMerge(b,reviewFocus.r,data);
  }catch(e){reviewStatus(e.message);}
- finally{reviewSaving=false;}
+ finally{setReviewSaving(false);}
 }
 function mergeQuantity(plan,mode){
  const item=plan.item,candidate=plan.candidate_quantity;
@@ -63,7 +63,7 @@ function renderCandidateMerge(b,r,data){
  $('candidate-merge-form').onsubmit=async event=>{
   event.preventDefault();if(reviewSaving)return;
   if($('merge-mode').value==='new_item'){r.separate_item=true;openReview(b.id,r.id);reviewStatus('已选择另一件，请核对数量后确认入库。');return;}
-  reviewSaving=true;
+  const session=reviewSession;setReviewSaving(true,[b]);
   const fields=$('review-detail').querySelectorAll('input,select,button');fields.forEach(el=>el.disabled=true);
   try{
    const choices=Object.fromEntries([...$('review-detail').querySelectorAll('[data-merge-choice]')].map(el=>[el.dataset.mergeChoice,el.value]));
@@ -73,13 +73,13 @@ function renderCandidateMerge(b,r,data){
    const operation=old?.signature===signature?old:{signature,id:uid()};await store('draft','readwrite',s=>s.put(operation,key));
    await api('/api/batches/'+b.id+'/merge',{method:'POST',body:{...payload,operation_id:operation.id}});
    reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));await store('draft','readwrite',s=>s.delete(key));
-   $('review-dialog').close();await refresh();await loadBatchList();batchMessage('已合并，可在原批次卡片上撤销这次合并。');
+   closeReviewSession(session);await refresh();await loadBatchList();batchMessage('已合并，可在原批次卡片上撤销这次合并。');
   }catch(e){reviewStatus(e.message);}
-  finally{reviewSaving=false;fields.forEach(el=>el.disabled=false);if($('merge-photo-count'))update();}
+  finally{setReviewSaving(false);fields.forEach(el=>el.disabled=false);if(reviewSession===session&&$('merge-photo-count'))update();}
  };
 }
 async function undoCandidateMerge(id){
- if(reviewSaving)return;reviewSaving=true;
+ if(reviewSaving)return;setReviewSaving(true);
  const key='candidate-merge-undo:'+id;
  try{
   const old=await store('draft','readonly',s=>s.get(key));
@@ -94,5 +94,5 @@ async function undoCandidateMerge(id){
   await store('draft','readwrite',s=>s.delete('batch-review:'+record.batch_id));
   await refresh();await loadBatchList();batchMessage('已撤销合并，候选回到待核对。');
  }catch(e){if(e.status===409)await store('draft','readwrite',s=>s.delete(key));batchMessage(e.message);}
- finally{reviewSaving=false;}
+ finally{setReviewSaving(false);}
 }

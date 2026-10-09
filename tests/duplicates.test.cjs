@@ -42,6 +42,7 @@ function undoHarness(){
    if(options){if(fail)throw new Error('connection lost');receipt={ok:true};return receipt;}
    return {batch_id:'batch',version};
   },refresh:async()=>{},loadBatchList:async()=>{},batchMessage:m=>messages.push(m)});
+ context.setReviewSaving=value=>{context.reviewSaving=value;};
  vm.runInContext(duplicates,context);
  return {context,drafts,calls,messages,setVersion:v=>version=v,setFail:v=>fail=v,setReceipt:r=>receipt=r};
 }
@@ -67,7 +68,7 @@ test('dismissing duplicate hint does not declare a separate physical object',asy
  elements['review-separate']={};
  elements['review-duplicates']={querySelectorAll:()=>[]};
  const context=vm.createContext({$:id=>elements[id],reviewFocus:{r:candidate},api:async()=>({matches:[{item_id:'target',name:'同款',reasons:[]}]}),
-  escapeHTML:String,linkedCandidate:()=>true,reviewStatus(){}});
+  escapeHTML:String,linkedCandidate:()=>true,reviewEditable:()=>true,reviewStatus(){}});
  vm.runInContext(duplicates,context);await context.loadReviewDuplicates(batch,candidate);
  elements['review-not-same'].onclick();assert.equal(candidate.separate_item,undefined);assert.ok(removed);
  elements['review-separate'].onclick();assert.equal(candidate.separate_item,true);
