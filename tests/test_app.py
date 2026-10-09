@@ -232,6 +232,7 @@ def test_recognition_is_durable_deduplicated_and_non_mutating(app, client, locat
 
 def test_cloud_paths_send_only_resized_oriented_previews(app, client, location, monkeypatch):
     import base64
+    import batches
     import recognition
 
     monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
@@ -270,7 +271,8 @@ def test_cloud_paths_send_only_resized_oriented_previews(app, client, location, 
     assert client.get('/api/items').json == [saved]
     # This item's own photos remain eligible when creating its review workspace.
     created = client.post('/api/batches', json={'id': uid(), 'photos': [pid],
-        'location_id': location, 'source_item_id': item['id']}, headers=H)
+        'location_id': location, 'source_item_id': item['id'],
+        'note': '整批合成卡片', 'photo_notes': {pid: '合成红色正面'}}, headers=H)
     assert created.status_code == 201
     batch = created.json
     assert app.run_batch_job()
@@ -283,6 +285,11 @@ def test_cloud_paths_send_only_resized_oriented_previews(app, client, location, 
     assert app.run_batch_job()
     assert client.get('/api/batches/'+batch['id']).json['feedback'][0]['status'] == 'ready'
     assert [body['max_tokens'] for body in calls] == [1800, 5000, 5000]
+    for body in calls[1:]:
+        prompt = body['messages'][0]['content'][0]['text']
+        assert prompt.count('整批合成卡片') == prompt.count('合成红色正面') == 1
+        notes = json.JSONDecoder().raw_decode(prompt.split(batches.NOTE_PROMPT)[1])[0]
+        assert notes == {'note': '整批合成卡片', 'photo_notes': {'1': '合成红色正面'}}
     assert '请核对颜色' in calls[-1]['messages'][0]['content'][0]['text']
     assert client.get('/api/items').json == [saved]
 
@@ -375,6 +382,68 @@ def test_oversized_batch_can_switch_to_manual_review(app, client, location, monk
     assert manual.json['photos'] == [pid]
     assert manual.json['candidates'][0]['photos'] == [pid]
     assert client.get('/api/items').json == []
+
+
+@pytest.mark.parametrize('preview_state', ['failed', 'missing'])
+def test_unavailable_preview_fails_batch_once_with_single_item_guidance(app, client, location, monkeypatch, preview_state):
+    import recognition
+
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    image = io.BytesIO(); Image.new('RGB', (80, 60), 'red').save(image, 'JPEG')
+    raw = image.getvalue()
+    uploaded = client.post('/api/photos', data={'photo': (io.BytesIO(raw), 'test.jpg')}, headers=H).json
+    pid = uploaded['id']
+    item = dict(id=uid(), operation_id=uid(), name='已保存', location_id=location,
+                precision='unknown', unit='件', photos=[pid])
+    saved = client.post('/api/items', json=item, headers=H).json
+    batch = client.post('/api/batches', json={'id': uid(), 'photos': [pid],
+        'location_id': location, 'source_item_id': item['id'], 'note': '保留说明'}, headers=H).json
+    assert not app.run_batch_job()  # A still-running preview is allowed to finish.
+
+    def fail_preview(raw):
+        raise ValueError('test decoder failure')
+
+    if preview_state == 'failed':
+        app.config['PREVIEW_PROCESSOR'] = fail_preview
+    assert app.run_photo_job()
+    if preview_state == 'missing':
+        (app.config['DATA_DIR']/'photos'/pid).unlink()
+    assert app.run_recognition_job()
+    single = client.get(f'/api/items/{item["id"]}/recognition').json
+    assert single['status'] == 'failed' and single['error'] == recognition.PREVIEW_ERROR
+    assert app.run_batch_job()
+    failed = client.get('/api/batches/'+batch['id']).json
+    assert failed['status'] == 'failed' and failed['error'] == single['error']
+    assert failed['attempts'] == 1 and failed['retry_at'] is None
+    assert not app.run_batch_job()
+    assert failed['photos'] == [pid] and failed['note'] == '保留说明'
+    assert (app.config['DATA_DIR']/'photos'/uploaded['original']).read_bytes() == raw
+    assert client.get('/api/items').json == [saved]
+    manual = client.post('/api/batches/'+batch['id']+'/manual', headers=H).json
+    assert manual['status'] == 'ready' and manual['candidates'][0]['photos'] == [pid]
+    assert '保留说明' in manual['candidates'][0]['notes']
+
+
+def test_feedback_missing_preview_preserves_candidate_and_opinion(app, client, location, monkeypatch):
+    import recognition
+
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    pid = photo(client)[0]
+    batch = client.post('/api/batches', json={'id': uid(), 'photos': [pid],
+        'location_id': location, 'note': '整批参考'}, headers=H).json
+    batch = client.post('/api/batches/'+batch['id']+'/manual', headers=H).json
+    (app.config['DATA_DIR']/'photos'/pid).unlink()
+    response = client.post('/api/batches/'+batch['id']+'/feedback', json={
+        'operation_id': uid(), 'version': batch['version'],
+        'candidate_ids': [batch['candidates'][0]['id']], 'opinion': '核对颜色'}, headers=H)
+    assert response.status_code == 202
+    assert app.run_batch_job()
+    result = client.get('/api/batches/'+batch['id']).json
+    assert result['feedback'][0]['status'] == 'failed'
+    assert result['feedback'][0]['error'].startswith(recognition.PREVIEW_ERROR)
+    assert result['feedback'][0]['opinion'] == '核对颜色'
+    assert result['candidates'] == batch['candidates'] and result['note'] == '整批参考'
+    assert not app.run_batch_job()
 
 
 def test_photo_save_independent_of_processing_and_recoverable(app, client, location, tmp_path):

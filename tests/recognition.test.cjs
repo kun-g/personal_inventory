@@ -16,3 +16,16 @@ test('recognition UI explains cloud processing without stale local-model claims'
  assert.match(script,/等待云端识别/);
  assert.match(script,/云端模型正在识别照片预览/);
 });
+
+test('collection discloses sending previews and notes to the cloud',()=>{
+ const html=fs.readFileSync('static/index.html','utf8');
+ const collect=html.match(/<section id="view-collect"[\s\S]*?<\/section>/)[0];
+ assert.match(collect,/保存后会把照片预览和填写的说明发送到云端识别/);
+ assert.match(collect,/id="batch-note"/);
+});
+
+test('feedback form discloses sending opinions and selected suggestions to the cloud',()=>{
+ const script=fs.readFileSync('static/review.js','utf8');
+ const form=script.match(/<form id="feedback-form">[\s\S]*?<\/form>/)[0];
+ assert.match(form,/修改意见和所选建议会发送到云端模型/);
+});

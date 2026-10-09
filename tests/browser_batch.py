@@ -29,6 +29,7 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('nav [data-view=collect]').click()
         page.locator('#collect-location').click();page.locator('#location-name').fill('元件盒');page.locator('#location-code').fill('B01');page.locator('#location-form button').click()
         expect(page.locator('#batch-location')).not_to_have_value('')
+        expect(page.locator('#view-collect')).to_contain_text('保存后会把照片预览和填写的说明发送到云端识别')
         paths=[]
         for i,color in enumerate([(50,90,65),(90,30,40)]):
             path=Path(temp)/f'{i}.png';Image.new('RGB',(200,200),color).save(path);paths.append(str(path))
@@ -125,6 +126,7 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#review-close').click()
         expect(page.locator('.review-row')).to_have_count(1)
         page.locator('[data-review-open]').click();page.locator('#review-feedback-button').click()
+        expect(page.locator('#feedback-form')).to_contain_text('修改意见和所选建议会发送到云端模型')
         page.locator('#feedback-opinion').fill('请重新分类为开发工具');page.locator('#feedback-form button').click()
         expect(page.locator('#batch-feedback')).to_contain_text('修改意见已保存')
         while app.run_batch_job():pass

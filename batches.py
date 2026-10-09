@@ -373,7 +373,7 @@ def install(app, validate_item, item_dict, now):
                 with conn:
                     conn.execute('BEGIN IMMEDIATE');current=public(get(job['id']))
                     if current['status']!='running':return True
-                    attempts=current['attempts'];retrying=attempts<3 and getattr(exc,'retryable',True)
+                    attempts=current['attempts'];retrying=attempts<3 and not isinstance(exc,FileNotFoundError) and getattr(exc,'retryable',True)
                     conn.execute("UPDATE batches SET status=?,retry_at=?,error=?,version=version+1,updated_at=? WHERE id=?",
                         ('retrying' if retrying else 'failed',time.time()+[5,15][attempts-1] if retrying else None,error,now(),job['id']))
                 return True
