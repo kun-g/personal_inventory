@@ -118,7 +118,7 @@ def test_tool_catalog_rules_and_defaults(tmp_path):
             'update_location', 'delete_location', 'archive_location',
             'start_recognition', 'create_item', 'collect_photos', 'revert_change',
             'submit_showcase_candidate', 'set_item_showcase', 'request_item_cutout',
-            'set_item_attributes', 'project_stock', 'move_stock'}
+            'set_item_attributes', 'project_stock', 'move_stock', 'update_consumable'}
         for tool in tools:
             assert tool.annotations.readOnlyHint == (tool.name in readonly)
             assert tool.annotations.idempotentHint is True
@@ -458,7 +458,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
 
     async def workflow():
         async with mcp_session(url, app.config['DATA_DIR']) as session:
-            assert len((await session.list_tools()).tools) == 28
+            assert len((await session.list_tools()).tools) == 29
             taxonomy = await session.read_resource('inventory://taxonomy')
             assert '开发板与模块' in taxonomy.contents[0].text
             location = await call(session, 'create_location', name='测试盒', code='M1')

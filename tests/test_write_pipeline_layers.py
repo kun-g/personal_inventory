@@ -14,6 +14,7 @@ OWNERS = {
     'stock_movements': 'inventory/projects/', 'stock_consumption': 'inventory/projects/',
     'project_schema': 'inventory/projects/', 'stock_item_events': 'inventory/items/',
     'stock_transfers': 'inventory/items/',
+    # F6 consumable actions reuse the item attribute documents/history; no new table.
     'items': 'inventory/items/', 'item_attributes': 'inventory/items/',
     'attribute_history': 'inventory/items/', 'locations': 'inventory/locations/',
     'batches': 'inventory/batches/', 'batch_feedback': 'inventory/batches/',

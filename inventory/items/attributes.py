@@ -87,37 +87,42 @@ class SetAttributes(Command):
     conflict = '操作编号已用于其他修改'
 
     def _execute(self, ctx):
-        from attributes import AttributesInvalid
-        version = self.payload.get('version')
-        if type(version) is not int or version < 0:
-            raise DomainError('invalid', '版本号无效')
-        reason = operations._reason(ctx, self.payload.get('reason'))
-        item = _item(ctx.conn, self.target)
-        current, current_version = _stored(ctx.conn, self.target)
-        operations._expect_version(current_version, version, '属性已被修改，请重新查看', strict=True)
-        try:
-            from attributes import keep_masked_originals, normalize_document
-            document = keep_masked_originals(
-                normalize_document(item['category'], self.payload.get('document'), item['model']), current)
-        except AttributesInvalid as exc:
-            raise DomainError('invalid', str(exc)) from None
-        _reject_agent_confirmation(ctx.actor, document, current)
-        history_id = _record(ctx.conn, self.target, None if current_version == 0 else current, document, reason)
-        stored = json.dumps(document, ensure_ascii=False, sort_keys=True)
-        stamp = now()
-        if current_version == 0:
-            ctx.conn.execute(
-                'INSERT INTO item_attributes(item_id,document,version,updated_at) VALUES(?,?,?,?)',
-                (self.target, stored, 1, stamp))
-            new_version = 1
-        else:
-            updated = ctx.conn.execute(
-                'UPDATE item_attributes SET document=?, version=?, updated_at=? WHERE item_id=? AND version=?',
-                (stored, current_version + 1, stamp, self.target, current_version))
-            if updated.rowcount != 1:
-                raise DomainError('version_conflict', '属性已被修改，请重新查看', details={'current': current_version})
-            new_version = current_version + 1
-        return _present(item, document, new_version, history_id)
+        return replace_document(ctx, self.target, self.payload.get('document'),
+                                self.payload.get('version'), self.payload.get('reason'))
+
+
+def replace_document(ctx, item_id, document, version, reason):
+    """Compose an attribute replacement inside the caller's apply transaction."""
+    from attributes import AttributesInvalid
+    if type(version) is not int or version < 0:
+        raise DomainError('invalid', '版本号无效')
+    reason = operations._reason(ctx, reason)
+    item = _item(ctx.conn, item_id)
+    current, current_version = _stored(ctx.conn, item_id)
+    operations._expect_version(current_version, version, '属性已被修改，请重新查看', strict=True)
+    try:
+        from attributes import keep_masked_originals, normalize_document
+        document = keep_masked_originals(
+            normalize_document(item['category'], document, item['model']), current)
+    except AttributesInvalid as exc:
+        raise DomainError('invalid', str(exc)) from None
+    _reject_agent_confirmation(ctx.actor, document, current)
+    history_id = _record(ctx.conn, item_id, None if current_version == 0 else current, document, reason)
+    stored = json.dumps(document, ensure_ascii=False, sort_keys=True)
+    stamp = now()
+    if current_version == 0:
+        ctx.conn.execute(
+            'INSERT INTO item_attributes(item_id,document,version,updated_at) VALUES(?,?,?,?)',
+            (item_id, stored, 1, stamp))
+        new_version = 1
+    else:
+        updated = ctx.conn.execute(
+            'UPDATE item_attributes SET document=?, version=?, updated_at=? WHERE item_id=? AND version=?',
+            (stored, current_version + 1, stamp, item_id, current_version))
+        if updated.rowcount != 1:
+            raise DomainError('version_conflict', '属性已被修改，请重新查看', details={'current': current_version})
+        new_version = current_version + 1
+    return _present(item, document, new_version, history_id)
 
 
 class RevertAttributes(Command):

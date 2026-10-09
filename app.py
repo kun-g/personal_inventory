@@ -182,7 +182,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     from locations import install as install_locations
     install_locations(app, body, identifier, text, now)
     from consumables import install as install_consumables
-    install_consumables(app, now)
+    install_consumables(app, now, body)
 
     @app.get('/api/categories')
     def categories():
