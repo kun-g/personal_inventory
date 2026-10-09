@@ -22,6 +22,8 @@
 
 衣物的尺码和颜色、书籍的作者、开发板的供电电压和逻辑电平是必填缺口。必填只出现在缺口里，不阻止保存。其余分类没有模式，属性先写在备注里。
 
+模式中的 `completion` 同时维护适用的物品字段与拍摄角度，并在加载时校验结构、字段白名单、角度枚举及 label/tip，配置错误直接报错；#28 的补全建议直接复用本模式的全部参数缺口，不另建属性表。照片质量随基础识别请求一并返回，不增加视觉调用；见 [补全建议](completion.md)。
+
 ## 值怎么存
 
 每件物品一行 JSON，表是 `item_attributes`。物品的 GET、PUT 和 `history` 不读这张表。属性有自己的 `version` 和 `attribute_history`。写入走 `inventory.operations.apply`：`SetAttributes` 与 `RevertAttributes` 在 `inventory/items/attributes.py`。路由和 MCP 只构造命令。回执只保存这次写入的文档、版本和新的历史编号，不把整段历史再存一份。回执里的打码字段只有末 4 位，重放拿不回原文。
