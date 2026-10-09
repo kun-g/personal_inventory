@@ -332,3 +332,16 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `node --test tests/`：28 passed。
 - `.venv/bin/python tests/browser_batch.py`、`.venv/bin/python tests/browser_smoke.py` 均通过。二维码等待保留同时检查加载完成和有效图片宽度的条件。
 - `git diff --check` 通过。测试仅使用临时数据、合成图片、假 HTTP 响应和随机本机端口；未连接真实库存 8765，未调用实时模型。PR #7 保持未合并。
+
+## 2026-10-09 Issue #18 展示图后台、MCP 与 skill
+
+依据 #18 最后「用户决定」和 #8 的空洞反馈实现。实拍预览经已编译的 Swift Vision 导出完整遮罩，再填补封闭空洞，生成透明 WebP 与按分类合成 JPEG；持久任务在预览就绪后运行、重启恢复、手动重试，未检出主体记 fallback，工具不可用或失败不影响库存。新增物品选择与候选接口保持旧 API / 物品版本 / history 不变；A 需官方来源声明，C 永久「AI 生成」，两者仅候选且采用需明确用户确认。MCP 提供候选查询、JPEG 看图、提交、选择、重新抠图，并公开 `inventory://showcase` skill；卡片使用透明图与 CSS 背景，详情候选界面仍留给前端重做。
+
+- `.venv/bin/python -m pytest -q`：324 passed，1 skipped（默认不跑真实 Vision）。新增测试用假抠图器覆盖封闭空洞与外边缘、透明 WebP/JPEG、预览依赖、失败/空主体/工具缺失回退、重启与重试回执、并发认领、来源与确认校验、版本冲突、跨物品候选拒绝、永久生成标记、共享照片背景及 HTTP MCP 全流程。worker 的数据库错误恢复也纳入既有回归。
+- `node --test tests/`：28 passed。
+- Swift 本机编译成功；`INVENTORY_TEST_VISION=1 .venv/bin/python -m pytest tests/test_showcase.py -k real_vision -q`：1 passed，仅处理临时合成图片。
+- `tests/browser_smoke.py` 与 `tests/browser_batch.py` 均退出 0；前者确认手机上传、恢复、重试、编辑和二维码，后者覆盖收集与核对流程。
+- 另在临时数据库和随机端口验证 390px 卡片：深色与暖色 CSS 抠图、空主体回退实拍、MCP/API 采用 C 后出现「AI 生成」标记、无横向溢出和 JS 错误。截图和辅助脚本位于被忽略的 `artifacts/showcase-cards.png` 与 `artifacts/showcase_cards_check.py`。
+- `git diff --check` 通过。只使用临时数据、合成图片和假的云端响应；未连接 127.0.0.1:8765，未读取或修改真实库存，未调用云端模型。编译产物在被忽略的 `scripts/cutout/bin/`。
+
+限制：本轮使用 Vision 加封闭空洞修补，没有加入新的半透明抠图模型；透明边缘和多件套件仍需人工检查，可使用原图或重试。共享实拍只生成一个 JPEG，以最早关联物品的分类为准，CSS 按每件物品的分类呈现；来源是否官方由提交者核对，服务端保存声明及 URL，不自动认证站点归属。

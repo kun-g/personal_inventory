@@ -286,9 +286,15 @@ def create_app(data_dir=None, password=None, testing=False):
 
     @app.get('/photos/<name>')
     def photo(name):
+        requested = name
+        name = app.resolve_showcase_variant(name)
         if not (data / 'photos' / name).is_file():
-            return app.photo_placeholder(name)
-        return send_from_directory(data / 'photos', name)
+            response = app.photo_placeholder(name)
+        else:
+            response = send_from_directory(data / 'photos', name)
+        if requested != name:
+            response.headers['Cache-Control'] = 'no-store'
+        return response
 
     def validate_item(b):
         precision = b.get('precision', 'unknown')
@@ -358,6 +364,10 @@ def create_app(data_dir=None, password=None, testing=False):
     install_batches(app, validate_item, item_dict, now)
     from agent_api import install as install_agent_api
     install_agent_api(app, transaction_item, validate_item, item_dict, body, now)
+    from showcase_processing import install as install_showcase_processing
+    install_showcase_processing(app)
+    from item_showcase import install as install_item_showcase
+    install_item_showcase(app, body, now)
     return app
 
 

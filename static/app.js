@@ -28,7 +28,26 @@ function locationOptions(emptyLabel){return (emptyLabel?`<option value="">${esca
 function locationSelectors(){for(const [id,label] of [['capture-location','选择存放位置'],['filter-location','全部位置'],['parent-location','顶层位置'],['edit-location','选择位置']]){const old=$(id).value;$(id).innerHTML=locationOptions(label);$(id).value=old;if(!$(id).value)$(id).value='';}}
 const quantityText=i=>i.precision==='unknown'?`数量未知 · ${i.unit}`:`${i.precision==='estimate'?'约 ':''}${i.quantity} ${i.unit}`;
 const stateText=i=>i.identity==='pending'?'待确认':({untested:'待复核',usable:'可用',broken:'损坏',disposed:'已处理',incoming:'待发货'}[i.condition]||'待复核');
-const itemPhoto=(i,cls)=>i.photos.length?`<img class="${cls}" src="/photos/${escapeHTML(i.photos[0])}" alt="${escapeHTML(i.name)}" loading="lazy">`:`<div class="${cls}">▧</div>`;
+let itemShowcases={};
+let showcasePollBusy=false;
+const itemPhoto=(i,cls)=>{
+ const choice=itemShowcases[i.id],cutout=choice?.resolved_kind==='cutout';
+ const url=choice?.url||(i.photos.length?'/photos/'+i.photos[0]:null);
+ if(!url)return `<div class="${cls}">▧</div>`;
+ if(cutout)return `<div class="${cls} showcase ${escapeHTML(choice.background)}"><img src="${escapeHTML(url)}" alt="${escapeHTML(i.name)}" loading="lazy"></div>`;
+ const label=['reference','generated'].includes(choice?.resolved_kind)?`<span class="showcase-label" title="${escapeHTML(choice.source_url||'AI 生成，可能改动物品细节')}">${escapeHTML(choice.label)}</span>`:'';
+ return `<div class="${cls} showcase-preview"><img src="${escapeHTML(url)}" alt="${escapeHTML(i.name)}" loading="lazy">${label}</div>`;
+};
+async function refreshShowcases(){
+ if(showcasePollBusy)return;
+ showcasePollBusy=true;
+ try{
+  const response=await fetch('/api/items/showcases',{signal:AbortSignal.timeout(5000)});if(!response.ok)return;
+  const next=Object.fromEntries((await response.json()).map(value=>[value.item_id,value]));
+  if(JSON.stringify(next)!==JSON.stringify(itemShowcases)){itemShowcases=next;renderItems();}
+ }catch{/* Optional decoration must not block inventory. */}
+ finally{showcasePollBusy=false;}
+}
 function renderItems(){
  $('total-count').textContent=items.length;$('pending-count').textContent=items.filter(i=>i.identity==='pending').length;
  $('recent-list').innerHTML=items.slice(0,4).map(i=>`<button class="recent" data-item="${i.id}">${itemPhoto(i,'thumb')}<div><strong>${escapeHTML(i.name)}</strong><p>${escapeHTML(pathName(i.location_id))}</p></div></button>`).join('')||'<div class="empty">从第一件开始<br>你的物品会出现在这里。</div>';
@@ -64,7 +83,7 @@ async function loadCategorySuggestions(){
   populatedCategoryLists.add(list);
  }
 }
-async function refresh(){[locations,items]=await Promise.all([api('/api/locations'),api('/api/items')]);locationSelectors();renderItems();renderLocations();}
+async function refresh(){[locations,items]=await Promise.all([api('/api/locations'),api('/api/items')]);locationSelectors();renderItems();renderLocations();refreshShowcases();}
 function renderPhotos(){objectURLs.forEach(u=>URL.revokeObjectURL(u));objectURLs=draftPhotos.map(p=>URL.createObjectURL(photoBlob(p)));$('photo-preview').innerHTML=objectURLs.map((u,n)=>`<div class="photo-wrap"><img src="${u}" alt="草稿照片 ${n+1}"><button type="button" data-remove="${n}" aria-label="移除照片 ${n+1}">×</button></div>`).join('');$('photo-empty').classList.toggle('hidden',draftPhotos.length>0);document.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{draftPhotos.splice(Number(b.dataset.remove),1);renderPhotos();persistDraft();});}
 function setQuantity(prefix){const unknown=$(prefix+'precision').value==='unknown';$(prefix+'quantity').disabled=unknown;if(unknown)$(prefix+'quantity').value='';}
 function applyDraft(saved){if(!saved)return;draftID=saved.data.id;for(const f of fields)$('item-'+f).value=saved.data[f]??'';$('capture-location').value=saved.data.location_id;draftPhotos=saved.photos||[];setQuantity('item-');renderPhotos();}

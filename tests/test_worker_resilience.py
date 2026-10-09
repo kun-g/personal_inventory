@@ -10,7 +10,7 @@ from app import create_app
 from test_app import H, payload, uid
 
 
-@pytest.mark.parametrize('worker_name', ['inventory-vision', 'inventory-batches'])
+@pytest.mark.parametrize('worker_name', ['inventory-vision', 'inventory-batches', 'inventory-showcases'])
 def test_worker_logs_database_failure_and_continues(tmp_path, monkeypatch, caplog, worker_name):
     targets = {}
     class CapturedThread:
