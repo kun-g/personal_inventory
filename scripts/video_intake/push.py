@@ -6,7 +6,8 @@ Run with the app's locked deps; talks only to the instance this checkout's .inve
 Until #6 / the grouped-batch endpoint exist this uses existing APIs: upload frames, POST /api/batches,
 POST /api/batches/:id/manual (skips the local model's regrouping), then PUT /api/batches/:id with
 one candidate per segment. Batch and candidate ids are derived from the video + segment, so re-running
-updates the same unsaved candidates instead of duplicating them.
+updates the same unsaved candidates instead of duplicating them. A batch's photo set is fixed, so when
+re-picked frames change it, the unsaved candidates move to a new batch and leave the previous one.
 """
 import argparse
 import hashlib
@@ -41,9 +42,12 @@ def match_location(said, locations):
 
 
 def spoken_quantity(c):
-    """Quantity the narration stated (#5 decision): exact or estimate goes in the field, vague counts stay unknown."""
+    """Quantity per the #5 decisions: unstated means one unit (exact 1); stated exact/estimate goes in the field,
+    vague counts stay unknown."""
     q, precision = c.get('quantity'), c.get('precision')
-    if not (c.get('narration_facts') or {}).get('quantity') or precision not in ('exact', 'estimate'):
+    if not (c.get('narration_facts') or {}).get('quantity'):
+        return 1.0, 'exact'
+    if precision not in ('exact', 'estimate'):
         return None, 'unknown'
     try:
         q = float(q)
@@ -68,6 +72,8 @@ def notes(video_name, seg, c, said_location, matched):
     if facts.get('quantity'):
         written = {'exact': f'已写入数量 {quantity:g}（精确）', 'estimate': f'已写入数量 {quantity:g}（估计）'}.get(precision, '说法不是具体数，数量保持未知')
         lines.append(f"讲解提供的数量：{facts['quantity']}，{written}，来自讲解。")
+    else:
+        lines.append(f"讲解没提数量，按一段一个实物单元记为精确 1 {c.get('unit') or '件'}。")
     src = c.get('field_sources') or {}
     from_narration = [f for f in ('name', 'model', 'category') if src.get(f) in ('narration', 'both')]
     if from_narration:
@@ -84,6 +90,8 @@ def notes(video_name, seg, c, said_location, matched):
         lines.append(f"切分提示：{c['segment_issue']} {c.get('segment_issue_note', '')}".strip())
     if said_location and not matched:
         lines.append(f'讲解位置「{said_location}」没有匹配到已有位置，暂放「未定位」。')
+    if c.get('cover') is not None:
+        lines.append(f"封面 {fmt(c['cover'])} 由视觉模型在清晰帧里按主体完整、居中、正面朝向打分选出。")
     lines.append(f"来源：视频 {video_name} 片段 {seg['id']}（{fmt(seg['start'])}–{fmt(seg['end'])}），"
                  f"截图 {'、'.join(fmt(t) for t in c['frame_times'])}；置信度 {c.get('confidence', '')}；#5 视频入库验证。")
     return '\n'.join(lines)[:5000]
@@ -119,6 +127,12 @@ def main():
                                 'category': (c.get('category') or '')[:80], 'unit': (c.get('unit') or '件')[:20],
                                 'notes': notes(video_name, seg, c, seg['location_said'], matched)},
                      'quantity': spoken_quantity(c)})
+    # Candidates the user already saved are inventory items now; edit those in the app, never re-push them.
+    saved = {i['id'] for i in client.json('GET', '/api/items')}
+    for r in rows:
+        if r['id'] in saved:
+            print(r['segment'], r['fields']['name'], '已入库，跳过')
+    rows = [r for r in rows if r['id'] not in saved]
     batches, current = [], []
     for r in rows:
         if current and sum(len(x['files']) for x in current) + len(r['files']) > MAX_BATCH_PHOTOS:
@@ -133,12 +147,25 @@ def main():
                 print(r['segment'], r['location_name'], r['fields']['name'], r['quantity'], '\n' + r['fields']['notes'] + '\n')
         return
 
+    result_path = out / 'push_result.json'
+    previous = json.loads(result_path.read_text())['batches'] if result_path.exists() else []
     report = []
     for n, group in enumerate(batches, 1):
         for r in group:
             r['photos'] = [client.upload(PhotoSource(path=str(Path(p).resolve()))) for p in r['files']]
         photos = list(dict.fromkeys(p for r in group for p in r['photos']))
         bid = str(uuid.uuid5(ns, f"batch:{group[0]['segment']}-{group[-1]['segment']}"))
+        ours = {r['id'] for r in group}
+        for old in previous:
+            if not ours & set(old['candidates'].values()):
+                continue
+            prior = client.json('GET', f"/api/batches/{old['batch_id']}")
+            if prior['photos'] == photos:
+                continue
+            # Photo set changed (re-picked frames): take our unsaved candidates out of the old batch.
+            keep = [c for c in prior['candidates'] if c['saved'] or c['id'] not in ours]
+            client.json('PUT', f"/api/batches/{prior['id']}", json={'version': prior['version'], 'candidates': keep})
+            bid = str(uuid.uuid5(ns, f"batch:{group[0]['segment']}-{group[-1]['segment']}:" + ','.join(photos)))
         batch = client.json('POST', '/api/batches', json={'id': bid, 'photos': photos, 'location_id': group[0]['location_id']})
         bid = batch['id']  # the app returns an earlier batch with the same photo set
         if batch['status'] != 'ready':
@@ -152,7 +179,7 @@ def main():
                        'candidates': {r['segment']: r['id'] for r in group}, 'photos': len(photos),
                        'location': group[0]['location_name']})
         print(f"batch {n}: {bid} {len(photos)} photos, {len(batch['candidates'])} candidates ({group[0]['segment']}–{group[-1]['segment']})")
-    (out / 'push_result.json').write_text(json.dumps({'url': url, 'batches': report}, ensure_ascii=False, indent=1))
+    result_path.write_text(json.dumps({'url': url, 'batches': report}, ensure_ascii=False, indent=1))
     client.close()
 
 
