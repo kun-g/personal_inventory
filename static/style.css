@@ -16,3 +16,4 @@
 #project-list button{display:block;text-align:left;overflow-wrap:anywhere}#project-list p{margin-bottom:0}#item-stock,#project-materials{overflow-wrap:anywhere}@media(max-width:760px){nav button{flex-direction:column;gap:2px;padding:6px 4px;font-size:11px}}
 
 #candidate-merge-form .merge-photo{width:94px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px}#candidate-merge-form .merge-photo input{width:20px;height:20px;min-height:20px;margin:0;accent-color:var(--green)}#candidate-merge-form .merge-photo img{width:94px;height:94px}
+.completion-suggestion{display:block;width:100%;text-align:left;min-height:44px;margin:8px 0;white-space:normal}.completion-suggestion span{display:block;font-size:.85em;font-weight:normal;margin-top:4px}

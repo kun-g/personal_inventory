@@ -71,6 +71,18 @@ def _collect(ctx, b):
     ctx._notify('batches')
     return public(conn, get(conn, bid)), True
 
+def committed_photo_assessments(conn, item_id):
+    """Read trusted observations retained on the candidate that created an item."""
+    from inventory.items.service import bound_assessments
+    result = []
+    for batch in conn.execute("""SELECT b.candidates FROM batches b WHERE EXISTS
+        (SELECT 1 FROM json_each(b.candidates) c WHERE json_extract(c.value,'$.id')=?)""", (item_id,)):
+        for candidate in json.loads(batch['candidates']):
+            if candidate.get('id') == item_id and candidate.get('saved'):
+                result.extend(bound_assessments(candidate.get('photo_assessments'), candidate['photos']))
+    return result
+
+
 def validate_candidates(ctx, b, rows):
     if not isinstance(rows,list) or len(rows)>240:raise DomainError('invalid','最多 240 个候选')
     saved={r['id']:r for r in b['candidates'] if r['saved']}
@@ -88,6 +100,8 @@ def validate_candidates(ctx, b, rows):
         fields_by_id[rid]=fields
         photos=json.loads(fields['photos'])
         trusted={k:original[rid][k] for k in ('quantity_locked','quantity_evidence') if rid in original and k in original[rid]}
+        from inventory.items.service import bound_assessments
+        trusted['photo_assessments']=bound_assessments(original.get(rid, {}).get('photo_assessments'), photos)
         trusted['quantity_locked']=quantity_locked({'photos':photos,**trusted},b)
         # Keep the server's extraction for display. Commit does not write it onto the item.
         if isinstance(original.get(rid, {}).get('attributes'), dict):

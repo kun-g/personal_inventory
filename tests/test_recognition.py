@@ -276,3 +276,13 @@ def test_opener_ignores_environment_and_system_proxies(monkeypatch, isolated_vis
     assert request.selector == '/v1/messages'
     assert request.get_header('X-api-key') == 'test-key'
     assert request._tunnel_host is None
+
+
+@pytest.mark.parametrize('content', ['{"items":[', '{"items":[]}'])
+def test_max_tokens_stop_reason_is_reported_even_if_partial_output_is_valid_json(monkeypatch, content):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    monkeypatch.setattr(recognition, '_open', lambda *a, **kw:
+        response({'stop_reason': 'max_tokens', 'content': [{'type': 'text', 'text': content}]}))
+    with pytest.raises(recognition.ModelCallError, match='截断') as caught:
+        recognition.vision_json([], 'prompt')
+    assert caught.value.retryable is False

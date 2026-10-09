@@ -19,7 +19,7 @@ from inventory.items.service import (change_stock_quantity, initialize_stock,
 
 __all__ = ['CreateProject', 'ProjectStock', 'availability', 'project_detail',
            'assert_item_edit', 'initialize', 'require_formal', 'positive_quantity',
-           'bucket_sum', 'subtract', 'load_item', 'project_dict']
+           'bucket_sum', 'clear_item_intents', 'subtract', 'load_item', 'project_dict']
 
 
 def fail(code, message, **extra):
@@ -77,6 +77,17 @@ def bucket_sum(conn, item_id, bucket, project_id=None, unit=None):
         args.append(project_id)
     # inventory-sql: allow-dynamic stock_commitments,stock_consumption -- fixed SELECT clauses above; item/project/unit are bound
     return sum((Decimal(str(row[0])) for row in conn.execute(sql, args)), Decimal(0))
+
+
+def clear_item_intents(conn, item_id):
+    """Drop intent rows for one item inside the caller's transaction.
+
+    Reservations and holds stay. A caller that then disposes the item still goes
+    through assert_item_edit and is refused while those rows exist.
+    """
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_commitments'").fetchone():
+        return
+    conn.execute("DELETE FROM stock_commitments WHERE item_id=? AND bucket='intent'", (item_id,))
 
 
 def assert_item_edit(conn, before, fields):
