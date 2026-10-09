@@ -153,9 +153,10 @@ async function saveAttributes() {
   const button = $('save-attributes');
   if (button) button.disabled = true;
   try {
-    attributeView = await api('/api/items/' + editItem.id + '/attributes', {method: 'PUT', body: {
+    await api('/api/items/' + editItem.id + '/attributes', {method: 'PUT', body: {
       operation_id: uid(), version: attributeView.version, reason, document: attributeDocumentFromForm(),
     }});
+    attributeView = await api('/api/items/' + editItem.id + '/attributes?reveal=1');
     pendingCandidateAttributes = null;
     renderAttributes();
     toast('属性已保存');

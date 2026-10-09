@@ -474,6 +474,29 @@ def resolve_photo_notes(notes, photo_ids):
     return resolved
 
 
+def _mask_queue(batch):
+    """Hide masked attribute values and evidence before they enter an agent transcript."""
+    import copy
+
+    from attributes import mask_document
+    masked = copy.deepcopy(batch)
+
+    def walk(node):
+        if isinstance(node, dict):
+            document = node.get('attributes')
+            if isinstance(document, dict) and ('parameters' in document or 'capabilities' in document):
+                node['attributes'] = mask_document(document)
+            for key, value in node.items():
+                if key != 'attributes':
+                    walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(masked)
+    return masked
+
+
 def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     if host not in MCP_HOSTS:
         raise InventoryError('MCP 只允许监听 127.0.0.1 或 ::1')
@@ -582,9 +605,11 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     def list_review_queue(batch_id: str | None = None) -> list[dict]:
         """待整理批次及候选、后台状态、修改意见与已有库存关联；指定 batch_id 可读取已入库批次。"""
         if batch_id:
-            return [client.json('GET', f'/api/batches/{uuid.UUID(batch_id)}')]
-        return [b for b in client.json('GET', '/api/batches')
-                if b['status'] != 'ready' or any(not r['saved'] for r in b['candidates'])]
+            rows = [client.json('GET', f'/api/batches/{uuid.UUID(batch_id)}')]
+        else:
+            rows = [b for b in client.json('GET', '/api/batches')
+                    if b['status'] != 'ready' or any(not r['saved'] for r in b['candidates'])]
+        return [_mask_queue(row) for row in rows]
 
     @tool(annotations=READ)
     def get_photo(photo_id: str) -> Image:
@@ -813,7 +838,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     @tool(annotations=READ)
     def get_item_attributes(item_id: str, reveal: bool = False) -> dict:
-        """读取该物品的属性、版本、历史和缺口。打码字段默认只留末四位；只有用户明确要求看完整值时才传 reveal=true。"""
+        """读取该物品的属性、版本、历史和缺口。打码字段的值和证据默认只留末四位；只有用户明确要求看完整值时才传 reveal=true。"""
         extra = {'params': {'reveal': '1'}} if reveal else {}
         return client.json('GET', f'/api/items/{uuid.UUID(item_id)}/attributes', **extra)
 
@@ -829,7 +854,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
             params['reveal'] = '1'
         return client.json('GET', '/api/attributes/search', params=params)
 
-    @tool(annotations=WRITE, description='整份替换该物品的属性。document 同时包含 capabilities 和 parameters；每项含 value、source、confidence，资料来源另含 evidence。不能把来源写成 user，也不能把置信度写成 confirmed。自动读取最新 version。必须提供 request_key：相同参数与 request_key 重放；再次修改须使用新 request_key。409 后重新查看。撤销用 revert_change 且 entity=attributes。' + ATTRIBUTE_RETRY)
+    @tool(annotations=WRITE, description='整份替换该物品的属性。document 同时包含 capabilities 和 parameters；每项含 value、source、confidence，资料来源另含 evidence。不能新增或改写 user/confirmed；与当前存储逐字段相同的可以保留。打码字段原样写回打码值会保留库里的原值，其他含 • 的值会拒绝。自动读取最新 version。必须提供 request_key：相同参数与 request_key 重放；再次修改须使用新 request_key。409 后重新查看。撤销用 revert_change 且 entity=attributes。回执里的打码字段只有末四位。' + ATTRIBUTE_RETRY)
     def set_item_attributes(item_id: str, document: dict, reason: str, request_key: str) -> dict:
         require_request_key(request_key, ATTRIBUTE_RETRY)
         item_id = str(uuid.UUID(item_id))

@@ -222,7 +222,7 @@ orca terminal create --worktree current --command 'codex' --json
 | `collect_photos`、`request_reorganize` | 收集照片进入后台整理；提交候选修改意见 |
 | `create_location`、`start_recognition` | 创建位置；触发单件识别，复用已有排队、运行或完成任务 |
 | `update_location`、`delete_location`、`archive_location` | 编辑、删除空位置、归档/取消归档；返回位置撤销参数 |
-| `get_item_attributes`、`search_attributes`、`set_item_attributes` | 按分类读取或整份替换属性，并按能力、参数精确筛选。读取默认打码，`reveal=true` 才看完整值。`set_item_attributes` 必须带 `request_key`。属性撤销走 `revert_change` 且 `entity=attributes` |
+| `get_item_attributes`、`search_attributes`、`set_item_attributes` | 按分类读取或整份替换属性，并按能力、参数精确筛选。值和证据默认打码，`reveal=true` 才看原文。写回打码值会保留原值。`set_item_attributes` 必须带 `request_key`。属性撤销走 `revert_change` 且 `entity=attributes` |
 | `get_project` | 只读项目列表；指定 project_id 查看用料、意向、预留、占用、逐单位消耗及变动 |
 | `project_stock` | 项目创建、预留/释放、领用、归还、消耗、关闭/重开与撤销；兼容 `list/get/availability`。规则见 [项目库存](docs/features/reservations.md) |
 | `move_stock` | 将未预留的精确库存原子移动到另一个位置的新份额；自动读版本，重试复用 request_key |

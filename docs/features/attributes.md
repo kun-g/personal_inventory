@@ -24,7 +24,7 @@
 
 ## 值怎么存
 
-每件物品一行 JSON，表是 `item_attributes`。物品的 GET、PUT 和 `history` 不读这张表。属性有自己的 `version` 和 `attribute_history`。写入走 `inventory.operations.apply`：`SetAttributes` 与 `RevertAttributes` 在 `inventory/items/attributes.py`。路由和 MCP 只构造命令。回执只保存这次写入的文档、版本和新的历史编号，不把整段历史再存一份。
+每件物品一行 JSON，表是 `item_attributes`。物品的 GET、PUT 和 `history` 不读这张表。属性有自己的 `version` 和 `attribute_history`。写入走 `inventory.operations.apply`：`SetAttributes` 与 `RevertAttributes` 在 `inventory/items/attributes.py`。路由和 MCP 只构造命令。回执只保存这次写入的文档、版本和新的历史编号，不把整段历史再存一份。回执里的打码字段只有末 4 位，重放拿不回原文。
 
 ```json
 {
@@ -52,13 +52,13 @@
 
 识别抽取出的候选只接受 `photo` / `note` / `narration` 且 `confidence=read`。照片里看不清、要靠型号推测、证据对不上原文的，都丢掉。参数的值必须出现在证据里。说明和讲解的证据必须是对应原文的子串。讲解以「讲解：」「讲解:」「讲解转写：」「讲解转写:」或「[讲解]」开头。整批说明只有在这一次整理只产生一件物品时才当作证据；多件时只用该候选自己照片上的说明，避免一条备注填到每一件上。
 
-网页可以写 `source=user`、`confidence=confirmed`。代理入口（`/api/agent/`，actor 为 mcp）不能把来源写成 `user`，也不能把置信度写成 `confirmed`。
+网页可以写 `source=user`、`confidence=confirmed`。代理不能新增或改写这样的事实；与当前存储逐字段相同的可以原样保留。
 
 ## 识别
 
 基础识别提示词不带属性模式。两条提示词都已经接近 600 字上限（单件约 592，批量约 590），加不进属性说明，所以没有把模式并进第一次调用。单件识别在分类确定后，测试环境之外可以再抽一次，只注入该类的字段；批量整理不再为每个候选追加这次调用。模型若在第一次 JSON 里带了 `attributes`，仍按上面的规则过滤后留在候选上。
 
-单件识别的属性只写在候选上。用户在详情里核对，用 `PUT /api/items/<id>/attributes` 写入。批量整理的核对页只读显示这一行，入库不写属性；候选上的提取结果留在批次里，等用户在物品详情里保存。分类改到没有这些字段的类时，物品仍然入库。撤销属性时按历史里记下的文档恢复，不按物品现在的分类重验，因此改了分类之后仍能恢复。
+单件识别的属性只写在候选上。用户在详情里核对，用 `PUT /api/items/<id>/attributes` 写入。批量整理的核对页只读显示这一行，入库不写属性；候选上的提取结果留在批次里，等用户在物品详情里保存。分类改到没有这些字段的类时，物品仍然入库。撤销属性时按历史里记下的文档恢复，不按物品现在的分类重验，因此改了分类之后仍能恢复。撤到空文档时不删行，版本继续递增，所以清空本身还能再撤销，过期的版本号也不能在清空并重写之后覆盖新记录。
 
 测试环境下不调用属性模型，除非显式设置 `ATTRIBUTE_EXTRACTOR`。
 
@@ -70,7 +70,7 @@
 
 ## 序列号和 ISBN
 
-序列号是数码设备和电脑配件上的属性，标了 `identity` 和 `mask`。打码看模式里的 `mask`，不写死参数名。`GET /api/items/<id>/attributes` 和 `GET /api/attributes/search` 默认把这些值收成末 4 位，历史里的 before / after 同样处理。查询参数 `reveal=1` 才返回完整值。详情编辑会带上 `reveal=1`，表单里仍是原值，页面上默认打码，点「显示」才展开。MCP 的 `get_item_attributes` 和 `search_attributes` 默认不取完整值，只有用户明确要看时才传 `reveal=true`。ISBN 标了 `identity`，`mask` 为假，不打码。两者都不另加物品列。
+序列号是数码设备和电脑配件上的属性，标了 `identity` 和 `mask`。打码看模式里的 `mask`，不写死参数名。值和证据默认都只留末 4 位。读取、历史、写入回执，以及代理看到的待整理候选，都按这套规则。`reveal=1` 或 MCP `reveal=true` 才返回原文；回执没有这个开关。把打码值原样写回会保留库里的原值，其他含 `•` 的写入会拒绝。详情编辑用 `reveal=1` 装入原值，保存后再读一次，页面上仍默认打码。ISBN 标了 `identity`，`mask` 为假，不打码。两者都不另加物品列。
 
 ## 接口
 
@@ -81,7 +81,7 @@
 | GET | `/api/attributes/search` | 精确筛选；至少给能力、分类或成对参数 |
 | GET | `/api/items` | 可选 `capability`、成对 `parameter`+`value`、精确 `category` |
 | PUT | `/api/items/<id>/attributes` | 用户整份替换。要 `version`、`operation_id`、`reason`。原因不加 `[agent]` |
-| PUT | `/api/agent/items/<id>/attributes` | 同上，原因自动带 `[agent]`。不能写 `user` 或 `confirmed` |
+| PUT | `/api/agent/items/<id>/attributes` | 同上，原因自动带 `[agent]`。不能新增或改写 `user` / `confirmed`；未改的可以保留。回执里的打码字段是打码值 |
 | POST | `/api/items/<id>/attributes/revert` | 恢复属性历史的 before。不修改物品字段，也不按当前分类重验 |
 | POST | `/api/agent/items/<id>/attributes/revert` | 同上，原因自动带 `[agent]` |
 

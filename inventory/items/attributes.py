@@ -1,7 +1,8 @@
 """Attribute document writes. HTTP and MCP only construct these commands.
 
-The stored operation result is the document just written, its version and the
-new history id. It does not embed the growing history list.
+The stored operation result is the masked document just written, its version
+and the new history id. It does not embed the growing history list. A replay
+therefore cannot recover a serial that the caller did not already reveal.
 """
 import json
 
@@ -40,7 +41,7 @@ def _record(conn, item_id, before, after, reason):
 
 
 def _present(item, document, version, history_id=None):
-    from attributes import gap_report
+    from attributes import gap_report, mask_document
     payload = {
         'item_id': item['id'],
         'name': item['name'],
@@ -50,7 +51,7 @@ def _present(item, document, version, history_id=None):
         'condition': item['condition'],
         'identity': item['identity'],
         'version': version,
-        'document': document,
+        'document': mask_document(document),
         **gap_report(item['category'], document),
     }
     if history_id is not None:
@@ -58,13 +59,25 @@ def _present(item, document, version, history_id=None):
     return payload
 
 
-def _reject_agent_confirmation(actor, document):
-    """An agent must not mark a fact as the user, or as already confirmed."""
+def _same_fact(left, right):
+    return all((left or {}).get(key) == (right or {}).get(key)
+               for key in ('value', 'source', 'confidence', 'evidence'))
+
+
+def _reject_agent_confirmation(actor, document, current):
+    """An agent may keep a stored user/confirmed fact, but not add or change one."""
     if actor != 'mcp':
         return
-    facts = list(document.get('capabilities') or []) + list((document.get('parameters') or {}).values())
-    if any(fact.get('source') == 'user' or fact.get('confidence') == 'confirmed' for fact in facts):
-        raise DomainError('invalid', '代理不能把属性标成用户已确认')
+    stored_capabilities = {fact.get('value'): fact for fact in (current or {}).get('capabilities') or []}
+    stored_parameters = (current or {}).get('parameters') or {}
+    for fact in document.get('capabilities') or []:
+        if fact.get('source') == 'user' or fact.get('confidence') == 'confirmed':
+            if not _same_fact(fact, stored_capabilities.get(fact.get('value'))):
+                raise DomainError('invalid', '代理不能把属性标成用户已确认')
+    for key, fact in (document.get('parameters') or {}).items():
+        if fact.get('source') == 'user' or fact.get('confidence') == 'confirmed':
+            if not _same_fact(fact, stored_parameters.get(key)):
+                raise DomainError('invalid', '代理不能把属性标成用户已确认')
 
 
 class SetAttributes(Command):
@@ -74,7 +87,7 @@ class SetAttributes(Command):
     conflict = '操作编号已用于其他修改'
 
     def _execute(self, ctx):
-        from attributes import AttributesInvalid, normalize_document
+        from attributes import AttributesInvalid
         version = self.payload.get('version')
         if type(version) is not int or version < 0:
             raise DomainError('invalid', '版本号无效')
@@ -83,10 +96,12 @@ class SetAttributes(Command):
         current, current_version = _stored(ctx.conn, self.target)
         operations._expect_version(current_version, version, '属性已被修改，请重新查看', strict=True)
         try:
-            document = normalize_document(item['category'], self.payload.get('document'), item['model'])
+            from attributes import keep_masked_originals, normalize_document
+            document = keep_masked_originals(
+                normalize_document(item['category'], self.payload.get('document'), item['model']), current)
         except AttributesInvalid as exc:
             raise DomainError('invalid', str(exc)) from None
-        _reject_agent_confirmation(ctx.actor, document)
+        _reject_agent_confirmation(ctx.actor, document, current)
         history_id = _record(ctx.conn, self.target, None if current_version == 0 else current, document, reason)
         stored = json.dumps(document, ensure_ascii=False, sort_keys=True)
         stamp = now()
@@ -124,15 +139,12 @@ class RevertAttributes(Command):
             'SELECT * FROM attribute_history WHERE id=? AND item_id=?', (history_id, self.target)).fetchone()
         if not history:
             raise DomainError('not_found', '该物品没有这条属性历史')
-        # Restore the recorded document. A later category change must not make it unrestorable.
-        restored = json.loads(history['before_json']) if history['before_json'] else None
+        # Restore the recorded document, including an empty one. Deleting the row
+        # would reuse version 1 and make the clear itself unrestorable.
+        restored = json.loads(history['before_json']) if history['before_json'] else _blank()
+        if not isinstance(restored, dict):
+            restored = _blank()
         new_id = _record(ctx.conn, self.target, current, restored, reason)
-        if restored is None:
-            deleted = ctx.conn.execute(
-                'DELETE FROM item_attributes WHERE item_id=? AND version=?', (self.target, version))
-            if deleted.rowcount != 1:
-                raise DomainError('version_conflict', '属性已被修改，请重新查看', details={'current': current_version})
-            return _present(item, _blank(), 0, new_id)
         stored = json.dumps(restored, ensure_ascii=False, sort_keys=True)
         updated = ctx.conn.execute(
             'UPDATE item_attributes SET document=?, version=?, updated_at=? WHERE item_id=? AND version=?',

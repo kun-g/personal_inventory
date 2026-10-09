@@ -7,7 +7,8 @@ import pytest
 
 from attributes import (
     SCHEMAS, AttributesInvalid, accept_extraction, consumable_traits, extraction_instructions,
-    extraction_prompt, gap_report, masked_serial, normalize_document, schema_for,
+    extraction_prompt, gap_report, keep_masked_originals, mask_document, masked_serial,
+    normalize_document, schema_for,
 )
 from inventory_mcp import InventoryClient, create_server
 from test_app import H, app, client, location, payload, photo, uid
@@ -128,7 +129,7 @@ def test_search_uses_attributes_not_notes_and_revert_restores_gaps(client, locat
     written = client.put(f'/api/items/{phone_item["id"]}/attributes', headers=H, json={
         'operation_id': uid(), 'version': 0, 'reason': '核对序列号', 'document': serial})
     assert written.status_code == 200
-    assert written.json['document']['parameters']['serial_number']['value'] == 'PROTO-SN-1'
+    assert written.json['document']['parameters']['serial_number']['value'] == '•' * 6 + 'SN-1'
     masked = client.get(f'/api/items/{phone_item["id"]}/attributes').json
     assert masked['document']['parameters']['serial_number']['value'] == '•' * 6 + 'SN-1'
     assert masked['history'][0]['after']['parameters']['serial_number']['value'] == masked['document']['parameters']['serial_number']['value']
@@ -146,7 +147,7 @@ def test_search_uses_attributes_not_notes_and_revert_restores_gaps(client, locat
         'operation_id': uid(), 'version': saved.json['version'], 'history_id': saved.json['history_id'],
         'reason': '撤销第一次资料补全'})
     assert reverted.status_code == 200
-    assert reverted.json['version'] == 0
+    assert reverted.json['version'] == 2
     assert reverted.json['document']['capabilities'] == []
     assert [slot['key'] for slot in reverted.json['missing']] == ['supply_voltage', 'logic_level']
     assert client.get('/api/attributes/search', query_string={'capability': '联网'}).json['matches'] == []
@@ -205,7 +206,7 @@ def test_mcp_set_search_and_undo(tmp_path):
         assert [row['id'] for row in listed] == [item_id]
         undone = await invoke('revert_change', item_id=item_id, history_id=saved['result']['history_id'],
                               reason='撤销属性试写', request_key='attr-undo-1', entity='attributes')
-        assert undone['result']['version'] == 0
+        assert undone['result']['version'] == 3
         assert (await invoke('search_attributes', capability='联网'))['matches'] == []
         detail = await invoke('get_item_attributes', item_id=item_id)
         assert detail['missing'][0]['key'] == 'supply_voltage'
@@ -476,6 +477,149 @@ def test_item_list_filters_capabilities_without_leaking_the_document(client, loc
     assert client.get(f'/api/items/{phone_item["id"]}/attributes', query_string={'reveal': '1'}).json['document']['parameters']['serial_number']['value'] == serial
     missing = client.get('/api/items', query_string={'parameter': 'serial_number'})
     assert missing.status_code == 400
+
+
+def test_masked_echo_keeps_the_secret_and_receipts_stay_masked(client, location):
+    serial = 'ABCDEFGH1234'
+    evidence = '机身序列号是 ' + serial
+    phone = payload(client, location)
+    phone.update(name='手机', model='Pixel', category='数码设备/手机与平板', identity='confirmed')
+    item = client.post('/api/items', json=phone, headers=H).json
+    body = {'capabilities': [], 'parameters': {
+        'serial_number': fact(serial, 'user', 'confirmed', evidence)}}
+    written = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '记下序列号', 'document': body})
+    assert written.status_code == 200, written.json
+    echoed = written.json['document']['parameters']['serial_number']
+    assert echoed['value'] == '•' * 8 + '1234'
+    assert serial not in echoed['evidence'] and echoed['evidence'].endswith('1234')
+    import sqlite3
+    stored = sqlite3.connect(client.application.config['DATA_DIR'] / 'inventory.sqlite3')
+    stored.row_factory = sqlite3.Row
+    receipts = stored.execute(
+        "SELECT result FROM operations WHERE kind='attributes' AND item_id=?", (item['id'],)).fetchall()
+    stored.close()
+    assert receipts and all(serial not in row['result'] for row in receipts)
+    seen = client.get(f'/api/items/{item["id"]}/attributes').json
+    assert serial not in json.dumps(seen['document'], ensure_ascii=False)
+    assert serial not in json.dumps(seen['history'], ensure_ascii=False)
+    seen['document']['parameters']['color'] = fact('黑', 'record', 'inferred', '')
+    added = client.put(f'/api/agent/items/{item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': seen['version'], 'reason': '补上颜色', 'document': seen['document']})
+    assert added.status_code == 200, added.json
+    revealed = client.get(f'/api/items/{item["id"]}/attributes', query_string={'reveal': '1'}).json
+    kept = revealed['document']['parameters']['serial_number']
+    assert kept['value'] == serial and kept['evidence'] == evidence
+    assert revealed['document']['parameters']['color']['value'] == '黑'
+    changed = json.loads(json.dumps(revealed['document']))
+    changed['parameters']['serial_number']['value'] = 'ZZZZZZZZ9999'
+    rejected = client.put(f'/api/agent/items/{item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': revealed['version'], 'reason': '改序列号', 'document': changed})
+    assert rejected.status_code == 400 and '不能把属性标成用户已确认' in rejected.json['error']
+    bullets = json.loads(json.dumps(revealed['document']))
+    bullets['parameters']['serial_number']['value'] = '••••1234'
+    refused = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': revealed['version'], 'reason': '写回圆点', 'document': bullets})
+    assert refused.status_code == 400 and '不能把打码后的值写回' in refused.json['error']
+
+
+def test_clearing_attributes_increments_the_version(client, location):
+    serial = 'ABCDEFGH1234'
+    phone = payload(client, location)
+    phone.update(name='另一台手机', model='Pixel', category='数码设备/手机与平板', identity='confirmed')
+    item = client.post('/api/items', json=phone, headers=H).json
+    body = {'capabilities': [], 'parameters': {'serial_number': fact(serial, 'user', 'confirmed', serial)}}
+    written = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '记下序列号', 'document': body})
+    assert written.status_code == 200
+    cleared = client.post(f'/api/items/{item["id"]}/attributes/revert', headers=H, json={
+        'operation_id': uid(), 'version': written.json['version'], 'history_id': written.json['history_id'],
+        'reason': '清空属性'})
+    assert cleared.status_code == 200, cleared.json
+    assert cleared.json['version'] == 2
+    assert cleared.json['document']['parameters'] == {}
+    undone = client.post(f'/api/items/{item["id"]}/attributes/revert', headers=H, json={
+        'operation_id': uid(), 'version': cleared.json['version'], 'history_id': cleared.json['history_id'],
+        'reason': '撤销清空'})
+    assert undone.status_code == 200, undone.json
+    assert undone.json['version'] == 3
+    assert client.get(f'/api/items/{item["id"]}/attributes', query_string={'reveal': '1'}).json[
+        'document']['parameters']['serial_number']['value'] == serial
+
+    other = payload(client, location)
+    other.update(name='第三台', model='Pixel', category='数码设备/手机与平板', identity='confirmed')
+    second = client.post('/api/items', json=other, headers=H).json
+    first = client.put(f'/api/items/{second["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '第一次', 'document': body}).json
+    assert client.post(f'/api/items/{second["id"]}/attributes/revert', headers=H, json={
+        'operation_id': uid(), 'version': 1, 'history_id': first['history_id'], 'reason': '清空'}).status_code == 200
+    rewritten = {'capabilities': [], 'parameters': {'color': fact('白', 'user', 'confirmed', '')}}
+    second_write = client.put(f'/api/items/{second["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 2, 'reason': '重写颜色', 'document': rewritten})
+    assert second_write.status_code == 200 and second_write.json['version'] == 3
+    stale = client.put(f'/api/items/{second["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 1, 'reason': '过期写回', 'document': body})
+    assert stale.status_code == 409
+    assert client.get(f'/api/items/{second["id"]}/attributes', query_string={'reveal': '1'}).json[
+        'document']['parameters']['color']['value'] == '白'
+
+
+def test_review_queue_masks_candidate_serials(app, client, location):
+    serial = 'ABCDEFGH1234'
+    evidence = '机身印着 ' + serial
+
+    def groups(paths, *args, **kwargs):
+        return [dict(name='核对手机', model='Pixel', category='数码设备/手机与平板', notes='',
+                     photo_indices=[1], attributes={'capabilities': [], 'parameters': {
+                         'serial_number': _read(serial, evidence)}})]
+
+    app.config['GROUP_RECOGNIZER'] = groups
+    uploaded = photo(client)[0]
+    bid = uid()
+    created = client.post('/api/batches', json={
+        'id': bid, 'photos': [uploaded], 'location_id': location}, headers=H)
+    assert created.status_code == 201, created.json
+    assert app.run_batch_job()
+    visible = client.get('/api/batches/' + bid).json['candidates'][0]['attributes']['parameters']['serial_number']
+    assert visible['value'] == serial and visible['evidence'] == evidence
+    (app.config['DATA_DIR'] / 'access-code.txt').write_text('test-password')
+    backend = httpx.WSGITransport(app)
+    inventory = InventoryClient('http://inventory.test', app.config['DATA_DIR'],
+                                httpx.MockTransport(backend.handle_request))
+
+    async def read():
+        server = create_server(inventory)
+        result = await server.call_tool('list_review_queue', {'batch_id': bid})
+        if isinstance(result, tuple):
+            payload = result[1]
+            if isinstance(payload, dict) and 'result' in payload:
+                payload = payload['result']
+        else:
+            content = result[0] if isinstance(result, list) else result
+            if isinstance(content, list):
+                content = content[0]
+            payload = json.loads(content.text)
+        return payload
+
+    queue = anyio.run(read)
+    inventory.close()
+    batch = queue[0] if isinstance(queue, list) else queue
+    hidden = batch['candidates'][0]['attributes']['parameters']['serial_number']
+    assert hidden['value'] == '•' * 8 + '1234'
+    assert serial not in hidden['evidence'] and hidden['evidence'].endswith('1234')
+
+
+def test_keep_masked_originals_rejects_other_bullets():
+    serial = 'ABCDEFGH1234'
+    evidence = '机身序列号是 ' + serial
+    stored = {'capabilities': [], 'parameters': {
+        'serial_number': fact(serial, 'user', 'confirmed', evidence)}}
+    restored = keep_masked_originals(mask_document(stored), stored)
+    assert restored['parameters']['serial_number']['value'] == serial
+    assert restored['parameters']['serial_number']['evidence'] == evidence
+    with pytest.raises(AttributesInvalid, match='不能把打码后的值写回'):
+        keep_masked_originals({'capabilities': [], 'parameters': {
+            'serial_number': fact('••••1234', 'user', 'confirmed', '')}}, stored)
 
 
 def create_app_for(tmp_path):

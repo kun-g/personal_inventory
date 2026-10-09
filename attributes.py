@@ -375,13 +375,38 @@ def mask_flags():
 
 
 def mask_document(document):
-    """Copy a document and hide values whose schema asks for a mask."""
+    """Copy a document and hide masked parameters' values and evidence."""
     masked = copy.deepcopy(document or _blank())
     flags = mask_flags()
     for key, fact in (masked.get('parameters') or {}).items():
-        if flags.get(key) and isinstance(fact, dict) and 'value' in fact:
+        if not flags.get(key) or not isinstance(fact, dict):
+            continue
+        if 'value' in fact:
             fact['value'] = masked_serial(fact['value'])
+        if fact.get('evidence'):
+            fact['evidence'] = masked_serial(fact['evidence'])
     return masked
+
+
+def keep_masked_originals(document, current):
+    """Writing back the masked form keeps the stored secret. Any other bullet is refused."""
+    flags = mask_flags()
+    stored = (current or {}).get('parameters') or {}
+    for key, fact in (document.get('parameters') or {}).items():
+        if not flags.get(key) or not isinstance(fact, dict):
+            continue
+        previous = stored.get(key) if isinstance(stored.get(key), dict) else {}
+        previous_value = '' if previous.get('value') is None else str(previous.get('value'))
+        value = '' if fact.get('value') is None else str(fact.get('value'))
+        if previous_value and value == masked_serial(previous_value):
+            fact['value'] = previous_value
+            evidence = '' if fact.get('evidence') is None else str(fact.get('evidence'))
+            previous_evidence = '' if previous.get('evidence') is None else str(previous.get('evidence'))
+            if evidence == masked_serial(previous_evidence):
+                fact['evidence'] = previous_evidence
+        if '•' in str(fact.get('value', '')) or '•' in str(fact.get('evidence', '')):
+            raise AttributesInvalid('不能把打码后的值写回')
+    return document
 
 
 def reveal_requested():
