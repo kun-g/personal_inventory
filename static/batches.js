@@ -154,5 +154,5 @@ $('batch-retry-draft').onclick=async()=>{
 async function initBatchView(){
  if(batchBusy)return;
  batchControls();
- try{const saved=await batchLocalChain.then(()=>true,()=>false);await restoreBatchUpload();$('batch-location').innerHTML=locationOptions('选择统一位置',{activeOnly:true});$('batch-location').value=batchUpload.location_id||$('capture-location').value;$('batch-note').value=batchUpload.note;renderBatchPhotos();renderRecoveredNote();await loadBatchList();if(!saved)batchDraftError('草稿尚未保存，请保持页面打开后重试保存草稿。');}catch(e){batchDraftError(e.message);}finally{batchControls();}
+ try{const saved=await batchLocalChain.then(()=>true,()=>false);await restoreBatchUpload();const selected=batchUpload.location_id||$('capture-location').value;$('batch-location').innerHTML=locationOptions('选择统一位置',{activeOnly:true,selected});$('batch-location').value=selected;$('batch-note').value=batchUpload.note;renderBatchPhotos();renderRecoveredNote();await loadBatchList();if(!saved)batchDraftError('草稿尚未保存，请保持页面打开后重试保存草稿。');}catch(e){batchDraftError(e.message);}finally{batchControls();}
 }

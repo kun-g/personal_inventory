@@ -67,7 +67,7 @@ def test_login_http_only_and_image_upload(tmp_path, monkeypatch, no_auth):
     client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
     if no_auth:
         (app.config['DATA_DIR'] / 'access-code.txt').unlink()
-    assert client.json('GET', '/api/locations') == []
+    assert len(client.json('GET', '/api/locations')) == 1
     raw = photo_bytes()
     file = tmp_path / 'photo.png'
     file.write_bytes(raw)
@@ -149,26 +149,92 @@ def test_location_tools_lost_response_and_undo(tmp_path, http_mode):
             return json.loads(result[0].text)
         created = await invoke('create_location', name='测试柜', code='BOX')
         loc_id = created['result']['id']
-        edited = await invoke('update_location', location_id=loc_id, changes={'name': '改名', 'code': 'NEW'}, reason='核对位置')
-        retry = await invoke('update_location', location_id=loc_id, changes={'name': '改名', 'code': 'NEW'}, reason='核对位置')
+        edited = await invoke('update_location', location_id=loc_id, changes={'name': '改名', 'code': 'NEW'}, reason='核对位置', request_key='edit-1')
+        retry = await invoke('update_location', location_id=loc_id, changes={'name': '改名', 'code': 'NEW'}, reason='核对位置', request_key='edit-1')
         assert retry['replayed'] and retry['result'] == edited['result']
-        restored = await invoke('revert_change', **edited['undo']['arguments'], reason='撤销修改')
+        restored = await invoke('revert_change', **edited['undo']['arguments'], reason='撤销修改', request_key='undo-edit-1')
         assert restored['result']['name'] == '测试柜'
-        archived = await invoke('archive_location', location_id=loc_id, reason='收起')
+        archived = await invoke('archive_location', location_id=loc_id, reason='收起', request_key='archive-1')
         assert archived['result']['archived'] == 1
-        restored = await invoke('revert_change', **archived['undo']['arguments'], reason='撤销归档')
+        restored = await invoke('revert_change', **archived['undo']['arguments'], reason='撤销归档', request_key='undo-archive-1')
         assert restored['result']['archived'] == 0
         with pytest.raises(Exception, match='库存 HTTP 请求失败'):
-            await invoke('delete_location', location_id=loc_id, reason='清理空位置')
-        deleted = await invoke('delete_location', location_id=loc_id, reason='清理空位置')
+            await invoke('delete_location', location_id=loc_id, reason='清理空位置', request_key='delete-1')
+        deleted = await invoke('delete_location', location_id=loc_id, reason='清理空位置', request_key='delete-1')
         assert deleted['replayed'] and deleted['result']['deleted']
-        assert client.json('GET', '/api/locations') == []
-        restored = await invoke('revert_change', **deleted['undo']['arguments'], reason='撤销删除')
+        assert len(client.json('GET', '/api/locations')) == 1
+        restored = await invoke('revert_change', **deleted['undo']['arguments'], reason='撤销删除', request_key='undo-delete-1')
         assert restored['result']['id'] == loc_id
         assert restored['result']['version'] == 7
         history = client.json('GET', f'/api/locations/{loc_id}/history')
         assert len(history) == 6
         assert all(row['reason'].startswith('[agent] ') for row in history)
+    try:
+        anyio.run(workflow)
+    finally:
+        client.close()
+
+
+def test_location_state_cycles_require_distinct_keys_and_archived_writes_warn(tmp_path):
+    app = create_app(tmp_path / 'data', testing=True)
+    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
+    async def workflow():
+        server = create_server(client)
+        async def invoke(tool, **arguments):
+            result = await server.call_tool(tool, arguments)
+            return json.loads(result[0].text)
+        box = (await invoke('create_location', name='盒', code='BOX'))['result']
+        args = dict(location_id=box['id'], reason='整理')
+        with pytest.raises(Exception, match='request_key'):
+            await invoke('archive_location', **args)
+        first = await invoke('archive_location', **args, request_key='archive-1')
+        assert (await invoke('archive_location', **args, request_key='archive-1'))['replayed']
+        await invoke('archive_location', **args, archived=False, request_key='unarchive-1')
+        second = await invoke('archive_location', **args, request_key='archive-2')
+        assert second['result']['archived'] == 1 and second['result']['version'] == 4
+        assert second['operation_id'] != first['operation_id']
+        deleted = await invoke('delete_location', **args, request_key='delete-1')
+        with pytest.raises(Exception, match='request_key'):
+            await invoke('revert_change', **deleted['undo']['arguments'], reason='整理')
+        undo_args = dict(**deleted['undo']['arguments'], reason='整理')
+        restored = await invoke('revert_change', **undo_args, request_key='undo-1')
+        assert (await invoke('revert_change', **undo_args, request_key='undo-1'))['replayed']
+        deleted_again = await invoke('delete_location', **args, request_key='delete-2')
+        assert deleted_again['result']['deleted'] and deleted_again['operation_id'] != deleted['operation_id']
+        restored_again = await invoke('revert_change', **deleted_again['undo']['arguments'], reason='整理', request_key='undo-2')
+        assert restored_again['result']['version'] > restored['result']['version']
+        assert next(l for l in client.json('GET', '/api/locations') if l['id'] == box['id'])['archived'] == 1
+        photos = [{'base64': base64.b64encode(photo_bytes()).decode()}]
+        for tool in ('create_item', 'collect_photos'):
+            fields = dict(photos=photos, location_id=box['id'])
+            if tool == 'create_item':
+                fields['reason'] = '保存'
+            result = await invoke(tool, **fields)
+            assert result['warnings'][0]['code'] == 'location_archived'
+            assert (await invoke(tool, **fields))['warnings'] == result['warnings']
+        assert '无物理删除工具' not in server.instructions
+    try:
+        anyio.run(workflow)
+    finally:
+        client.close()
+
+
+def test_archived_location_warning_uses_state_after_photo_upload(tmp_path):
+    app = create_app(tmp_path / 'data', testing=True)
+    backend = httpx.WSGITransport(app)
+    loc_id = str(uuid.uuid4())
+    def handler(request):
+        response = backend.handle_request(request)
+        if request.method == 'POST' and request.url.path == '/api/photos':
+            with app.app_context(), app.db() as conn:
+                conn.execute('UPDATE locations SET archived=1,version=version+1 WHERE id=?', (loc_id,))
+        return response
+    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler))
+    client.json('POST', '/api/locations', json=dict(id=loc_id, name='盒', code='BOX'))
+    async def workflow():
+        result = await create_server(client).call_tool('create_item', dict(location_id=loc_id,
+            photos=[{'base64': base64.b64encode(photo_bytes()).decode()}], reason='入库'))
+        assert json.loads(result[0].text)['warnings'][0]['code'] == 'location_archived'
     try:
         anyio.run(workflow)
     finally:
@@ -186,6 +252,8 @@ def test_collect_notes_map_uploaded_photo_and_keep_original_input(tmp_path, key)
         assert request.headers['Origin'] == 'http://inventory.test'
         if request.url.path == '/api/session':
             return httpx.Response(200, json={'authenticated': True, 'no_auth': True})
+        if request.url.path == '/api/locations':
+            return httpx.Response(200, json=[{'id': '11111111-1111-4111-8111-111111111111', 'archived': 0}])
         if request.url.path.startswith('/api/agent/operations/'):
             return httpx.Response(404)
         if request.url.path == '/api/photos':
@@ -309,7 +377,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
             location = await call(session, 'create_location', name='测试盒', code='M1')
             assert await call(session, 'create_location', name='测试盒', code='M1') == location
             loc_id = location['result']['id']
-            assert len(await call(session, 'list_locations')) == 1
+            assert len(await call(session, 'list_locations')) == 2
             create_args = {'photos': images[:1], 'location_id': loc_id, 'reason': '由本机图片新建'}
             created = await call(session, 'create_item', **create_args)
             assert await call(session, 'create_item', **create_args) == {**created, 'replayed': True}

@@ -53,6 +53,13 @@ def item_dict(row):
     return value
 
 
+def require_location(conn, location_id):
+    if not conn.execute('SELECT 1 FROM locations WHERE id=?', (location_id,)).fetchone():
+        response = jsonify(error='请选择有效的存放位置', code='location_missing')
+        response.status_code = 400
+        abort(response)
+
+
 def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次登记'):
     """Persist validated fields with the shared version, operation and history rules."""
     item_id = identifier(b.get('id'))
@@ -64,6 +71,9 @@ def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次�
                           conflict='该操作已经提交，请刷新查看记录')
         if previous is not None:
             return previous
+        # Recheck after acquiring the write lock: the earlier field validation may race deletion.
+        if 'location_id' in fields:
+            require_location(conn, fields['location_id'])
         before = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
         if editing:
             if not before:
@@ -229,7 +239,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
             abort(400, '需要 JSON 对象')
         return value
 
-    from locations import install as install_locations, is_system_location
+    from locations import install as install_locations, is_system_location, SYSTEM_TYPES
     install_locations(app, body, identifier, text, now)
 
     @app.get('/api/categories')
@@ -252,20 +262,21 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
             abort(400, '请填写位置名称和短编号')
         if parent:
             parent = identifier(parent)
-            if not db().execute('SELECT 1 FROM locations WHERE id=?', (parent,)).fetchone():
-                abort(400, '上级位置不存在')
-        existing = db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone()
-        if existing:
-            if (existing['name'], existing['code'], existing['parent_id']) != (name, code, parent):
-                abort(409, '位置编号已用于其他记录')
-            return jsonify(dict(existing))
         with db():
             db().execute('BEGIN IMMEDIATE')
+            if parent and not db().execute('SELECT 1 FROM locations WHERE id=?', (parent,)).fetchone():
+                abort(400, '上级位置不存在')
+            existing = db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone()
+            if existing:
+                if (existing['name'], existing['code'], existing['parent_id']) != (name, code, parent):
+                    abort(409, '位置编号已用于其他记录')
+                return jsonify(dict(existing))
             if db().execute('SELECT 1 FROM location_history WHERE location_id=?', (loc_id,)).fetchone():
                 abort(409, '该位置曾被删除，请通过变更历史恢复或使用新编号')
-            db().execute('INSERT INTO locations(id,code,name,parent_id,created_at,is_system) VALUES(?,?,?,?,?,?)',
-                         (loc_id, code, name, parent, now(), int(is_system_location(dict(id=loc_id, code=code, name=name)))))
-        return jsonify(dict(db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())), 201
+            db().execute('INSERT INTO locations(id,code,name,parent_id,created_at,is_system,system_type) VALUES(?,?,?,?,?,?,?)',
+                         (loc_id, code, name, parent, now(), int(is_system_location(dict(id=loc_id))), SYSTEM_TYPES.get(loc_id)))
+            created = dict(db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())
+        return jsonify(created), 201
 
     @app.patch('/api/locations/<loc_id>')
     def rename_location(loc_id):
@@ -311,8 +322,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
             except (ValueError, TypeError, KeyError):
                 abort(400, '请填写有效的非负数量')
         location = identifier(b.get('location_id'))
-        if not db().execute('SELECT 1 FROM locations WHERE id=?', (location,)).fetchone():
-            abort(400, '请选择有效的存放位置')
+        require_location(db(), location)
         photos = b.get('photos', [])
         if not isinstance(photos, list) or len(photos) > 8:
             abort(400, '每条记录最多 8 张照片')

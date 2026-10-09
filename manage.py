@@ -16,8 +16,7 @@ import yaml
 from werkzeug.exceptions import Conflict, HTTPException
 from app import create_app, now, transaction_item
 from categories import category_values, suggest_category
-
-UNLOCATED = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:unlocated'))
+from locations import UNLOCATED
 
 
 def unique_confirmation_ids(pairs):
@@ -117,7 +116,7 @@ def import_notes(app, source, apply=False):
         try:
             conn.execute('BEGIN IMMEDIATE')
             if apply:
-                conn.execute('INSERT OR IGNORE INTO locations(id,code,name,parent_id,created_at,is_system) VALUES(?,?,?,?,?,1)', (UNLOCATED, 'UNLOCATED', '未定位', None, now()))
+                conn.execute("INSERT OR IGNORE INTO locations(id,code,name,parent_id,created_at,is_system,system_type) VALUES(?,?,?,?,?,1,'unlocated')", (UNLOCATED, 'UNLOCATED', '未定位', None, now()))
             for path, raw, meta in notes:
                 source_key = str(path)
                 if conn.execute('SELECT 1 FROM items WHERE source=?', (source_key,)).fetchone():

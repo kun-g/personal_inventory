@@ -152,7 +152,7 @@ def test_streamable_http_end_to_end(inventory, tmp_path, host):
                     for method in ('GET', 'POST', 'DELETE'):
                         assert (await unauthenticated.request(method, endpoint)).status_code == 401
                 locations = await session.call_tool('list_locations', {})
-                assert len(locations.content) == 1  # Rejected POSTs did not write.
+                assert len(locations.content) == 2  # Rejected POSTs did not write.
                 temporary = await call(session, 'create_location', name='HTTP 空位置', code='EMPTY')
                 loc_id = temporary['result']['id']
                 for tool_name, fields in [('update_location', {'changes': {'name': '拒绝修改'}}),
@@ -162,11 +162,11 @@ def test_streamable_http_end_to_end(inventory, tmp_path, host):
                     denied = await http.post(endpoint, headers={**headers, 'Authorization': ''}, json=invalid_write)
                     assert denied.status_code == 401
                 edited_location = await call(session, 'update_location', location_id=loc_id,
-                                             changes={'name': 'HTTP 改名'}, reason='测试编辑')
-                archived_location = await call(session, 'archive_location', location_id=loc_id, reason='测试归档')
+                                             changes={'name': 'HTTP 改名'}, reason='测试编辑', request_key='edit-1')
+                archived_location = await call(session, 'archive_location', location_id=loc_id, reason='测试归档', request_key='archive-1')
                 assert archived_location['result']['archived'] == 1
-                deleted_location = await call(session, 'delete_location', location_id=loc_id, reason='测试删除')
-                restored_location = await call(session, 'revert_change', **deleted_location['undo']['arguments'], reason='测试恢复')
+                deleted_location = await call(session, 'delete_location', location_id=loc_id, reason='测试删除', request_key='delete-1')
+                restored_location = await call(session, 'revert_change', **deleted_location['undo']['arguments'], reason='测试恢复', request_key='undo-delete-1')
                 assert restored_location['result']['id'] == loc_id
                 assert restored_location['result']['name'] == edited_location['result']['name']
                 created = await call(session, 'create_item',
@@ -355,7 +355,7 @@ def test_http_photo_policy_and_request_body_limit(inventory, tmp_path):
                                                content=chunks() if chunked else oversized)
                     assert response.status_code == 413
                     assert '32 MiB' in response.json()['error'] and '分批' in response.json()['error']
-                assert len((await session.call_tool('list_locations', {})).content) == 1
+                assert len((await session.call_tool('list_locations', {})).content) == 2
                 assert len((await session.call_tool('search_items', {})).content) == 1
 
         # The explicit allowlist enables only paths whose resolved target is inside it.

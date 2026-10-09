@@ -10,12 +10,14 @@ async function openLocationEditor(id){
   locationEdit={...location};
   $('location-edit-name').value=location.name;
   $('location-edit-code').value=location.code;
+  $('location-edit-code').disabled=!!location.is_system;
   // The server checks descendants too, including when another client moves them.
   $('location-edit-parent').innerHTML=locationOptions('顶层位置');
   $('location-edit-parent').querySelector(`option[value="${id}"]`)?.remove();
   $('location-edit-parent').value=location.parent_id||'';
   $('location-archive').textContent=location.archived?'取消归档':'归档位置';
   $('location-delete').classList.toggle('hidden',!!location.is_system);
+  $('location-archive').classList.toggle('hidden',!!location.is_system);
   $('location-edit-status').textContent=location.archived?'已归档，已有物品仍可查看。':'';
   $('location-edit-dialog').showModal();
  }catch(e){toast(e.message);}

@@ -141,9 +141,10 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
             conn.execute(f'UPDATE items SET {assignments},updated_at=?,version=version+1 WHERE id=?',
                          (*fields.values(), now(), item_id))
             after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
+            suffix = f' (revert #{history_id})'
             conn.execute('INSERT INTO history(item_id,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?)',
                          (item_id, json.dumps(before), json.dumps(after),
-                          text(f'{reason} (revert #{history_id})', 250), now()))
+                          reason[:250 - len(suffix)] + suffix, now()))
             conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
                          (operation_id, 'revert', item_id, digest, json.dumps(after), now()))
         return jsonify(after)

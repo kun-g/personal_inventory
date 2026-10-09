@@ -258,11 +258,11 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 
 ## 位置管理（#29）
 
-位置页的「编辑 / 管理」可修改名称、唯一短编号与上级位置，或归档、取消归档、删除空位置。移动到自己或子孙位置会被拒绝；二维码始终使用同一位置 ID。归档仅作用于当前位置，不递归子位置；新建物品和收集照片的位置选择隐藏归档位置，查询、已有物品编辑和待整理仍可显示原位置。归档是整理状态，原有物品和批次 API 仍接受明确指定的归档位置，避免破坏既有草稿和客户端。
+位置页的「编辑 / 管理」可修改名称、唯一短编号与上级位置，或归档、取消归档、删除空位置。移动到自己或子孙位置会被拒绝；二维码始终使用同一位置 ID。归档仅作用于当前位置，不递归子位置；新建物品和收集照片的位置选择隐藏归档位置，查询、已有物品编辑和待整理仍可显示原位置。草稿和上传队列已选择的归档位置保留并标注「已归档」；已删除位置保留提示，队列收到位置不存在错误后可「改选位置后重试」，保留本机照片与已上传照片。原有物品和批次 API 仍接受明确指定的归档位置，避免破坏既有草稿和客户端。MCP create_item 和 collect_photos 采用结果警告方案：成功结果（含重试）附 warnings，代码为 location_archived，请核对位置。
 
-删除要求没有任何物品（含已处理物品）、子位置或批次引用（含候选与反馈快照）；失败返回 HTTP 409、`code=location_not_empty`、`counts: {items, children, batches}` 和非零 `reasons`。系统位置「未定位」「随身 / 在用」不能删除，改名或改短编号后仍保留系统身份。删除保留审计快照；短编号可被新位置使用，原位置 ID 只能通过撤销恢复。
+删除要求没有任何物品（含已处理物品）、物品历史、子位置或批次引用（含候选与反馈快照）；失败返回 HTTP 409、`code=location_not_empty`、`counts: {items, children, batches, history}` 和非零 `reasons`，提示改用归档。history 按引用位置的历史行计数，一行 before/after 都引用时计一次，保证移走物品后仍可直接撤销移动。系统位置「未定位」「随身 / 在用」不能删除、归档或修改短编号，可以改显示名称。身份仅由两个固定 ID 决定，返回 `system_type=unlocated/carry`，未定位筛选按此字段判断；普通位置的名称、编号与历史快照不能赋予系统身份。启动时补建固定 ID 的内置随身位置；若 CARRY 编号已被普通位置占用，仅记录迁移警告，需改普通位置编号后重启，不自动合并。删除保留审计快照；短编号可被新位置使用，原位置 ID 只能通过撤销恢复。
 
-以下新增写接口都要求 `version`、UUID `operation_id` 和非空 `reason`；结果附 `history_id`，版本逐次递增（包括删除和恢复）。相同编号和请求返回原回执，重复编号用于不同请求返回 409。`GET /api/locations` 增加 `version`、`archived` 和 `is_system`；原 PATCH 仍只需 `name`、返回 `{ok:true}`，同时递增版本并记录改名，避免覆盖新客户端的编辑。
+以下新增写接口都要求 `version`、UUID `operation_id` 和非空 `reason`；结果附 `history_id`，版本逐次递增（包括删除和恢复）。相同编号和请求返回原回执，重复编号用于不同请求返回 409。`GET /api/locations` 增加 `version`、`archived`、`is_system` 和 `system_type`；原 PATCH 仍只需 `name`、返回 `{ok:true}`，同时递增版本并记录改名，避免覆盖新客户端的编辑。
 
 | 方法 / 路径 | 额外字段 / 行为 |
 | --- | --- |
@@ -272,7 +272,7 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 | GET `/api/locations/:id/history` | 按新到旧返回位置历史，删除后仍可读取 |
 | POST `/api/locations/:id/revert` | `history_id`；恢复该条历史的 before 快照，仍校验短编号、父位置和环；删除后先撤销最近的删除 |
 
-MCP 新增 `update_location(location_id, changes, reason)`、`delete_location(location_id, reason)`、`archive_location(location_id, reason, archived=true)`，均支持 `request_key`、自动取版本、持久重试和 `[agent]` 原因。结果的 `undo.arguments` 可传给 `revert_change` 并补 `reason`；`entity="location"` 时，其兼容参数 `item_id` 填位置 ID，默认仍撤销物品。撤销会覆盖目标历史之后的字段修改；父位置已删除或短编号被占用时先解决冲突再恢复。新增工具是写工具，沿用 stdio 客户端审批和 HTTP bearer / Host / Origin 权限规则。
+MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delete_location(location_id, reason, request_key)`、`archive_location(location_id, reason, request_key, archived=true)`，均要求非空 `request_key`，自动取版本、持久重试并添加 `[agent]` 原因。结果的 `undo.arguments` 可传给 `revert_change` 并补 `reason` 和新的 `request_key`；`entity="location"` 时，其兼容参数 `item_id` 填位置 ID，默认仍撤销物品。每次新的位置编辑、归档、取消归档、删除或撤销都使用新 request_key，同一次动作的网络重试复用原值；即使原因相同，也不能将上次动作的键用于下一次状态切换。前端以当前版本和请求内容区分新动作。撤销后缀超过原因长度时截断原因为后缀留位，不拒绝合法撤销。撤销会覆盖目标历史之后的字段修改；父位置已删除或短编号被占用时先解决冲突再恢复。新增工具是写工具，沿用 stdio 客户端审批和 HTTP bearer / Host / Origin 权限规则。
 
 ## 物品展示图（#18）
 
