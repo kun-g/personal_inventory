@@ -359,3 +359,89 @@ def test_http_photo_policy_and_request_body_limit(inventory, tmp_path):
                 assert (await call(session, 'create_item', **arguments))['result']['version'] == 1
 
     anyio.run(workflow)
+
+
+@pytest.mark.parametrize('source_kind', ['path', 'photo_id'])
+@pytest.mark.parametrize('receipt_exists', [False, True])
+def test_showcase_http_sources_rejected_before_file_read_or_receipt(tmp_path, monkeypatch, source_kind, receipt_exists):
+    from mcp.server.fastmcp.exceptions import ToolError
+    from unittest.mock import Mock
+    monkeypatch.delenv('INVENTORY_PHOTO_DIRS', raising=False)
+    path = tmp_path / 'candidate.png'
+    image = io.BytesIO()
+    Image.new('RGB', (20, 20), 'blue').save(image, 'PNG')
+    path.write_bytes(image.getvalue())
+    client = InventoryClient('http://inventory.test', tmp_path, checkout=tmp_path, http_mode=True)
+    receipt = Mock(return_value={'replayed': True, 'result': {}} if receipt_exists else None)
+    monkeypatch.setattr(client, 'receipt', receipt)
+    real_open = os.open
+    reads = []
+    def checked_open(file, *args, **kwargs):
+        if os.fspath(file) == str(path):
+            reads.append(file)
+        return real_open(file, *args, **kwargs)
+    monkeypatch.setattr(os, 'open', checked_open)
+    source = {'path': str(path)} if source_kind == 'path' else {'photo_id': 'a' * 64 + '.preview.jpg'}
+    async def workflow():
+        server = create_server(client)
+        with pytest.raises(ToolError, match='path 默认禁用|不接受 photo_id'):
+            await server.call_tool('submit_showcase_candidate', {
+                'item_id': '12345678-1234-4234-9234-123456789abc', 'kind': 'reference', 'photo': source,
+                'source_url': 'https://brand.example/product', 'image_url': 'https://brand.example/photo.png',
+                'source': '品牌', 'official_source': True, 'reason': '官方候选'})
+    try:
+        anyio.run(workflow)
+        assert reads == []
+        receipt.assert_not_called()
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('tool_name', ['get_showcase_candidates', 'get_showcase_image', 'set_item_showcase', 'request_item_cutout'])
+def test_showcase_sync_tools_do_not_block_http_event_loop(tmp_path, tool_name):
+    main_thread = threading.get_ident()
+    entered, release = threading.Event(), threading.Event()
+    photo = io.BytesIO()
+    Image.new('RGB', (20, 20), 'red').save(photo, 'JPEG')
+    item_id = '12345678-1234-4234-9234-123456789abc'
+    photo_id = 'a' * 64 + '.preview.jpg'
+    def handler(request):
+        assert threading.get_ident() != main_thread
+        entered.set()
+        assert release.wait(3), 'Showcase tool blocked the HTTP event loop'
+        if request.url.path == '/api/session':
+            return httpx.Response(200, json={'authenticated': True, 'no_auth': True})
+        if '/operations/' in request.url.path:
+            return httpx.Response(404)
+        if request.url.path.startswith('/photos/'):
+            return httpx.Response(200, content=photo.getvalue(), headers={'Content-Type': 'image/jpeg'})
+        if request.method == 'GET':
+            return httpx.Response(200, json={'current': {'kind': 'generated', 'resolved_kind': 'generated',
+                'label': 'AI 生成', 'url': '/photos/' + photo_id, 'source_url': None}, 'candidates': []})
+        return httpx.Response(200, json={'kind': 'original', 'version': 2})
+    client = InventoryClient('http://inventory.test', tmp_path, httpx.MockTransport(handler), http_mode=True)
+    args = {'item_id': item_id}
+    if tool_name == 'set_item_showcase':
+        args.update(kind='original', version=1, reason='用户明确选择', confirmed_by_user=True, photo_id=photo_id)
+    elif tool_name == 'request_item_cutout':
+        args['photo_id'] = photo_id
+    results = []
+    async def workflow():
+        server = create_server(client)
+        async def invoke():
+            results.append(await server.call_tool(tool_name, args))
+        async with anyio.create_task_group() as group:
+            group.start_soon(invoke)
+            with anyio.fail_after(2):
+                while not entered.is_set():
+                    await anyio.sleep(0.005)
+            release.set()
+    try:
+        anyio.run(workflow)
+        assert len(results) == 1
+        if tool_name == 'get_showcase_image':
+            assert results[0].structuredContent['label'] == 'AI 生成'
+            assert results[0].content[1].mimeType == 'image/jpeg'
+    finally:
+        release.set()
+        client.close()

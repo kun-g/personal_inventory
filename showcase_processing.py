@@ -6,7 +6,9 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 
+from flask import request
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 from categories import TAXONOMY
@@ -15,6 +17,21 @@ PHOTO_ID = re.compile(r'[0-9a-f]{64}\.preview\.jpg\Z')
 VARIANT_ID = re.compile(r'([0-9a-f]{64})\.(cutout\.webp|showcase\.jpg)\Z')
 DARK = {'电子元器件', '开发板与模块', '电子工具与耗材', '数码设备', '电脑与配件', '家电'}
 WARM = {'书籍与资料', '衣物', '配饰'}
+CUTOUT_TIMEOUT = 60
+JOB_LEASE_SECONDS = 2 * CUTOUT_TIMEOUT
+
+
+class ToolUnavailableError(FileNotFoundError):
+    """The optional local executable has not been installed yet."""
+
+
+def cutout_tool():
+    return Path(os.environ.get('INVENTORY_CUTOUT_TOOL', Path(__file__).parent / 'scripts/cutout/bin/cutout')).resolve()
+
+
+def tool_available():
+    binary = cutout_tool()
+    return binary.is_file() and os.access(binary, os.X_OK)
 
 
 def background_for(category):
@@ -36,11 +53,11 @@ def fill_holes(alpha):
 
 
 def vision_mask(preview, output):
-    binary = Path(os.environ.get('INVENTORY_CUTOUT_TOOL', Path(__file__).parent / 'scripts/cutout/bin/cutout')).resolve()
-    if not binary.is_file() or not os.access(binary, os.X_OK):
-        raise FileNotFoundError('Swift Vision 工具不可用；请按 README 编译并配置 INVENTORY_CUTOUT_TOOL')
+    binary = cutout_tool()
+    if not tool_available():
+        raise ToolUnavailableError('Swift Vision 工具不可用；请按 README 编译并配置 INVENTORY_CUTOUT_TOOL')
     result = subprocess.run([str(binary), str(preview), str(output)], capture_output=True,
-                            timeout=60, check=True)
+                            timeout=CUTOUT_TIMEOUT, check=True)
     return json.loads(result.stdout)
 
 
@@ -95,11 +112,29 @@ def produce(preview, folder, background, cutter=vision_mask):
 def install(app):
     folder = app.config['DATA_DIR'] / 'photos'
     wake = threading.Event()
+    first_scan = True
     with app.app_context():
         app.db().execute('''CREATE TABLE IF NOT EXISTS showcase_jobs(
             photo_id TEXT PRIMARY KEY, status TEXT NOT NULL, background TEXT NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0, error TEXT, result TEXT NOT NULL DEFAULT '{}')''')
-        app.db().execute("UPDATE showcase_jobs SET status='queued' WHERE status='running'")
+            attempts INTEGER NOT NULL DEFAULT 0, error TEXT, result TEXT NOT NULL DEFAULT '{}', started_at REAL)''')
+        if 'started_at' not in {r['name'] for r in app.db().execute('PRAGMA table_info(showcase_jobs)')}:
+            app.db().execute('ALTER TABLE showcase_jobs ADD COLUMN started_at REAL')
+        app.db().executescript('''
+            CREATE INDEX IF NOT EXISTS showcase_job_status ON showcase_jobs(status,started_at);
+            CREATE TABLE IF NOT EXISTS showcase_inputs_changed(id INTEGER PRIMARY KEY CHECK(id=1));
+            CREATE TRIGGER IF NOT EXISTS showcase_item_insert AFTER INSERT ON items BEGIN
+                INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1);
+            END;
+            CREATE TRIGGER IF NOT EXISTS showcase_item_update AFTER UPDATE OF photos,category ON items
+            WHEN old.photos!=new.photos OR old.category!=new.category BEGIN
+                INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1);
+            END;
+            CREATE TRIGGER IF NOT EXISTS showcase_item_delete AFTER DELETE ON items BEGIN
+                INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1);
+            END;
+        ''')
+        if app.config['START_WORKERS']:
+            app.db().execute("UPDATE showcase_jobs SET status='queued',started_at=NULL WHERE status='running'")
         app.db().commit()
 
     def discover(conn):
@@ -118,39 +153,84 @@ def install(app):
                 status='queued', error=NULL WHERE showcase_jobs.background!=excluded.background
                 AND showcase_jobs.status!='running' ''', (photo_id, background))
 
+    def pending(conn):
+        # Legacy previews need not have a photo_jobs row. An absent/failed preview
+        # stays queued and is eligible once the preview is repaired.
+        return next((dict(row) for row in conn.execute(
+            "SELECT * FROM showcase_jobs WHERE status='queued' ORDER BY rowid")
+            if (folder / row['photo_id']).is_file()), None)
+
+    @app.after_request
+    def notify_showcase_inputs(response):
+        if request.endpoint in {'create_item', 'update_item', 'agent_create_item', 'commit',
+                                'agent_commit_candidates', 'revert_item'} and response.status_code < 400:
+            wake.set()  # Transactions have finished; the durable dirty flag survives lost wakes.
+        return response
+
     def run_one():
+        nonlocal first_scan
         with app.app_context():
             conn = app.db()
+            cutoff = time.time() - JOB_LEASE_SECONDS
+            dirty = conn.execute('SELECT 1 FROM showcase_inputs_changed').fetchone()
+            expired = conn.execute("""SELECT 1 FROM showcase_jobs WHERE status='running'
+                AND (started_at IS NULL OR started_at<=?) LIMIT 1""", (cutoff,)).fetchone()
+            cutter = app.config.get('CUTOUT_PROCESSOR', vision_mask)
+            installed = cutter is vision_mask and tool_available() and conn.execute("""SELECT 1 FROM showcase_jobs
+                WHERE status='failed' AND json_extract(result,'$.error_code')='tool_missing' LIMIT 1""").fetchone()
+            if not (first_scan or dirty or expired or installed or pending(conn)):
+                return False  # Idle ticks do not take a write lock or scan the inventory.
             with conn:
                 conn.execute('BEGIN IMMEDIATE')
-                discover(conn)
-                # Legacy previews can exist without a photo_jobs row. Queued/failed previews
-                # stay pending here, and become eligible automatically once repaired.
-                job = next((dict(r) for r in conn.execute(
-                    "SELECT * FROM showcase_jobs WHERE status='queued' ORDER BY rowid")
-                    if (folder / r['photo_id']).is_file()), None)
-                if job is None:
-                    return False
-                conn.execute("UPDATE showcase_jobs SET status='running',attempts=attempts+1 WHERE photo_id=?",
-                             (job['photo_id'],))
-            try:
-                status, result = produce(folder / job['photo_id'], folder, job['background'],
-                                         app.config.get('CUTOUT_PROCESSOR', vision_mask))
-                error = None
-            except FileNotFoundError:
-                status, result, error = 'failed', {}, 'Swift Vision 工具或输入不可用；请检查预览及 README 编译配置后重试。'
-            except Exception:
-                app.logger.exception('Showcase processing failed')
-                status, result, error = 'failed', {}, '展示图处理失败；实拍和库存已保留，可以重新抠图。'
-            try:
+                if first_scan or conn.execute('SELECT 1 FROM showcase_inputs_changed').fetchone():
+                    discover(conn)
+                    conn.execute('DELETE FROM showcase_inputs_changed')
+                conn.execute("""UPDATE showcase_jobs SET status='queued',started_at=NULL WHERE status='running'
+                    AND (started_at IS NULL OR started_at<=?)""", (cutoff,))
+                if installed:
+                    conn.execute("""UPDATE showcase_jobs SET status='queued',error=NULL,result='{}' WHERE status='failed'
+                        AND json_extract(result,'$.error_code')='tool_missing'""")
+                job = pending(conn)
+                if job:
+                    job['attempts'] += 1
+                    conn.execute("UPDATE showcase_jobs SET status='running',attempts=?,started_at=? WHERE photo_id=?",
+                                 (job['attempts'], time.time(), job['photo_id']))
+            first_scan = False
+            if job is None:
+                return False
+            # Each attempt publishes only while still owning its claim. A late completion
+            # after lease recovery cannot overwrite a newer attempt's files or status.
+            with tempfile.TemporaryDirectory(prefix='.showcase-job-', dir=folder) as directory:
+                output = Path(directory)
+                try:
+                    status, result = produce(folder / job['photo_id'], output, job['background'], cutter)
+                    error = None
+                except ToolUnavailableError:
+                    status, result, error = 'failed', {'error_code': 'tool_missing'}, 'Swift Vision 工具缺失；请按 README 编译，工具就绪后自动重试。'
+                except FileNotFoundError:
+                    status, result, error = 'failed', {'error_code': 'file_missing'}, '展示图输入或遮罩产物缺失；请检查预览和抠图工具后重试。'
+                except Exception:
+                    app.logger.exception('Showcase processing failed')
+                    status, result, error = 'failed', {}, '展示图处理失败；实拍和库存已保留，可以重新抠图。'
+                # If this transaction fails, leave the claim for periodic lease recovery;
+                # recovery must not depend on a second write during the same DB outage.
                 with conn:
-                    conn.execute('UPDATE showcase_jobs SET status=?,result=?,error=? WHERE photo_id=?',
+                    conn.execute('BEGIN IMMEDIATE')
+                    if not conn.execute("SELECT 1 FROM showcase_jobs WHERE photo_id=? AND status='running' AND attempts=?",
+                                        (job['photo_id'], job['attempts'])).fetchone():
+                        return True
+                    if status == 'ready':
+                        try:
+                            for kind in ('cutout', 'showcase'):
+                                name = variant_name(job['photo_id'], kind)
+                                (output / name).replace(folder / name)
+                        except OSError:
+                            app.logger.exception('Showcase publication failed')
+                            status, result, error = 'failed', {}, '展示图产物保存失败；实拍和库存已保留，可以重新抠图。'
+                    conn.execute('UPDATE showcase_jobs SET status=?,result=?,error=?,started_at=NULL WHERE photo_id=?',
                                  (status, json.dumps(result), error, job['photo_id']))
-            except Exception:
-                # Keep this job recoverable if a transient completion write fails.
-                with conn:
-                    conn.execute("UPDATE showcase_jobs SET status='queued' WHERE photo_id=?", (job['photo_id'],))
-                raise
+                    # A category edit during extraction needs one more discovery pass.
+                    conn.execute('INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1)')
         return True
 
     def available(photo_id):
@@ -179,5 +259,5 @@ def install(app):
     app.showcase_available = available
     app.resolve_showcase_variant = resolve_variant
     app.wake_showcases = wake.set
-    if not app.testing:
+    if app.config['START_WORKERS'] and not app.testing:
         threading.Thread(target=worker, daemon=True, name='inventory-showcases').start()

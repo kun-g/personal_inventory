@@ -94,7 +94,7 @@ def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次�
     return after
 
 
-def create_app(data_dir=None, password=None, testing=False):
+def create_app(data_dir=None, password=None, testing=False, *, start_workers=False):
     app = Flask(__name__, static_folder=str(ROOT / 'static'), static_url_path='/static')
     data = Path(data_dir or os.environ.get('INVENTORY_DATA', ROOT / 'data')).resolve()
     data.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -109,7 +109,7 @@ def create_app(data_dir=None, password=None, testing=False):
             password_file.write_text(secrets.token_urlsafe(12))
             password_file.chmod(0o600)
         password = password_file.read_text().strip()
-    app.config.update(SECRET_KEY=secret_file.read_text(), TESTING=testing,
+    app.config.update(SECRET_KEY=secret_file.read_text(), TESTING=testing, START_WORKERS=start_workers,
                       MAX_CONTENT_LENGTH=35 * 1024 * 1024, SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SAMESITE='Strict', SESSION_COOKIE_SECURE=os.environ.get('INVENTORY_HTTPS') == '1',
                       DATA_DIR=data, PASSWORD_HASH=generate_password_hash(password),
@@ -383,7 +383,7 @@ if __name__ == '__main__':
         from dev_reload import supervise
         supervise([sys.executable, str(Path(__file__).resolve()), '--host', args.host, '--port', str(args.port)], Path(__file__).resolve().parent)
         raise SystemExit(0)
-    app = create_app()
+    app = create_app(start_workers=True)
     print(f'Inventory: http://{args.host}:{args.port}', flush=True)
     print(f'访问口令文件: {app.config["DATA_DIR"] / "access-code.txt"}', flush=True)
     serve(app, host=args.host, port=args.port, threads=6)

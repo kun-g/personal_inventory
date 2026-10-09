@@ -26,7 +26,8 @@ def install(app):
         app.db().execute('''CREATE TABLE IF NOT EXISTS photo_jobs(
           id TEXT PRIMARY KEY, original TEXT NOT NULL, status TEXT NOT NULL,
           error TEXT, attempts INTEGER NOT NULL DEFAULT 0)''')
-        app.db().execute("UPDATE photo_jobs SET status='queued' WHERE status='running'")
+        if app.config['START_WORKERS']:
+            app.db().execute("UPDATE photo_jobs SET status='queued' WHERE status='running'")
         app.db().commit()
 
     def exists(photo_id):
@@ -110,6 +111,8 @@ def install(app):
                 state, error = 'failed', '原照片已保存，但无法生成预览；可重试或补选照片。'
             with conn:
                 conn.execute('UPDATE photo_jobs SET status=?,error=? WHERE id=?', (state,error,job['id']))
+            if hasattr(app, 'wake_showcases'):
+                app.wake_showcases()
         return True
 
     def worker():
@@ -119,5 +122,5 @@ def install(app):
                 wake.clear()
 
     app.run_photo_job = run_one
-    if not app.testing:
+    if app.config['START_WORKERS'] and not app.testing:
         threading.Thread(target=worker, daemon=True, name='inventory-previews').start()

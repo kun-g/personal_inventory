@@ -217,6 +217,9 @@ def test_recognition_shared_enqueue_wakes_and_keeps_transaction(monkeypatch, tmp
         value.set.reset_mock()
     legacy = {**data, 'id': uid(), 'operation_id': uid()}
     browser.post('/api/items', json=legacy, headers=H)
+    # Item creation also wakes the independent showcase queue; measure this enqueue only.
+    for value in events:
+        value.set.reset_mock()
     assert browser.post(f"/api/items/{legacy['id']}/recognition", headers=H).status_code == 202
     assert sum(value.set.call_count for value in events) == 1
 

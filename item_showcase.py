@@ -160,6 +160,9 @@ def install(app, body, now):
             if kind not in ('reference', 'generated'):
                 abort(400, '候选类型必须为 reference 或 generated')
             photo_id = valid_photo(payload.get('photo_id'))
+            if conn.execute('''SELECT 1 FROM items, json_each(items.photos) photo
+                               WHERE photo.value=? LIMIT 1''', (photo_id,)).fetchone():
+                abort(400, '候选图片已被物品关联为实拍；请另行上传参考图或生成图')
             if kind == 'reference':
                 if payload.get('official_source') is not True:
                     abort(400, '请先核对参考图来自官方，并声明 official_source=true')

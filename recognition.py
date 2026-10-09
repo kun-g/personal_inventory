@@ -137,7 +137,8 @@ def install(app):
           id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id), version INTEGER NOT NULL,
           photos TEXT NOT NULL, status TEXT NOT NULL, candidate TEXT, error TEXT,
           model TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)''')
-        app.db().execute("UPDATE recognition_jobs SET status='queued' WHERE status='running'")
+        if app.config['START_WORKERS']:
+            app.db().execute("UPDATE recognition_jobs SET status='queued' WHERE status='running'")
         app.db().commit()
 
     def enqueue_in_transaction(conn, item_id, retry=False):
@@ -219,5 +220,5 @@ def install(app):
     app.enqueue_recognition = enqueue
     app.enqueue_recognition_in_transaction = enqueue_in_transaction
     app.run_recognition_job = run_one
-    if not app.testing:
+    if app.config['START_WORKERS'] and not app.testing:
         threading.Thread(target=worker, daemon=True, name='inventory-vision').start()

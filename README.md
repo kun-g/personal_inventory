@@ -257,7 +257,7 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 
 ## 物品展示图（#18）
 
-物品的实拍预览就绪后，独立持久队列自动用本机 Swift Vision 生成 `<sha>.cutout.webp`（透明、裁到主体、最长边 1024）和 `<sha>.showcase.jpg`（1024 方形合成图）。先填补封闭空洞，保留预览图中的原像素；环形物品的真实孔洞也可能被填上。没有主体记为 `fallback`，工具缺失、超时或处理错误记为 `failed`，原图、预览和入库不受影响。失败可通过 MCP 请求重新抠图；排队和运行状态在重启后恢复。预览未就绪时等待，预览失败需先重试预览。存量物品自动补任务，参考/生成候选不会进入实拍抠图队列。
+物品的实拍预览就绪后，独立持久队列自动用本机 Swift Vision 生成 `<sha>.cutout.webp`（透明、裁到主体、最长边 1024）和 `<sha>.showcase.jpg`（1024 方形合成图）。先填补封闭空洞，保留预览图中的原像素；环形物品的真实孔洞也可能被填上。没有主体记为 `fallback`，工具缺失、超时或处理错误记为 `failed`，原图、预览和入库不受影响。失败可通过 MCP 请求重新抠图；运行任务记录开始时间，超过 120 秒的任务由 worker 回收重排，数据库恢复后无需重启。迟到的旧尝试不能覆盖新任务的产物或状态。预览未就绪时等待，预览失败需先重试预览。存量物品自动补任务，参考/生成候选不会进入实拍抠图队列。只有服务入口 `app.py` 显式使用 `create_app(start_workers=True)` 才启动后台线程并恢复 running 状态；默认工厂供 `manage.py` 等维护调用，不启动或重置任务。自定义 WSGI 服务也需显式开启该参数。物品照片/分类变化用事务内标记保留，写入响应和预览完成后唤醒展示图 worker；无任务、输入变化或过期任务时仅只读检查，不持写锁扫描库存。
 
 macOS 14 或以上安装 Xcode Command Line Tools 后编译（只编译一次；服务不在请求中调用编译器）：
 
@@ -268,13 +268,13 @@ xcrun swiftc -O -target "$(uname -m)-apple-macosx14.0" scripts/cutout/cutout.swi
 export INVENTORY_CUTOUT_TOOL=/绝对路径/cutout
 ```
 
-二进制目录被 Git 忽略。非 macOS 或没有已编译工具时，展示图任务失败并显示说明，其他功能照常运行。工具协议为 `cutout <preview.jpg> <output-directory>`，输出 `{"instance_count":N}`；N>0 时写与预览同尺寸的 `mask.png`。后台工具限时 60 秒，不联网。自动化测试使用假工具；可选真实用例用 `INVENTORY_TEST_VISION=1 .venv/bin/python -m pytest tests/test_showcase.py -k real_vision -q`，只处理临时合成图，不读取真实库存。
+二进制目录被 Git 忽略。非 macOS 或没有已编译工具时，展示图任务失败并显示说明，其他功能照常运行。因工具缺失而失败的任务在可执行工具出现后自动重试；输入/遮罩产物缺失与工具缺失分开提示，其他失败仍由用户手动重试。工具协议为 `cutout <preview.jpg> <output-directory>`，输出 `{"instance_count":N}`；N>0 时写与预览同尺寸的 `mask.png`。后台工具限时 60 秒，不联网。自动化测试使用假工具；可选真实用例用 `INVENTORY_TEST_VISION=1 .venv/bin/python -m pytest tests/test_showcase.py -k real_vision -q`，只处理临时合成图，不读取真实库存。
 
 背景按分类选：电子元器件、开发板与模块、电子工具与耗材、数码设备、电脑与配件、家电为深色；书籍与资料、衣物和配饰为暖色；其余浅灰。分类名称和旧值仍来源于 `taxonomy.json`。共享照片仅保留一个 JPEG，使用最早创建的关联物品分类（同时间按 id）；分类变化后后台重新生成。每件物品的 CSS 背景始终按自身分类决定。
 
 `GET /photos/<sha>.cutout.webp` 和 `GET /photos/<sha>.showcase.jpg` 是新增变体，未就绪、失败或文件丢失时返回原预览；预览也未就绪时沿用占位图。列表卡片用透明图叠 CSS 背景；确认采用的参考/生成图显示其预览及固定标记。本次没有新增候选选择界面，详情仍显示实拍，完整候选栏和来源链接界面留待前端重做。
 
-物品级选择独立保存 `cutout / reference / generated / original`、版本、确认状态和选择历史，默认 cutout（未就绪则显示实拍）。候选永远不写入 `items.photos`，不会被用于识别、数量判断或身份确认。A 只用官方参考图，保存官方页面、图片 URL 和来源名称；API 中的 `official_source=true` 是提交者核对声明，服务端不自动判断站点归属。C 只接受用户明确要求生成的候选，来源固定为「AI 生成」。A/C 候选提交不自动生效，选择需 `confirmed_by_user=true`。选择后的实拍被删除时回退当前第一张实拍，不悄悄选择另一张抠图。
+物品级选择独立保存 `cutout / reference / generated / original`、版本、确认状态和选择历史，默认 cutout（未就绪则显示实拍）。候选永远不写入 `items.photos`，不会被用于识别、数量判断或身份确认。提交候选时还会拒绝任何已被物品关联为实拍的照片（包括其他物品），需另行上传参考图或生成图。A 只用官方参考图，保存官方页面、图片 URL 和来源名称；API 中的 `official_source=true` 是提交者核对声明，服务端不自动判断站点归属。C 只接受用户明确要求生成的候选，来源固定为「AI 生成」。A/C 候选提交不自动生效，选择需 `confirmed_by_user=true`。选择后的实拍被删除时回退当前第一张实拍，不悄悄选择另一张抠图。
 
 新增接口（登录和同源规则沿用；原接口的 JSON、版本和 history 行为不变）：
 
@@ -288,4 +288,4 @@ export INVENTORY_CUTOUT_TOOL=/绝对路径/cutout
 
 三个写接口都需 `operation_id` 和 `reason`，使用持久操作回执重放，并与变更原子提交。选择的版本号独立于物品编辑版本，来源元数据没有修改接口，生成标记无法通过选择清除。候选图片尚未生成预览时不能采用。
 
-MCP 新增 `get_showcase_candidates`、`get_showcase_image`、`submit_showcase_candidate`、`set_item_showcase`、`request_item_cutout`。看图工具使用 JPEG，原 `get_photo` 仍只看实拍预览。提交候选沿用现有照片上传与公网 URL 下载校验；设置选择的工具说明要求先取得用户对具体图片的明确确认。流程见 [.agents/skills/item-showcase/SKILL.md](.agents/skills/item-showcase/SKILL.md)：A 官方候选与 B 自动抠图一起给用户挑，不满意且明确要求后才生成 C，再由用户挑选。
+MCP 新增 `get_showcase_candidates`、`get_showcase_image`、`submit_showcase_candidate`、`set_item_showcase`、`request_item_cutout`。看图工具同时返回 JPEG 和类型、标签、来源 URL、回退状态（文本及 structuredContent），原 `get_photo` 仍只看实拍预览。新增同步工具也在线程中执行，避免阻塞 HTTP MCP 事件循环。提交候选沿用现有照片上传与公网 URL 下载校验，HTTP 模式在读取、摘要和回执查询之前检查来源：拒绝 photo_id，path 默认禁用且仅显式白名单内可用，支持 base64/URL；设置选择的工具说明要求先取得用户对具体图片的明确确认。流程见 [.agents/skills/item-showcase/SKILL.md](.agents/skills/item-showcase/SKILL.md)：A 官方候选与 B 自动抠图一起给用户挑，不满意且明确要求后才生成 C，再由用户挑选。

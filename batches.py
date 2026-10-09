@@ -118,14 +118,16 @@ def install(app, validate_item, item_dict, now):
         columns={r['name'] for r in app.db().execute('PRAGMA table_info(batches)')}
         for name,definition in [('attempts','INTEGER NOT NULL DEFAULT 0'),('retry_at','REAL'),('error','TEXT'),('note',"TEXT NOT NULL DEFAULT ''"),('photo_notes',"TEXT NOT NULL DEFAULT '{}'")]:
             if name not in columns:app.db().execute(f'ALTER TABLE batches ADD COLUMN {name} {definition}')
-        app.db().execute("UPDATE batches SET status='queued' WHERE status='running'")
+        if app.config['START_WORKERS']:
+            app.db().execute("UPDATE batches SET status='queued' WHERE status='running'")
         app.db().commit()
 
         app.db().execute("""CREATE TABLE IF NOT EXISTS batch_feedback(
           id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, candidate_ids TEXT NOT NULL,
           opinion TEXT NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL,
           result TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
-        app.db().execute("UPDATE batch_feedback SET status='queued' WHERE status='running'")
+        if app.config['START_WORKERS']:
+            app.db().execute("UPDATE batch_feedback SET status='queued' WHERE status='running'")
         app.db().commit()
 
     def public(row):
@@ -435,4 +437,5 @@ def install(app, validate_item, item_dict, now):
             wake.wait(3)
             wake.clear()
     app.run_batch_job=run_one
-    if not app.testing:threading.Thread(target=worker,daemon=True,name='inventory-batches').start()
+    if app.config['START_WORKERS'] and not app.testing:
+        threading.Thread(target=worker,daemon=True,name='inventory-batches').start()

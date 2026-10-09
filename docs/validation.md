@@ -368,3 +368,23 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - Host/Origin 增加带有效 session 的 POST tools/call 拒绝用例，并检查没有新位置写入；测试会话使用独立 HTTP client，超时放宽至 30 秒/流读取 60 秒。同步工具经 `anyio.to_thread` 执行，库存登录加锁并按认证代数合并并发刷新；测试覆盖首次登录与同时遇到 401 的两种竞争。
 
 验证：`.venv/bin/python -m pytest -q` **337 passed**，`node --test tests/` **28 passed**；其中 HTTP 专项 **25 passed**，IPv4/IPv6 均执行。`git diff --check` 与自定义数据目录的 token Git 忽略检查通过。所有测试使用临时数据、合成照片、受控 HTTP 响应或动态本机端口，未访问真实库存 8765、未读写 worktree 库存快照，未调用真实模型；桌面客户端手动会话仍未执行，注册参数用本机 CLI help 核对。
+
+## 2026-10-09 PR #27 第一轮评审修复
+
+先合入已包含 #24 HTTP MCP 的 `origin/main`（`60b3ec3`），合并提交 `5d26406`；`inventory_mcp.py` 保留 HTTP 安全配置、线程包装与展示图工具/资源，验证记录保留双方历史。五项必须修改全部完成：
+
+1. 展示图任务增加 `started_at` 和 120 秒租约，worker 周期回收超时 running；完成事务失败不再依赖同一次故障中的补救写入。每次处理写入独立临时目录，持事务验证 attempts 所有权后才发布，迟到的旧任务不能覆盖新产物。`create_app` 默认不启动任何后台线程，也不重置已有任务；只有服务入口显式 `start_workers=True` 才恢复和启动预览、识别、批次、展示图 worker，维护 CLI 不再干扰服务中的任务。
+2. 提交展示图候选的 `photo_arguments` 传入 HTTP 模式，在文件读取、摘要、operation_id/回执查询之前按 #24 规则拒绝 photo_id 和未授权路径。回归既覆盖读取/回执 spy，也真实创建 stdio 持久回执后验证 HTTP 同参数不能绕过来源限制。
+3. 四个新增同步工具都通过 #24 的 `@tool` 在线程执行；看图内部调用未装饰的共享查询 helper。四项工具逐个验证同步 HTTP transport 不在事件循环线程运行，受控慢请求期间异步任务仍可释放它们。
+4. HTTP 工具清单更新为 18，IPv4 / IPv6 端到端检查均通过。
+5. 候选提交事务拒绝任何物品已关联为实拍的照片，覆盖同物品和其他物品的 reference/generated 四种组合；失败不记操作回执，也不改变选择。
+
+附带完成：空闲 worker 使用只读检查，启动、输入变化和完成后才按需发现任务；物品写入与预览完成后唤醒，输入变化标记与物品写入同事务持久化。工具缺失和输入/遮罩缺失分别记录错误；工具后来可执行时，只自动重排 tool_missing 失败，其他错误仍手动重试。`get_showcase_image` 同时返回图片、类型/标签/来源/回退状态，文本与 structuredContent 均包含元数据。
+
+未采用“仅有排队/运行任务时前端才轮询”的建议：MCP 可以在后台完全空闲时改变当前展示图，停掉轮询会使已打开页面一直显示旧选择；本次保留既有可见页面轮询，完整前端重做时再结合变化通知调整。
+
+- `.venv/bin/python -m pytest -q`：**368 passed，1 skipped**，覆盖上述回归、连续数据库故障后恢复、迟到任务保护、CLI/服务初始化差异、空闲 SQL 无写入和工具安装后自动重试。
+- `node --test tests/`：**28 passed**。
+- `tests/browser_smoke.py` 与 `tests/browser_batch.py` 均退出 0；日志为 `artifacts/showcase-fix-browser-smoke.log` 和 `artifacts/showcase-fix-browser-batch.log`。
+- `INVENTORY_TEST_VISION=1 .venv/bin/python -m pytest tests/test_showcase.py -k real_vision -q`：**1 passed**，仅临时合成图；合法的未检出主体回退也允许通过，不代表真实透明物品质量验收。
+- `git diff --check` 通过；收尾 fetch 后 `origin/main` 仍为 `60b3ec3`。测试只使用临时数据、合成图片、受控响应与动态端口，未连接 127.0.0.1:8765，未调用云端模型。

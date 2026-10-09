@@ -22,7 +22,7 @@ import anyio
 import httpx
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, MCP_HOSTS, MCP_PORT,
@@ -528,8 +528,8 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     @tool(annotations=READ)
     def get_showcase_image(item_id: str, kind: Literal['current', 'original', 'cutout', 'reference', 'generated'] = 'current',
-                           photo_id: str = '', candidate_id: str = '') -> Image:
-        """读取展示图候选的 MCP 图片；cutout 使用合成 JPEG，未就绪时回退实拍。先查看候选元数据，展示 reference 时附官方来源，generated 永久标注「AI 生成」。"""
+                           photo_id: str = '', candidate_id: str = '') -> CallToolResult:
+        """返回展示图图片及类型、标签、来源元数据；cutout 使用合成 JPEG，未就绪时回退实拍。展示 reference 时附官方来源，generated 永久标注「AI 生成」。"""
         state = showcase_candidates(item_id)
         if kind == 'current':
             candidate = state['current']
@@ -545,7 +545,16 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         response = client.check(client.request('GET', url))
         if response.headers.get('content-type', '').split(';')[0] != 'image/jpeg':
             raise InventoryError('预览尚未就绪，请稍后重试')
-        return Image(data=response.content, format='jpeg')
+        resolved = candidate.get('resolved_kind', candidate['kind'])
+        if resolved == 'cutout' and candidate.get('available') is False:
+            resolved = 'original'
+        metadata = {'kind': resolved, 'selected_kind': candidate['kind'],
+                    'label': '实拍' if resolved == 'original' else candidate['label'],
+                    'source_url': candidate.get('source_url') if resolved == 'reference' else None,
+                    'fallback': resolved != candidate['kind']}
+        return CallToolResult(content=[TextContent(type='text', text=json.dumps(metadata, ensure_ascii=False)),
+                                      Image(data=response.content, format='jpeg').to_image_content()],
+                              structuredContent=metadata)
 
     @tool(annotations=UPLOAD, description=photo_rules + '提交展示图候选，不改变当前选择，也不修改实拍。reference 只用官方图：提供图片、图片 URL、官方页面 source_url 与来源名称 source，核对后 official_source=true。generated 仅用户明确要求生成后提交，generation_requested_by_user=true，永久标注「AI 生成」。来源下载沿用公网校验。' + RETRY)
     async def submit_showcase_candidate(item_id: str, kind: Literal['reference', 'generated'], photo: PhotoSource,

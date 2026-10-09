@@ -47,9 +47,18 @@ def mutation(**kwargs):
     return {'operation_id': uid(), 'reason': '测试用户选择', **kwargs}
 
 
+def candidate_photo(client, color='blue'):
+    stream = io.BytesIO()
+    Image.new('RGB', (32, 32), color).save(stream, 'PNG')
+    photo_id = client.post('/api/photos', data={'photo': (io.BytesIO(stream.getvalue()), 'candidate.png')}, headers=H).json['id']
+    while client.application.run_photo_job():
+        pass
+    return photo_id
+
+
 def add_reference(client, entry, **kwargs):
     return client.post(f'/api/items/{entry["id"]}/showcase/candidates', headers=H, json=mutation(
-        kind='reference', photo_id=entry['photos'][0], official_source=True,
+        kind='reference', photo_id=candidate_photo(client), official_source=True,
         source='品牌官网', source_url='https://brand.example/product',
         image_url='https://cdn.brand.example/product.jpg', **kwargs))
 
@@ -118,7 +127,7 @@ def test_failure_retry_and_restart(app, client, entry, monkeypatch, failure):
     assert replay.headers['X-Inventory-Replayed'] == 'true'
     with app.app_context(), app.db() as conn:
         conn.execute("UPDATE showcase_jobs SET status='running'")
-    restarted = create_app(app.config['DATA_DIR'], password='test-password', testing=True)
+    restarted = create_app(app.config['DATA_DIR'], password='test-password', testing=True, start_workers=True)
     restarted.config['CUTOUT_PROCESSOR'] = fake_cutter
     assert restarted.run_showcase_job()
     assert state(client, entry)['candidates'][1]['job']['attempts'] == 2
@@ -172,7 +181,7 @@ def test_candidates_confirm_version_receipts_and_provenance(app, client, entry):
     assert client.put(route, headers=H, json=selection).headers['X-Inventory-Replayed'] == 'true'
     assert client.put(route, headers=H, json={**selection, 'operation_id': uid()}).status_code == 409
     generated = client.post(route + '/candidates', headers=H, json=mutation(
-        kind='generated', photo_id=entry['photos'][0], generation_requested_by_user=True,
+        kind='generated', photo_id=candidate_photo(client, 'red'), generation_requested_by_user=True,
         source='试图抹掉生成标记', source_url='https://fake.example')).json
     assert generated['source'] == generated['label'] == 'AI 生成'
     assert generated['source_url'] is None
@@ -191,6 +200,7 @@ def test_candidates_confirm_version_receipts_and_provenance(app, client, entry):
 
 def test_invalid_candidate_sources_cross_item_and_auth(app, client, entry, location):
     route = f'/api/items/{entry["id"]}/showcase'
+    unlinked = candidate_photo(client)
     assert app.test_client().get(route).status_code == 401
     assert app.test_client().get('/api/items/showcases').status_code == 401
     assert app.test_client().get('/photos/' + variant_name(entry['photos'][0], 'cutout')).status_code == 401
@@ -198,9 +208,9 @@ def test_invalid_candidate_sources_cross_item_and_auth(app, client, entry, locat
     for extra in ({}, {'official_source': 1}, {'official_source': True, 'source_url': 'javascript:alert(1)'},
                   {'official_source': True, 'source_url': 'https://user:pass@brand.example'}):
         assert client.post(route + '/candidates', headers=H, json=mutation(kind='reference',
-            photo_id=entry['photos'][0], image_url='https://brand.example/x', source='品牌', **extra)).status_code == 400
+            photo_id=unlinked, image_url='https://brand.example/x', source='品牌', **extra)).status_code == 400
     assert client.post(route + '/candidates', headers=H, json=mutation(kind='generated',
-        photo_id=entry['photos'][0])).status_code == 400
+        photo_id=unlinked)).status_code == 400
     other = {**payload(client, location), 'identity': 'confirmed'}
     assert client.post('/api/items', json=other, headers=H).status_code == 201
     foreign = add_reference(client, other).json
@@ -248,13 +258,14 @@ def test_mcp_showcase_flow_http_only(app, client, entry):
     inventory = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
     # The test app password is explicit, rather than a file-created access code.
     (app.config['DATA_DIR'] / 'access-code.txt').write_text('test-password')
+    unlinked = candidate_photo(client)
     async def flow():
         server = create_server(inventory)
         async def call(name, **args):
             return json.loads((await server.call_tool(name, args))[0].text)
         view = await call('get_showcase_candidates', item_id=entry['id'])
         assert view['current']['kind'] == 'cutout'
-        args = dict(item_id=entry['id'], kind='reference', photo={'photo_id': entry['photos'][0]},
+        args = dict(item_id=entry['id'], kind='reference', photo={'photo_id': unlinked},
                     official_source=True, source='品牌', source_url='https://brand.example/product',
                     image_url='https://brand.example/p.jpg', reason='官方候选')
         submitted = await call('submit_showcase_candidate', **args)
@@ -265,13 +276,15 @@ def test_mcp_showcase_flow_http_only(app, client, entry):
         assert (await call('set_item_showcase', **selection))['result']['label'] == '参考图'
         assert (await call('set_item_showcase', **selection))['replayed']
         picture = await server.call_tool('get_showcase_image', {'item_id': entry['id']})
-        assert picture[0].mimeType == 'image/jpeg'
+        assert picture.content[1].mimeType == 'image/jpeg'
+        assert picture.structuredContent['kind'] == 'reference'
+        assert picture.structuredContent['source_url'] == args['source_url']
         retry = dict(item_id=entry['id'], photo_id=entry['photos'][0])
         assert (await call('request_item_cutout', **retry))['result']['status'] == 'queued'
         assert (await call('request_item_cutout', **retry))['replayed']
         assert app.run_showcase_job()
         picture = await server.call_tool('get_showcase_image', {**retry, 'kind': 'cutout'})
-        assert Image.open(io.BytesIO(base64.b64decode(picture[0].data))).size == (1024, 1024)
+        assert Image.open(io.BytesIO(base64.b64decode(picture.content[1].data))).size == (1024, 1024)
     try:
         anyio.run(flow)
     finally:
@@ -295,3 +308,172 @@ def test_real_vision(tmp_path):
     assert 'instance_count' in result
     if status == 'ready':
         assert Image.open(tmp_path / variant_name(path.name, 'cutout')).mode == 'RGBA'
+
+
+@pytest.mark.parametrize('kind', ['reference', 'generated'])
+@pytest.mark.parametrize('owner', ['same', 'another'])
+def test_candidates_reject_any_inventory_photo(app, client, entry, location, kind, owner):
+    target = entry
+    if owner == 'another':
+        target = {**payload(client, location), 'identity': 'confirmed', 'photos': [candidate_photo(client, 'yellow')]}
+        assert client.post('/api/items', json=target, headers=H).status_code == 201
+    request = mutation(kind=kind, photo_id=entry['photos'][0], official_source=True,
+                       source='品牌', source_url='https://brand.example/product',
+                       image_url='https://brand.example/image.png', generation_requested_by_user=True)
+    response = client.post(f'/api/items/{target["id"]}/showcase/candidates', json=request, headers=H)
+    assert response.status_code == 400 and '实拍' in response.json['error']
+    assert len(state(client, target)['candidates']) == 2
+    with app.app_context():
+        assert app.db().execute('SELECT 1 FROM operations WHERE id=?', (request['operation_id'],)).fetchone() is None
+    assert state(client, target)['current']['version'] == 1
+
+
+def test_expired_claim_recovers_after_repeated_database_failures(app, client, entry, monkeypatch):
+    import sqlite3
+    from types import SimpleNamespace
+    import showcase_processing
+    clock = [1000.0]
+    monkeypatch.setattr(showcase_processing, 'time', SimpleNamespace(time=lambda: clock[0]))
+    real_db = app.db
+    failing = [True]
+    failures = []
+    class Connection:
+        def __init__(self, conn):
+            self.conn = conn
+        def __enter__(self):
+            self.conn.__enter__()
+            return self
+        def __exit__(self, *args):
+            return self.conn.__exit__(*args)
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+        def execute(self, sql, *args):
+            if failing[0] and (sql.startswith('UPDATE showcase_jobs SET status=?,') or
+                               ("SET status='queued'" in sql and clock[0] > 1000)):
+                failures.append(sql)
+                raise sqlite3.OperationalError('database is locked')
+            return self.conn.execute(sql, *args)
+    monkeypatch.setattr(app, 'db', lambda: Connection(real_db()))
+    with pytest.raises(sqlite3.OperationalError):
+        app.run_showcase_job()
+    assert state(client, entry)['candidates'][1]['job']['status'] == 'running'
+    # Live claims are not stolen, and uncommitted outputs are not served.
+    assert not app.run_showcase_job()
+    assert state(client, entry)['current']['resolved_kind'] == 'original'
+    clock[0] += showcase_processing.JOB_LEASE_SECONDS + 1
+    with pytest.raises(sqlite3.OperationalError):
+        app.run_showcase_job()
+    assert len(failures) == 2
+    failing[0] = False
+    assert app.run_showcase_job()
+    recovered = state(client, entry)['candidates'][1]['job']
+    assert recovered['status'] == 'ready' and recovered['attempts'] == 2
+    assert recovered['started_at'] is None
+
+
+def test_late_attempt_cannot_publish_after_lease_recovery(app, client, entry):
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    def cutter(preview, output):
+        calls.append(1)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(5)
+            return fake_cutter(preview, output)
+        return {'instance_count': 0}
+    app.config['CUTOUT_PROCESSOR'] = cutter
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(app.run_showcase_job)
+        try:
+            assert entered.wait(5)
+            with app.app_context(), app.db() as conn:
+                conn.execute('UPDATE showcase_jobs SET started_at=0')
+            assert pool.submit(app.run_showcase_job).result(timeout=5)
+        finally:
+            release.set()
+        assert first.result(timeout=5)
+    job = state(client, entry)['candidates'][1]['job']
+    assert job['attempts'] == 2 and job['status'] == 'fallback'
+    assert not (app.config['DATA_DIR'] / 'photos' / variant_name(entry['photos'][0], 'cutout')).exists()
+
+
+def test_idle_showcase_worker_does_not_write_or_scan_inventory(app, client, entry, monkeypatch):
+    assert app.run_showcase_job()
+    assert not app.run_showcase_job()  # Consume the completion's discovery notification.
+    original = app.db
+    statements = []
+    def traced():
+        conn = original()
+        conn.set_trace_callback(statements.append)
+        return conn
+    monkeypatch.setattr(app, 'db', traced)
+    for _ in range(3):
+        assert not app.run_showcase_job()
+    assert not any('BEGIN' in sql or 'UPDATE' in sql or 'INSERT' in sql or 'FROM items' in sql for sql in statements)
+
+
+def test_missing_tool_retries_when_installed_but_missing_output_does_not(app, client, entry, monkeypatch):
+    import showcase_processing
+    installed = [False]
+    calls = []
+    def pretend_vision(preview, output):
+        calls.append(1)
+        if not installed[0]:
+            raise showcase_processing.ToolUnavailableError()
+        return fake_cutter(preview, output)
+    monkeypatch.setattr(showcase_processing, 'vision_mask', pretend_vision)
+    monkeypatch.setattr(showcase_processing, 'tool_available', lambda: installed[0])
+    app.config.pop('CUTOUT_PROCESSOR')
+    assert app.run_showcase_job()
+    assert state(client, entry)['candidates'][1]['job']['result']['error_code'] == 'tool_missing'
+    assert not app.run_showcase_job()
+    installed[0] = True
+    assert app.run_showcase_job()
+    assert not app.run_showcase_job()
+    assert len(calls) == 2
+    app.config['CUTOUT_PROCESSOR'] = lambda *_: {'instance_count': 1}  # No mask.png output.
+    client.post(f'/api/items/{entry["id"]}/showcase/retry', headers=H,
+                json=mutation(photo_id=entry['photos'][0]))
+    assert app.run_showcase_job()
+    job = state(client, entry)['candidates'][1]['job']
+    assert job['result']['error_code'] == 'file_missing' and '产物缺失' in job['error']
+    assert not app.run_showcase_job()
+
+
+@pytest.mark.parametrize('source_kind', ['path', 'photo_id'])
+def test_http_candidate_cannot_replay_forbidden_stdio_source(app, client, entry, tmp_path, monkeypatch, source_kind):
+    from mcp.server.fastmcp.exceptions import ToolError
+    from unittest.mock import Mock
+    monkeypatch.delenv('INVENTORY_PHOTO_DIRS', raising=False)
+    (app.config['DATA_DIR'] / 'access-code.txt').write_text('test-password')
+    unlinked = candidate_photo(client)
+    file = tmp_path / 'reference.jpg'
+    file.write_bytes(client.get('/photos/' + unlinked).data)
+    source = {'path': str(file)} if source_kind == 'path' else {'photo_id': unlinked}
+    local = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app), checkout=tmp_path)
+    remote = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app), checkout=tmp_path, http_mode=True)
+    args = dict(item_id=entry['id'], kind='reference', photo=source, reason='官方候选', official_source=True,
+                source='品牌', source_url='https://brand.example/product', image_url='https://brand.example/photo.jpg')
+    async def flow():
+        submitted = json.loads((await create_server(local).call_tool('submit_showcase_candidate', args))[0].text)
+        assert not submitted['replayed']
+        # A persisted receipt from stdio really exists for these identical arguments.
+        assert remote.receipt(submitted['operation_id'])['replayed']
+        receipt = Mock(wraps=remote.receipt)
+        monkeypatch.setattr(remote, 'receipt', receipt)
+        real_open = os.open
+        reads = []
+        def tracked_open(path, *args, **kwargs):
+            if os.fspath(path) == str(file):
+                reads.append(path)
+            return real_open(path, *args, **kwargs)
+        monkeypatch.setattr(os, 'open', tracked_open)
+        with pytest.raises(ToolError, match='path 默认禁用|不接受 photo_id'):
+            await create_server(remote).call_tool('submit_showcase_candidate', args)
+        assert reads == []
+        receipt.assert_not_called()
+    try:
+        anyio.run(flow)
+    finally:
+        local.close()
+        remote.close()
