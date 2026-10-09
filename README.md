@@ -218,12 +218,16 @@ orca terminal create --worktree current --command 'codex' --json
 | `list_locations`、`list_review_queue` | 位置和待整理候选；指定 `batch_id` 可查询收集、重新整理的进展 |
 | `list_consumables` | 耗材属性的补货、动态临期和干燥剂提醒清单 |
 | `update_consumable` | 记录总余量、已补货、已更换干燥剂；属性版本、回执与可撤销历史 |
+| `get_location_audit`、`list_due_location_audits` | 一个位置的应有物品和是否到期；到了周期的位置 |
+| `list_missing_findings`、`place_found_item` | 待查清单；找到后一次归位并关闭待查 |
 | `get_photo` | 将预览作为 MCP 图片交给 agent；未完成预览时提示稍后重试 |
 | `update_item`、`revert_change` | 修改指定字段；按历史编号恢复 before 快照 |
 | `create_item`、`commit_candidates` | 直接新建库存；核对选中候选并原子入库 |
 | `collect_photos`、`request_reorganize` | 收集照片进入后台整理；提交候选修改意见 |
 | `create_location`、`start_recognition` | 创建位置；触发单件识别，复用已有排队、运行或完成任务 |
 | `update_location`、`delete_location`、`archive_location` | 编辑、删除空位置、归档/取消归档；返回位置撤销参数 |
+| `record_location_audit` | 提交一次位置巡检，或撤销该位置最近一次。周期由服务端计算；可以顺手记使用频率 |
+| `decide_idle_candidate` | 确认巡检小结里的一条闲置候选：保留、送人、卖掉或丢弃 |
 | `get_item_attributes`、`search_attributes`、`set_item_attributes` | 按分类读取或整份替换属性，并按能力、参数精确筛选。值和证据默认打码，`reveal=true` 才看原文。写回打码值会保留原值。`set_item_attributes` 必须带 `request_key`。属性撤销走 `revert_change` 且 `entity=attributes` |
 | `get_project` | 只读项目列表；指定 project_id 查看用料、意向、预留、占用、逐单位消耗及变动 |
 | `project_stock` | 项目创建、预留/释放、领用、归还、消耗、关闭/重开与撤销；兼容 `list/get/availability`。规则见 [项目库存](docs/features/reservations.md) |
@@ -263,6 +267,9 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
   "mcp__inventory-local__list_review_queue",
   "mcp__inventory-local__list_consumables",
   "mcp__inventory-local__get_photo",
+  "mcp__inventory-local__get_location_audit",
+  "mcp__inventory-local__list_due_location_audits",
+  "mcp__inventory-local__list_missing_findings",
   "mcp__inventory-local__get_item_attributes",
   "mcp__inventory-local__search_attributes",
   "mcp__inventory-local__get_project",
@@ -310,6 +317,22 @@ MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delet
 `POST /api/consumables/<id>/actions`（及 agent 别名）/ MCP `update_consumable` 支持 `record_remaining`、`restock`、`replace_desiccant`。前两种填写变更后的总余量与精度、单位，后一种记录今天；全部经过 `inventory.operations.apply`，检查属性版本并保存幂等回执和历史。阈值/有效期用既有属性编辑，撤销用 `revert_change(entity=attributes)`。买前仍用 `search_items` 查重。
 
 字段、规则和接口见 [耗材功能说明](docs/features/consumables.md)，验证见 [Issue #35 验证记录](docs/validation/2026-10-09-issue-35.md)。
+
+## 位置巡检（#37）
+
+打开一个位置（扫码仍是 `/?location=<位置 id>`，或从位置列表选中）后，`GET /api/locations/:id/audit` 给出**直接**放在这里的应有物品，不含子位置，也不含已处理（`disposed`）和待到货（`incoming`）。用户逐件标 `present`（在）或 `missing`（不在），可以跳过使用频率，并列出多出来的东西。`POST /api/locations/:id/audits` 一次写完：清单必须和当前应有物品一致，否则 `409 audit_stale` 并返回当前编号。不在只新增一条待查，不删除、不改实物状态、不改位置。频率没填或没变时不写物品 history；频率变了才写。多出来的物品带上已上传的实拍预览编号才入库（身份待确认、数量未知，history 原因即本次巡检原因）；没有照片只记待拍照，下次带同一 `observation_id` 和照片再入库。相同 `operation_id` 和相同的原因、清单、多出物品返回原回执。`POST .../audits/:audit_id/revert` 只能撤销该位置最近一次，把这次新建且仍未被修改的物品标为已处理，并清掉这些新建物品上的项目意向；把这次写下且之后没再改过的频率恢复回去，并重新打开这次关掉的待查。撤销回执包含位置，同一个 `operation_id` 换位置不会当成重放。
+
+巡检周期不由调用方指定。默认 90 天；该位置在 30 天内有 5 次及以上物品搬入、搬出或在此新建时，缩短为 30 天。计划上的 `interval_days`、`change_count` 和 `next_due_at` 按这个规则现算。`GET /api/audits/due` 只列出到期或从未巡检的位置。未定位和随身 / 在用没有周期，也不出现在待巡检里。没有推送。
+
+`GET /api/audits/findings` 是待查清单。`POST /api/audits/findings/:id/place` 一次把物品放到指定位置并关闭这件上所有未关闭的待查；位置有变化时返回 `history_id`，位置没变时不写物品 history。未定位不能作为归位处。超过 180 天才在清单上提示确认处理，不改 `condition`。已处理的物品不能靠归位自动恢复。
+
+提交结果里的 `idle_candidates` 是本位置的闲置候选：使用频率为很少或没用过，入库已满 90 天，这次又在位，并且没有项目预留或占用。`POST /api/audits/idle` 在用户确认后写入保留、送人、卖掉或丢弃。送人、卖掉、丢弃都是现有的 `disposed`，去向写在备注一行里。备注或状态有变化时返回的 `history_id` 可以用物品撤销恢复；同一天重复保留且没有变化时不写 history。不记录上次使用时间。
+
+确认位置、记使用频率、归位、撤销和闲置处理都通过 `inventory.operations.apply` 写入。物品列仍由物品领域在同一事务里更新，不另开一条回执。
+
+交互原型（内存数据，不写库存）在 [static/prototypes/audit/index.html](static/prototypes/audit/index.html)，手机宽度 390px。正式界面会并入前端重做。详情见 [docs/features/location-audit.md](docs/features/location-audit.md)。
+
+MCP：`get_location_audit` 读计划，`list_due_location_audits` 看待巡检，`list_missing_findings` 看待查，`record_location_audit` 提交或撤销，`place_found_item` 归位，`decide_idle_candidate` 确认闲置候选。写操作要非空 `request_key`（新的一次用新值，重试复用），原因自动加 `[agent]`。照片不在巡检工具里上传。
 
 ## 物品展示图（#18）
 
