@@ -24,8 +24,8 @@ const fields=['name','precision','quantity','unit','model','category','identity'
 function captureValue(){const b={id:draftID,operation_id:draftID,location_id:$('capture-location').value};for(const f of fields)b[f]=$('item-'+f).value;b.quantity=b.precision==='unknown'?null:Number(b.quantity);return b;}
 function persistDraft(){const snapshot={data:captureValue(),photos:[...draftPhotos]};draftChain=draftChain.catch(()=>{}).then(()=>store('draft','readwrite',s=>s.put(snapshot,'active')));draftChain.then(()=>$('draft-status').textContent='草稿已保存在本机',localError);return draftChain;}
 function pathName(id){let a=[],seen=new Set();while(id&&!seen.has(id)){seen.add(id);const l=locations.find(x=>x.id===id);if(!l)break;a.unshift(l.name);id=l.parent_id;}return a.join(' / ')||'未定位';}
-function locationOptions(emptyLabel){return (emptyLabel?`<option value="">${escapeHTML(emptyLabel)}</option>`:'')+locations.map(l=>`<option value="${l.id}">${escapeHTML(l.code+' · '+pathName(l.id))}</option>`).join('');}
-function locationSelectors(){for(const [id,label] of [['capture-location','选择存放位置'],['filter-location','全部位置'],['parent-location','顶层位置'],['edit-location','选择位置']]){const old=$(id).value;$(id).innerHTML=locationOptions(label);$(id).value=old;if(!$(id).value)$(id).value='';}}
+function locationOptions(emptyLabel,{activeOnly=false}={}){return (emptyLabel?`<option value="">${escapeHTML(emptyLabel)}</option>`:'')+locations.filter(l=>!activeOnly||!l.archived).map(l=>`<option value="${l.id}">${escapeHTML(l.code+' · '+pathName(l.id)+(l.archived?'（已归档）':''))}</option>`).join('');}
+function locationSelectors(){for(const [id,label] of [['capture-location','选择存放位置'],['filter-location','全部位置'],['parent-location','顶层位置'],['edit-location','选择位置'],['batch-location','选择统一位置']]){const old=$(id).value;$(id).innerHTML=locationOptions(label,{activeOnly:['capture-location','parent-location','batch-location'].includes(id)});$(id).value=old;if(!$(id).value)$(id).value='';}}
 const quantityText=i=>i.precision==='unknown'?`数量未知 · ${i.unit}`:`${i.precision==='estimate'?'约 ':''}${i.quantity} ${i.unit}`;
 const stateText=i=>i.identity==='pending'?'待确认':({untested:'待复核',usable:'可用',broken:'损坏',disposed:'已处理',incoming:'待发货'}[i.condition]||'待复核');
 let itemShowcases={};
@@ -58,10 +58,10 @@ function renderItems(){
  document.querySelectorAll('[data-item]').forEach(b=>b.onclick=()=>openItem(b.dataset.item));
 }
 function renderLocations(){
- $('location-list').innerHTML=locations.map(l=>`<div class="panel location-card"><div><p class="eyebrow">${escapeHTML(l.code)}</p><strong>${escapeHTML(l.name)}</strong><p>${escapeHTML(pathName(l.id))}</p><p>${items.filter(i=>i.location_id===l.id).length} 条记录</p></div><div class="actions"><button class="secondary" data-browse="${l.id}">查看物品</button><button class="secondary" data-label="${l.id}">二维码</button><button class="text-button" data-rename="${l.id}">改名</button></div></div>`).join('')||'<div class="panel empty">还没有位置。<br>创建第一个盒子，开始整理。</div>';
+ $('location-list').innerHTML=locations.map(l=>`<div class="panel location-card"><div><p class="eyebrow">${escapeHTML(l.code)}</p><strong>${escapeHTML(l.name)}${l.archived?'（已归档）':''}</strong><p>${escapeHTML(pathName(l.id))}</p><p>${items.filter(i=>i.location_id===l.id).length} 条记录</p></div><div class="actions"><button class="secondary" data-browse="${l.id}">查看物品</button><button class="secondary" data-label="${l.id}">二维码</button><button class="text-button" data-manage-location="${l.id}">编辑 / 管理</button></div></div>`).join('')||'<div class="panel empty">还没有位置。<br>创建第一个盒子，开始整理。</div>';
  document.querySelectorAll('[data-browse]').forEach(b=>b.onclick=()=>{$('filter-location').value=b.dataset.browse;switchView('find');renderItems();});
  document.querySelectorAll('[data-label]').forEach(b=>b.onclick=()=>showLabel(b.dataset.label));
- document.querySelectorAll('[data-rename]').forEach(b=>b.onclick=async()=>{const l=locations.find(l=>l.id===b.dataset.rename);const name=prompt('新的位置名称',l.name);if(!name?.trim())return;try{await api('/api/locations/'+l.id,{method:'PATCH',body:{name}});await refresh();}catch(e){toast(e.message);}});
+ document.querySelectorAll('[data-manage-location]').forEach(b=>b.onclick=()=>openLocationEditor(b.dataset.manageLocation));
 }
 function switchView(name){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!=='view-'+name));document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===name));window.scrollTo({top:0,behavior:'smooth'});}
 let categorySuggestionsPromise=null;

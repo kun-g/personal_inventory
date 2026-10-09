@@ -229,6 +229,9 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
             abort(400, '需要 JSON 对象')
         return value
 
+    from locations import install as install_locations, is_system_location
+    install_locations(app, body, identifier, text, now)
+
     @app.get('/api/categories')
     def categories():
         return jsonify(category_table())
@@ -257,7 +260,11 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
                 abort(409, '位置编号已用于其他记录')
             return jsonify(dict(existing))
         with db():
-            db().execute('INSERT INTO locations VALUES(?,?,?,?,?)', (loc_id, code, name, parent, now()))
+            db().execute('BEGIN IMMEDIATE')
+            if db().execute('SELECT 1 FROM location_history WHERE location_id=?', (loc_id,)).fetchone():
+                abort(409, '该位置曾被删除，请通过变更历史恢复或使用新编号')
+            db().execute('INSERT INTO locations(id,code,name,parent_id,created_at,is_system) VALUES(?,?,?,?,?,?)',
+                         (loc_id, code, name, parent, now(), int(is_system_location(dict(id=loc_id, code=code, name=name)))))
         return jsonify(dict(db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())), 201
 
     @app.patch('/api/locations/<loc_id>')
@@ -266,10 +273,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         name = text(b.get('name', ''), 80)
         if not name:
             abort(400, '位置名称不能为空')
-        with db():
-            changed = db().execute('UPDATE locations SET name=? WHERE id=?', (name, loc_id)).rowcount
-        if not changed:
-            abort(404)
+        app.rename_location(loc_id, name)
         return jsonify(ok=True)
 
     @app.get('/api/locations/<loc_id>/qr')

@@ -434,3 +434,14 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - 重新获取并合并 `origin/main`（`4306212`，含 PR #25），返回 Already up to date；已有合并提交为 `e0e5598`。
 - `.venv/bin/python -m pytest -q`：**620 passed，1 skipped**；`node --test tests/`：**28 passed**；`git diff --check` 通过。新增 37 个回归覆盖两项阻塞、迁移、并发上传、MCP 两种来源、各写入路径的拒绝和事务无副作用，以及上述队列建议。
 - 本轮仅临时数据库、合成图片、假抠图器和受控 HTTP，未连接 127.0.0.1:8765，未使用 worktree 库存快照或真实云端模型；真实 Vision 用例默认跳过。
+
+## 2026-10-09 Issue #29：位置管理
+
+- 新增位置 PUT 编辑、archive 归档/取消归档、DELETE 空位置删除、history 和 revert；版本、环检测、唯一短编号、持久操作回执与位置历史在同一写事务内处理。旧 PATCH 仍接受仅 name 并返回 `{ok:true}`，递增版本与记录历史；二维码继续用稳定 ID。
+- 删除错误带 `code`、原因和物品/子位置/引用批次数量，检查批次位置、候选及反馈快照；两个系统位置改名改编号后仍不能删。删除保存历史快照，恢复使用原 ID、递增版本并重新检查父位置、环和短编号；原创建接口及 Obsidian 导入不能重用已删除的 ID。
+- MCP 增加 update_location、delete_location、archive_location，原因带 `[agent]`；返回 undo 参数，复用 revert_change 的 `entity=location` 撤销。原物品撤销参数与操作编号保持兼容；HTTP bearer、Host/Origin 校验和写工具标记沿用 #24。
+- 前端位置页增加管理弹窗，支持编辑、归档/取消归档和删除；版本冲突保留输入，网络失败重试复用操作编号。收集与单件新建位置选项隐藏已归档位置，已有内容、查询与草稿仍可显示。归档不递归子位置，原库存/批次 API 仍允许明确指定归档位置，以保留旧草稿和客户端兼容性。
+- 最终 `.venv/bin/python -m pytest -q`：**635 passed，1 skipped**（既有真实 Vision 可选测试）；`node --test tests/`：**28 passed**。新增测试覆盖旧库迁移、环与并发环、重复短编号、系统保护、全部删除引用、幂等并发、跨重启删除重放、版本冲突、撤销冲突和二维码不变；MCP IPv4/IPv6 实际 HTTP 流程包含新增工具与未授权拒绝。
+- `.venv/bin/python tests/browser_locations.py`、`tests/browser_smoke.py`、`tests/browser_batch.py` 均退出 0。新增 390px 位置流程验证编辑、版本冲突输入保留、归档选择器、系统删除入口隐藏、二维码、空位置删除以及服务端已提交但响应丢失后的安全重试，无 JS 错误和横向溢出。
+- 开工及收尾获取最新 `origin/main`（`90a00dd`），合并均为 Already up to date；`git diff --check` 通过。按项目标准与 Issue 清单自查完成，独立评审留给协调者安排。
+- 全部测试只用临时数据库、合成图片、受控模型响应及动态本机端口；未访问 127.0.0.1:8765，未读写 worktree 库存快照或调用真实云端模型。

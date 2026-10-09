@@ -309,6 +309,12 @@ class InventoryClient:
                 return item
         raise InventoryError('物品不存在')
 
+    def location(self, location_id):
+        for location in self.json('GET', '/api/locations'):
+            if location['id'] == location_id:
+                return location
+        raise InventoryError('位置不存在')
+
     def operation_id(self, tool, arguments, request_key):
         # Hash potentially large/private photo inputs; never retain a client-side inventory DB.
         canonical = json.dumps([self.url, tool, arguments, request_key], sort_keys=True,
@@ -682,6 +688,32 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                                                           'reason': '[agent] 新建位置'})
         return {'operation_id': op, 'result': result}
 
+    def location_write(tool_name, location_id, fields, reason, request_key, method, suffix=''):
+        location_id = str(uuid.UUID(location_id))
+        reason = reason_text(reason)
+        def prepare(op):
+            location = client.location(location_id)
+            return method, f'/api/locations/{location_id}{suffix}', {
+                **fields, 'version': location['version'], 'reason': reason}
+        result = client.write(tool_name, [location_id, fields, reason], request_key, prepare)
+        return {**result, 'undo': {'tool': 'revert_change', 'arguments': {
+            'item_id': location_id, 'entity': 'location', 'history_id': result['result']['history_id']}}}
+
+    @tool(annotations=WRITE, description='编辑位置的 name、唯一 code、parent_id（null 为顶层）；禁止形成环，二维码 ID 保持不变。返回 undo 参数供 revert_change 撤销。' + RETRY)
+    def update_location(location_id: str, changes: dict, reason: str, request_key: str = '') -> dict:
+        if not changes or set(changes) - {'name', 'code', 'parent_id'}:
+            raise InventoryError('仅可修改 name、code、parent_id')
+        return location_write('update_location', location_id, changes, reason, request_key, 'PUT')
+
+    @tool(annotations=WRITE, description='仅删除没有物品、子位置或批次引用的空位置；系统位置不可删除。返回 undo 参数，撤销会恢复相同 ID 的位置。' + RETRY)
+    def delete_location(location_id: str, reason: str, request_key: str = '') -> dict:
+        return location_write('delete_location', location_id, {}, reason, request_key, 'DELETE')
+
+    @tool(annotations=WRITE, description='归档位置（archived=true）或取消归档（false）；不递归归档子位置。归档位置不再出现在新建与收集位置选择中，已有内容仍可查看。返回 undo 参数。' + RETRY)
+    def archive_location(location_id: str, reason: str, archived: bool = True, request_key: str = '') -> dict:
+        return location_write('archive_location', location_id, {'archived': archived}, reason, request_key,
+                              'POST', '/archive')
+
     @tool(annotations=ADD, description='触发单件照片识别；返回已有的排队、运行或完成任务，不自动应用建议，不写入物品 history。重放的 result 为原回执，current_job 为该物品最新识别任务（可能是后续任务）；也可用 get_item 查询当前状态。' + RETRY)
     def start_recognition(item_id: str, reason: str = '识别物品照片', request_key: str = '') -> dict:
         item_id = str(uuid.UUID(item_id))
@@ -707,10 +739,19 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
 
-    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。' + RETRY)
-    def revert_change(item_id: str, history_id: int, reason: str, request_key: str = '') -> dict:
+    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。' + RETRY)
+    def revert_change(item_id: str, history_id: int, reason: str, request_key: str = '',
+                      entity: Literal['item', 'location'] = 'item') -> dict:
         item_id = str(uuid.UUID(item_id))
         reason = reason_text(reason)
+        if entity == 'location':
+            def prepare_location(op):
+                history = client.json('GET', f'/api/locations/{item_id}/history')
+                if not history:
+                    raise InventoryError('位置没有变更历史')
+                return 'POST', f'/api/locations/{item_id}/revert', {
+                    'history_id': history_id, 'version': history[0]['version'], 'reason': reason}
+            return client.write('revert_location', [item_id, history_id, reason], request_key, prepare_location)
         def prepare(op):
             item = client.item(item_id)
             return 'POST', f'/api/items/{item_id}/revert', {'history_id': history_id,

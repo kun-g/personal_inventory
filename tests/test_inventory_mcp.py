@@ -114,6 +114,7 @@ def test_tool_catalog_rules_and_defaults(tmp_path):
                     'get_showcase_candidates', 'get_showcase_image'}
         assert {t.name for t in tools} == readonly | {
             'update_item', 'commit_candidates', 'request_reorganize', 'create_location',
+            'update_location', 'delete_location', 'archive_location',
             'start_recognition', 'create_item', 'collect_photos', 'revert_change',
             'submit_showcase_candidate', 'set_item_showcase', 'request_item_cutout'}
         for tool in tools:
@@ -125,6 +126,53 @@ def test_tool_catalog_rules_and_defaults(tmp_path):
         assert {str(r.uri) for r in resources} == {'inventory://classification', 'inventory://taxonomy', 'inventory://context', 'inventory://showcase'}
     anyio.run(check)
     client.close()
+
+
+@pytest.mark.parametrize('http_mode', [False, True])
+def test_location_tools_lost_response_and_undo(tmp_path, http_mode):
+    app = create_app(tmp_path / 'data', testing=True)
+    backend = httpx.WSGITransport(app)
+    lost = False
+    def handler(request):
+        nonlocal lost
+        response = backend.handle_request(request)
+        if request.method == 'DELETE' and not lost:
+            lost = True
+            response.read()
+            raise httpx.ReadTimeout('lost deletion response', request=request)
+        return response
+    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler), http_mode=http_mode)
+    async def workflow():
+        server = create_server(client)
+        async def invoke(tool, **arguments):
+            result = await server.call_tool(tool, arguments)
+            return json.loads(result[0].text)
+        created = await invoke('create_location', name='测试柜', code='BOX')
+        loc_id = created['result']['id']
+        edited = await invoke('update_location', location_id=loc_id, changes={'name': '改名', 'code': 'NEW'}, reason='核对位置')
+        retry = await invoke('update_location', location_id=loc_id, changes={'name': '改名', 'code': 'NEW'}, reason='核对位置')
+        assert retry['replayed'] and retry['result'] == edited['result']
+        restored = await invoke('revert_change', **edited['undo']['arguments'], reason='撤销修改')
+        assert restored['result']['name'] == '测试柜'
+        archived = await invoke('archive_location', location_id=loc_id, reason='收起')
+        assert archived['result']['archived'] == 1
+        restored = await invoke('revert_change', **archived['undo']['arguments'], reason='撤销归档')
+        assert restored['result']['archived'] == 0
+        with pytest.raises(Exception, match='库存 HTTP 请求失败'):
+            await invoke('delete_location', location_id=loc_id, reason='清理空位置')
+        deleted = await invoke('delete_location', location_id=loc_id, reason='清理空位置')
+        assert deleted['replayed'] and deleted['result']['deleted']
+        assert client.json('GET', '/api/locations') == []
+        restored = await invoke('revert_change', **deleted['undo']['arguments'], reason='撤销删除')
+        assert restored['result']['id'] == loc_id
+        assert restored['result']['version'] == 7
+        history = client.json('GET', f'/api/locations/{loc_id}/history')
+        assert len(history) == 6
+        assert all(row['reason'].startswith('[agent] ') for row in history)
+    try:
+        anyio.run(workflow)
+    finally:
+        client.close()
 
 
 @pytest.mark.parametrize('key', ['1', 'a' * 64 + '.preview.jpg'])
@@ -255,7 +303,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
 
     async def workflow():
         async with mcp_session(url, app.config['DATA_DIR']) as session:
-            assert len((await session.list_tools()).tools) == 18
+            assert len((await session.list_tools()).tools) == 21
             taxonomy = await session.read_resource('inventory://taxonomy')
             assert '开发板与模块' in taxonomy.contents[0].text
             location = await call(session, 'create_location', name='测试盒', code='M1')
