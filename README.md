@@ -280,7 +280,9 @@ MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delet
 
 ## 耗材补货与临期（#35，原型）
 
-耗材余量沿用物品的数量和精度（`precision` 为 `exact` / `estimate` / `unknown`，估计值保留估计标记），不新增字段。补货阈值、有效期和防潮写在物品备注里，用固定格式，每行一条或分号分隔：
+第二轮（2026-10-09）决定把补货阈值、有效期和防潮做成正式字段，对接 #32 的属性模式；临期按消耗速度动态提前；防潮推荐按干燥剂更换满 30 天提醒。这些还没有改到下面的接口。可点击原型不接接口，用浏览器打开 `static/prototypes/restock/index.html`。取舍和快照算例见 [docs/features/consumables.md](docs/features/consumables.md) 第 10 节。
+
+当前代码仍把余量放在物品的数量和精度上（`precision` 为 `exact` / `estimate` / `unknown`，估计值保留估计标记）。补货阈值、有效期和防潮写在物品备注里，用固定格式，每行一条或分号分隔：
 
 ```text
 补货：少于 1 卷
