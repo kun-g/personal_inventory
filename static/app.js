@@ -12,7 +12,7 @@ async function api(path, options={}){
   try{response=await fetch(path,{...options,headers,signal:AbortSignal.timeout(60000)});serverReachable=true;network();}
   catch(e){serverReachable=false;network();throw new Error('连接中断，记录仍保留在本机，请重试');}
   const data=await response.json();
-  if(!response.ok){if(response.status===401 && path!='/api/login'){showLogin();}throw new Error(data.error||'请求失败');}
+  if(!response.ok){if(response.status===401 && path!='/api/login'){showLogin();}throw Object.assign(new Error(data.error||'请求失败'),{status:response.status,code:data.code,batch_id:data.batch_id});}
   return data;
 }
 function network(){const offline=!navigator.onLine||!serverReachable;$('network').textContent=offline?'等待连接':'已连接';$('network').classList.toggle('offline',offline);}
@@ -112,7 +112,7 @@ async function addPhotos(e){
 }
 $('camera-input').onchange=e=>addPhotos(e).catch(localError);$('album-input').onchange=e=>addPhotos(e).catch(localError);
 $('capture-form').onsubmit=async e=>{e.preventDefault();if(!draftPhotos.length)return toast('先拍一张照片');if(!$('capture-location').value)return toast('请先选择或创建一个位置');if($('item-precision').value!=='unknown'&&$('item-quantity').value==='')return toast('请填写数量，或选择未知');const b=$('save-item');b.disabled=true;try{await draftChain;const q={id:draftID,data:captureValue(),photos:[...draftPhotos],uploaded:[]};await new Promise((resolve,reject)=>{const tx=db.transaction(['draft','queue'],'readwrite');tx.objectStore('queue').put(q);tx.objectStore('draft').delete('active');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});resetDraft();await persistDraft();await renderQueue();toast('已加入上传队列，可以拍下一件');processQueue().catch(err=>toast(err.message));}catch(err){localError();}finally{b.disabled=false;}};
-$('location-form').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const l=await api('/api/locations',{method:'POST',body:{id:locationCreateID,name:$('location-name').value,code:$('location-code').value,parent_id:$('parent-location').value||null}});locationCreateID=uid();await refresh();$('capture-location').value=l.id;$('location-name').value='';$('location-code').value='';await persistDraft();switchView('collect');await initBatchView();$('batch-location').value=l.id;batchUpload.location_id=l.id;await persistBatchUpload();toast('位置已创建，可以开始收集');}catch(err){toast(err.message);}finally{b.disabled=false;}};
+$('location-form').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const l=await api('/api/locations',{method:'POST',body:{id:locationCreateID,name:$('location-name').value,code:$('location-code').value,parent_id:$('parent-location').value||null}});locationCreateID=uid();await refresh();$('capture-location').value=l.id;$('location-name').value='';$('location-code').value='';await persistDraft();switchView('collect');await initBatchView();$('batch-location').value=l.id;clearBatchConflict();batchUpload.location_id=l.id;await persistBatchUpload();toast('位置已创建，可以开始收集');}catch(err){toast(err.message);}finally{b.disabled=false;}};
 $('edit-form').onsubmit=async e=>{
  e.preventDefault();if(editPhotosBusy)return;
  if(!$('edit-form').checkValidity()){

@@ -1,6 +1,6 @@
 'use strict';
 // Production review queue. Upload drafts keep their original IndexedDB keys.
-let reviewBatches=[],reviewFilter='pending',reviewFocus=null,reviewSaving=false,reviewPoll=false,reviewFeedbackNotice=null;
+let reviewBatches=[],reviewFilter='pending',reviewFocus=null,reviewSaving=false,reviewPoll=false,reviewFeedbackNotice=null,reviewTargetBatch=null;
 const linkedCandidate=(b,r)=>!r.saved&&r.photos.every(p=>b.existing_links?.[p]?.length);
 const activeFeedback=b=>(b.feedback||[]).find(j=>['queued','running'].includes(j.status));
 const reviewEditable=b=>b.status==='ready'&&!activeFeedback(b);
@@ -17,6 +17,13 @@ async function loadBatchList(){
  const oldDraft=await store('draft','readonly',s=>s.get('active'));const queue=await queueSnapshot();
  $('legacy-draft').classList.toggle('hidden',!oldDraft?.photos?.length&&!oldDraft?.data?.name&&!queue.length);
 }
+async function openReviewBatch(bid){
+ await loadBatchList();
+ if(!reviewBatches.some(b=>b.id===bid))throw new Error('原批次不存在，请刷新核对');
+ reviewTargetBatch=bid;reviewFilter='pending';renderReviewList();switchView('batch');
+ const target=[...document.querySelectorAll('[data-review-batch]')].find(el=>el.dataset.reviewBatch===bid);
+ if(target){target.scrollIntoView({block:'center'});target.focus({preventScroll:true});}
+}
 function renderReviewList(){
  let count=0,existing=new Map(),html='';
  for(const b of reviewBatches){
@@ -25,6 +32,9 @@ function renderReviewList(){
   const rows=reviewPending(b);count+=rows.length;
   if(reviewFilter!=='pending')continue;
   const job=activeFeedback(b);
+  if(b.status==='ready'&&!rows.length&&!job&&!(b.feedback||[]).some(j=>j.status==='failed')&&b.id!==reviewTargetBatch)continue;
+  html+=`<section data-review-batch="${b.id}" tabindex="-1">`;
+  if(b.id===reviewTargetBatch)html+=`<p class="panel soft">已定位原批次 · ${b.photos.length} 张照片${b.status==='ready'&&!rows.length?' · 已无待核对物品，可在“已在库存”查看关联记录':''}</p>`;
   if(b.status!=='ready'){
    const failed=b.status==='failed',retrying=b.status==='retrying'||(b.status==='running'&&b.attempts>1);
    const title=failed?'自动整理失败':retrying?`正在自动重试（${b.status==='running'?b.attempts-1:b.attempts}/2）`:'照片已保存，后台整理中';
@@ -33,6 +43,7 @@ function renderReviewList(){
   if(job)html+=`<div class="panel soft" role="status">正在根据修改意见重新整理…<p>${escapeHTML(job.opinion)}</p><span class="small">可以继续处理其他组，结果会自动更新。</span></div>`;
   for(const j of (b.feedback||[]).filter(j=>j.status==='failed'))html+=`<div class="panel soft"><strong>重新整理未完成</strong><p>${escapeHTML(j.error)}</p><p>你的意见：${escapeHTML(j.opinion)}</p><button data-feedback-retry="${j.id}" data-batch="${b.id}" class="secondary">重试</button></div>`;
   html+=rows.map(r=>`<article class="review-row"><input type="checkbox" data-review-select="${r.id}" data-batch="${b.id}" aria-label="选择${escapeHTML(r.name)}" ${r.selected?'checked':''} ${reviewEditable(b)?'':'disabled'}><img src="/photos/${escapeHTML(r.photos[0])}" alt="${escapeHTML(r.name)}" loading="lazy"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>${r.photos.length} 张照片 · ${escapeHTML(pathName(r.location_id))}</p><small>${job?'重新整理中':r.feedback_history?.length?'新建议待核对':escapeHTML(r.category||'待核对')} · ${escapeHTML(quantityText(r))}</small></div><button class="text-button" data-review-open="${r.id}" data-batch="${b.id}">核对 ›</button></article>`).join('');
+  html+='</section>';
  }
  $('review-summary').textContent=`${count} 件待核对 · ${existing.size} 件已关联库存`;
  if(reviewFilter==='existing')html=[...existing.values()].map(r=>`<div class="review-row"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>照片已关联已有记录</p></div><button class="secondary" data-existing-item="${r.id}">打开原记录</button></div>`).join('');
