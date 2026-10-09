@@ -1,7 +1,8 @@
 """Numeric bounds shared with inventory writes, and conservative intake quote parsing."""
 import math
+import operator
 import re
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 
 def quantity_value(value):
@@ -24,6 +25,26 @@ def exact_result(value):
     if Decimal(str(result)) != value:
         raise DomainError('quantity_precision', '数量变化小于库存存储精度，请改用更小的单位并重新盘点')
     return result
+
+
+def _arithmetic(left, right, operation):
+    left, right = Decimal(str(left)), Decimal(str(right))
+    # Align both operands' least significant places, with one extra digit for
+    # carry. Never round away a change before exact_result can check storage.
+    with localcontext() as arithmetic:
+        arithmetic.prec = max(left.adjusted(), right.adjusted()) - min(
+            left.as_tuple().exponent, right.as_tuple().exponent) + 2
+        return exact_result(operation(left, right))
+
+
+def add(left, right):
+    """Add validated quantities, rejecting a final balance storage cannot preserve."""
+    return _arithmetic(left, right, operator.add)
+
+
+def subtract(left, right):
+    """Subtract validated quantities without rounding away a stock change."""
+    return _arithmetic(left, right, operator.sub)
 
 
 ZH_DIGITS = {word: value for value, word in enumerate('零一二三四五六七八九')}

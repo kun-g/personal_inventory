@@ -12,7 +12,7 @@ from inventory import _operations_impl as operations
 from inventory.commands import Command
 from inventory.errors import DomainError
 from inventory.values import identifier, now
-from inventory.quantities import quantity_value, exact_result
+from inventory.quantities import quantity_value, add, subtract
 from inventory.db import immediate
 from inventory.items.service import (change_stock_quantity, initialize_stock,
                                      backfill_stock_events)
@@ -52,14 +52,6 @@ def whole_version(value, message):
     if type(value) is not int or value < 1:
         fail('invalid', message)
     return value
-
-
-def add(left, right):
-    return exact_result(Decimal(str(left)) + Decimal(str(right)))
-
-
-def subtract(left, right):
-    return exact_result(Decimal(str(left)) - Decimal(str(right)))
 
 
 def bucket_sum(conn, item_id, bucket, project_id=None, unit=None):
