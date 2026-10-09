@@ -6,4 +6,10 @@ __pycache__/
 artifacts/
 .venv
 .inventory.env
+<<<<<<< Updated upstream
 .inventory.secrets.env
+=======
+
+# Local orchestration state
+.orchestration/
+>>>>>>> Stashed changes
