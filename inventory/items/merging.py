@@ -3,7 +3,7 @@ import copy
 import json
 from decimal import Decimal, localcontext
 
-from attributes import mask_document, normalize_document, AttributesInvalid
+from inventory.items.attribute_schema import mask_document, normalize_document, AttributesInvalid
 from inventory import _operations_impl as operations
 from inventory.errors import DomainError
 from inventory.items.attributes import _stored, set_attributes, revert_attributes

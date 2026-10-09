@@ -78,7 +78,7 @@ def _observations(conn, item_id, photos):
 
 
 def completion(conn, item_id, *, showcase=None):
-    from attributes import gap_report, schema_for
+    from inventory.items.attribute_schema import gap_report, schema_for
     row = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
     if row is None:
         raise DomainError('not_found', '物品不存在')

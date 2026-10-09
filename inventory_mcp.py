@@ -2,6 +2,7 @@
 import argparse
 from contextvars import ContextVar
 import base64
+from dataclasses import dataclass
 from functools import partial, wraps
 import hashlib
 import inspect
@@ -28,8 +29,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from attributes import public_schemas
 from inventory.actors import reason_for_actor
-from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, MCP_HOSTS, MCP_PORT,
-                                run_http, validate_http_port)
+from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, HTTPListenError, MCP_HOSTS, MCP_PORT,
+                                run_http, validate_http_listener)
 
 ROOT = Path(__file__).resolve().parent
 MAX_PHOTO_BYTES = 20 * 1024 * 1024
@@ -111,13 +112,15 @@ def _local_photo_path(path, checkout=ROOT, require_allowlist=False):
     if not path.is_absolute():
         raise InventoryError('照片路径必须为绝对路径')
     try:
-        path = path.resolve()
         allowed = (os.environ['INVENTORY_PHOTO_DIRS'] if 'INVENTORY_PHOTO_DIRS' in os.environ
                    else checkout_environment(checkout).get('INVENTORY_PHOTO_DIRS'))
-        if require_allowlist and not allowed:
+        roots = [Path(p).expanduser() for p in (allowed or '').split(os.pathsep) if p]
+        if require_allowlist and not roots:
             raise InventoryError('HTTP 模式下 path 默认禁用；请使用 base64/URL，或设置非空 INVENTORY_PHOTO_DIRS 白名单')
+        if allowed is not None and not roots:
+            raise InventoryError('照片不在 INVENTORY_PHOTO_DIRS 允许目录内')
+        path = path.resolve()
         if allowed is not None:
-            roots = [Path(p).expanduser() for p in allowed.split(os.pathsep) if p]
             roots = [(p if p.is_absolute() else Path(checkout) / p).resolve() for p in roots]
             if not any(path.is_relative_to(root) for root in roots):
                 raise InventoryError('照片不在 INVENTORY_PHOTO_DIRS 允许目录内')
@@ -221,10 +224,14 @@ class PhotoSource(BaseModel):
         return self
 
 
+def _check_photo_transport(source, http_mode):
+    if http_mode and source.photo_id is not None:
+        raise InventoryError('HTTP 照片来源不接受 photo_id；请使用 base64 或 URL')
+
+
 def _guard_photo_sources(value, checkout, http_mode):
     if isinstance(value, PhotoSource):
-        if http_mode and value.photo_id is not None:
-            raise InventoryError('HTTP 照片来源不接受 photo_id；请使用 base64 或 URL')
+        _check_photo_transport(value, http_mode)
         if value.path is not None:
             _local_photo_path(value.path, checkout, http_mode)
     elif isinstance(value, dict):
@@ -290,15 +297,25 @@ class InventoryClient:
                                  follow_redirects=False, transport=transport,
                                  headers={'X-Inventory-Client': 'web', 'Origin': self.url})
         self.authenticated = False
-        self.login_lock = threading.Lock()
+        # Requests mutate the shared cookie jar too. Use one lock for the entire
+        # login/request/retry sequence and shutdown, including nested _request calls.
+        self.http_lock = threading.RLock()
         self.auth_generation = 0
 
-    def close(self):
-        self.http.close()
+    def close(self, timeout=5):
+        if not self.http_lock.acquire(timeout=timeout):
+            print('库存 HTTP 客户端仍有请求占用，关闭等待超时；连接将在进程退出时回收', file=sys.stderr)
+            return False
+        try:
+            self.http.close()
+            return True
+        finally:
+            self.http_lock.release()
 
     def _request(self, method, path, **kwargs):
         try:
-            return self.http.request(method, path, **kwargs)
+            with self.http_lock:
+                return self.http.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
             # Avoid reflecting URLs, photo bytes, passwords or cookies in tool errors.
             raise InventoryError(f'库存 HTTP 请求失败（{type(exc).__name__}）；相同参数可安全重试') from None
@@ -314,7 +331,7 @@ class InventoryClient:
         return response
 
     def login(self, expired_generation=None):
-        with self.login_lock:
+        with self.http_lock:
             if self.authenticated and (expired_generation is None or expired_generation != self.auth_generation):
                 return
             self.authenticated = False
@@ -329,14 +346,15 @@ class InventoryClient:
             self.auth_generation += 1
 
     def request(self, method, path, **kwargs):
-        if not self.authenticated:
-            self.login()
-        generation = self.auth_generation
-        response = self._request(method, path, **kwargs)
-        if response.status_code == 401:
-            self.login(expired_generation=generation)
+        with self.http_lock:
+            if not self.authenticated:
+                self.login()
+            generation = self.auth_generation
             response = self._request(method, path, **kwargs)
-        return response
+            if response.status_code == 401:
+                self.login(expired_generation=generation)
+                response = self._request(method, path, **kwargs)
+            return response
 
     def json(self, method, path, **kwargs):
         return self.check(self.request(method, path, **kwargs)).json()
@@ -384,12 +402,11 @@ class InventoryClient:
         return {'operation_id': operation_id, 'result': self.check(response).json(),
                 'replayed': response.headers.get('X-Inventory-Replayed') == 'true'}
 
-    async def upload(self, source, expected_hash=None, *, origin='user'):
+    async def upload(self, source, expected_hash=None, *, origin='user', decoded=None):
         if origin not in ('user', 'reference', 'generated'):
             raise InventoryError('照片来源无效')
+        _check_photo_transport(source, self.http_mode)
         if source.photo_id is not None:
-            if self.http_mode:
-                raise InventoryError('HTTP 照片来源不接受 photo_id；请使用 base64 或 URL')
             if not PHOTO_ID.fullmatch(source.photo_id):
                 raise InventoryError('照片编号无效')
             return source.photo_id
@@ -399,13 +416,17 @@ class InventoryClient:
         elif source.url is not None:
             raw = await download_photo(source.url)
         else:
-            raw = decode_photo(source.base64)
-        checked_photo(raw)
-        if expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash:
-            raise InventoryError('照片在读取后发生变化，请重新调用')
+            raw = decoded if decoded is not None else await anyio.to_thread.run_sync(
+                decode_photo, source.base64, abandon_on_cancel=True)
         endpoint = '/api/photos' if origin == 'user' else '/api/showcase/photos/' + origin
-        response = await anyio.to_thread.run_sync(lambda: self.request('POST', endpoint,
-            files={'photo': ('photo', raw, 'application/octet-stream')}), abandon_on_cancel=True)
+
+        def send_photo():
+            checked_photo(raw)
+            if expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash:
+                raise InventoryError('照片在读取后发生变化，请重新调用')
+            return self.request('POST', endpoint, files={'photo': ('photo', raw, 'application/octet-stream')})
+
+        response = await anyio.to_thread.run_sync(send_photo, abandon_on_cancel=True)
         self.check(response)
         return response.json()['id']
 
@@ -414,12 +435,14 @@ class InventoryClient:
         try:
             # Bound the whole operation, including local fingerprints, inventory HTTP and all photos.
             with anyio.fail_after(PHOTO_TOOL_TIMEOUT):
-                sources = await anyio.to_thread.run_sync(photo_arguments, photos, self.checkout,
-                                                        self.http_mode, abandon_on_cancel=True)
+                prepared = await anyio.to_thread.run_sync(prepare_photos, photos, self.checkout,
+                                                         self.http_mode, abandon_on_cancel=True)
+                sources = [photo.arguments for photo in prepared]
                 op = self.operation_id(tool, {**fields, 'photos': sources}, request_key)
                 result = await anyio.to_thread.run_sync(self.receipt, op, abandon_on_cancel=True)
                 if result is None:
-                    ids = [await self.upload(photo, source.get('sha256')) for photo, source in zip(photos, sources)]
+                    ids = [await self.upload(photo.source, photo.arguments.get('sha256'), decoded=photo.decoded)
+                           for photo in prepared]
                     payload = {**fields, 'id': op, 'photos': list(dict.fromkeys(ids))}
                     if 'photo_notes' in fields:
                         # Hash the caller's original keys above; map against input order before deduplication.
@@ -443,21 +466,30 @@ class InventoryClient:
         return result
 
 
-def photo_arguments(photos, checkout=ROOT, http_mode=False):
+@dataclass
+class PreparedPhoto:
+    source: PhotoSource
+    arguments: dict
+    decoded: bytes | None = None
+
+
+def prepare_photos(photos, checkout=ROOT, http_mode=False):
+    """Fingerprint inputs in a worker and retain decoded base64 for this call only."""
     policy = _source_policy.get()
     if policy is not None:
         checkout, http_mode = policy
     values = []
     for photo in photos:
         value = photo.model_dump(exclude_none=True)
-        if http_mode and photo.photo_id is not None:
-            raise InventoryError('HTTP 照片来源不接受 photo_id；请使用 base64 或 URL')
+        _check_photo_transport(photo, http_mode)
+        decoded = None
         if photo.path is not None:
             raw = checked_photo(local_photo(photo.path, checkout, http_mode))
             value['sha256'] = hashlib.sha256(raw).hexdigest()
         elif photo.base64 is not None:
-            value = {'sha256': hashlib.sha256(decode_photo(photo.base64)).hexdigest()}
-        values.append(value)
+            decoded = decode_photo(photo.base64)
+            value = {'sha256': hashlib.sha256(decoded).hexdigest()}
+        values.append(PreparedPhoto(photo, value, decoded))
     return values
 
 
@@ -498,16 +530,16 @@ def _mask_queue(batch):
 
 
 def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
-    if host not in MCP_HOSTS:
-        raise InventoryError('MCP 只允许监听 127.0.0.1 或 ::1')
-    if not 1 <= port <= 65535:
-        raise InventoryError('MCP 监听端口必须在 1–65535 之间')
-    if client is not None and client.http_mode:
-        validate_http_port(port, client.url)
+    try:
+        validate_http_listener(host, port, client.url if client is not None and client.http_mode else None)
+    except ValueError as exc:
+        raise InventoryError(str(exc)) from None
+    if client is None:
+        raise InventoryError('创建 MCP 服务需要 InventoryClient')
     authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
     mcp = FastMCP('inventory', instructions=RULES + RETRY +
                  '用户已允许 agent 直接核对和写入；逐次确认由客户端权限决定。'
-                 '展示图选择例外：必须先获得用户对具体候选的明确确认；生成图仅用户要求时生成，永久标注 AI 生成。'
+                 '展示图选择和书籍 ISBN 补全例外：必须先获得用户对具体候选的明确确认；生成图仅用户要求时生成，永久标注 AI 生成。'
                  '展示图工作流先读 inventory://showcase。delete_location 可物理删除无引用的空位置并通过历史恢复；物品不提供物理删除。'
                  + LOCATION_RETRY,
                  host=host, port=port, max_request_body_size=HTTP_MAX_BODY_BYTES,
@@ -740,13 +772,14 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                       generation_requested_by_user=generation_requested_by_user)
         try:
             with anyio.fail_after(PHOTO_TOOL_TIMEOUT):
-                sources = await anyio.to_thread.run_sync(photo_arguments, [photo], client.checkout,
-                                                        client.http_mode, abandon_on_cancel=True)
-                op = client.operation_id('submit_showcase_candidate', {'item_id': item_id, **fields, 'photo': sources[0]}, request_key)
+                prepared = (await anyio.to_thread.run_sync(prepare_photos, [photo], client.checkout,
+                                                          client.http_mode, abandon_on_cancel=True))[0]
+                op = client.operation_id('submit_showcase_candidate', {'item_id': item_id, **fields, 'photo': prepared.arguments}, request_key)
                 receipt = await anyio.to_thread.run_sync(client.receipt, op, abandon_on_cancel=True)
                 if receipt is not None:
                     return receipt
-                photo_id = await client.upload(photo, sources[0].get('sha256'), origin=kind)
+                photo_id = await client.upload(photo, prepared.arguments.get('sha256'), origin=kind,
+                                               decoded=prepared.decoded)
                 return await anyio.to_thread.run_sync(lambda: client.submit(op, 'POST',
                     f'/api/agent/items/{item_id}/showcase/candidates', {**fields, 'photo_id': photo_id}), abandon_on_cancel=True)
         except TimeoutError as error:
@@ -901,6 +934,23 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         payload.update(submitted_notes)
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
+
+    @tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    def lookup_book_isbn(item_id: str, isbn: str) -> dict:
+        """按 ISBN 查询书目，查不到时识别已有封面/版权页照片，返回待核对候选及各来源结果。仅保存候选；请先向用户展示候选值、来源和不确定点，等待用户选定字段。"""
+        item_id = str(uuid.UUID(item_id))
+        return client.json('POST', f'/api/agent/items/{item_id}/book-lookup', json={'isbn': isbn}, timeout=300)
+
+    @tool(annotations=WRITE)
+    def apply_book_candidate(item_id: str, lookup_id: str, candidate_index: int,
+                             fields: list[str], reason: str, request_key: str) -> dict:
+        """用户核对并明确选择候选字段后写入书籍属性。fields 填用户选定的属性键（含 isbn），保留原来源和置信度；不改书名显示、型号、数量或身份。重试复用 request_key，撤销用 revert_change(entity=attributes)。"""
+        require_request_key(request_key, ATTRIBUTE_RETRY)
+        item_id, lookup_id = str(uuid.UUID(item_id)), str(uuid.UUID(lookup_id))
+        reason = reason_text(reason)
+        payload = {'lookup_id': lookup_id, 'candidate_index': candidate_index, 'fields': fields, 'reason': reason}
+        return client.write('apply_book_candidate', [item_id, payload], request_key,
+                            lambda op: ('POST', f'/api/agent/items/{item_id}/book-lookup/apply', payload))
 
     @tool(annotations=WRITE, description='提交一次位置巡检，或撤销该位置最近一次。lines 正好覆盖 get_location_audit 的应有物品，result 为 present 或 missing。每行可以带 usage：常用、偶尔、很少、没用过，不填表示这次跳过，不会清空已有频率，也不记录上次使用时间。频率和当前值不同时，走物品写入并留下 history。不在只记待查，不删除、不改实物状态、不改位置。周期由服务端决定，不要传间隔。extras 是多出来的：photos 为已上传实拍预览编号时才建档，没有照片只记待拍照。结果里的 idle_candidates 是本位置的闲置候选，只读，不要在这次调用里处置。每次新巡检或撤销使用新 request_key，重试复用原值。撤销时只传 revert_audit_id。新建物品若已被另行修改，或这次记下的频率之后又被改过，撤销会拒绝。新建物品上的意向会在撤销时清掉。同一个 request_key 换到另一个位置会冲突，不会返回旧回执。清单与当前位置不一致时返回 audit_stale，需重新读取计划。' + RETRY)
     def record_location_audit(location_id: str, reason: str, request_key: str, lines: list[dict] | None = None,
@@ -1091,20 +1141,22 @@ def main():
     parser.add_argument('--port', type=int, default=MCP_PORT,
                         help=f'MCP HTTP 监听端口，默认 {MCP_PORT}，与库存应用端口无关')
     args = parser.parse_args()
-    if not 1 <= args.port <= 65535:
-        parser.error('MCP 监听端口必须在 1–65535 之间')
-    url, data = configuration(args.checkout)
     http_mode = args.transport == 'streamable-http'
-    if http_mode:
+    try:
+        url, data = configuration(args.checkout)
+        client = InventoryClient(url, data, checkout=args.checkout, http_mode=http_mode)
+    except (ValueError, httpx.InvalidURL) as exc:
+        parser.error(str(exc))
+    try:
         try:
-            validate_http_port(args.port, url)
+            server = create_server(client, host=args.host, port=args.port)
         except ValueError as exc:
             parser.error(str(exc))
-    client = InventoryClient(url, data, checkout=args.checkout, http_mode=http_mode)
-    try:
-        server = create_server(client, host=args.host, port=args.port)
         if http_mode:
-            run_http(server, data)
+            try:
+                run_http(server, data)
+            except HTTPListenError as exc:
+                parser.error(str(exc))
         else:
             server.run(transport='stdio')
     finally:

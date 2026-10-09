@@ -7,7 +7,7 @@ from functools import lru_cache
 
 from PIL import Image, ImageOps, ImageStat
 
-from attributes import schema_for
+from inventory.items.attribute_schema import schema_for
 
 THRESHOLD = 0.72
 WEIGHTS = {'name': 0.4, 'model': 0.35, 'photo': 0.25}

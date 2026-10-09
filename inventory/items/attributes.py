@@ -10,10 +10,7 @@ from inventory import _operations_impl as operations
 from inventory.commands import Command
 from inventory.errors import DomainError
 from inventory.values import now
-
-
-def _blank():
-    return {'capabilities': [], 'parameters': {}}
+from inventory.items.attribute_schema import empty_document
 
 
 def _item(conn, item_id):
@@ -28,7 +25,7 @@ def _item(conn, item_id):
 def _stored(conn, item_id):
     row = conn.execute('SELECT document, version FROM item_attributes WHERE item_id=?', (item_id,)).fetchone()
     if not row:
-        return _blank(), 0
+        return empty_document(), 0
     return json.loads(row['document']), row['version']
 
 
@@ -41,7 +38,7 @@ def _record(conn, item_id, before, after, reason):
 
 
 def _present(item, document, version, history_id=None):
-    from attributes import gap_report, mask_document
+    from inventory.items.attribute_schema import gap_report, mask_document
     payload = {
         'item_id': item['id'],
         'name': item['name'],
@@ -98,7 +95,7 @@ def replace_document(ctx, item_id, document, version, reason):
 
 
 def set_attributes(ctx, item_id, payload, *, reason):
-    from attributes import AttributesInvalid
+    from inventory.items.attribute_schema import AttributesInvalid
     version = payload.get('version')
     if type(version) is not int or version < 0:
         raise DomainError('invalid', '版本号无效')
@@ -106,7 +103,7 @@ def set_attributes(ctx, item_id, payload, *, reason):
     current, current_version = _stored(ctx.conn, item_id)
     operations._expect_version(current_version, version, '属性已被修改，请重新查看', strict=True)
     try:
-        from attributes import keep_masked_originals, normalize_document
+        from inventory.items.attribute_schema import keep_masked_originals, normalize_document
         document = keep_masked_originals(
             normalize_document(item['category'], payload.get('document'), item['model']), current)
     except AttributesInvalid as exc:
@@ -160,9 +157,9 @@ def revert_attributes(ctx, item_id, payload, *, reason, check_composite=False):
         assert_attribute_revert(ctx, item_id, history_id, current_version, restored_version)
     # Restore the recorded document, including an empty one. Deleting the row
     # would reuse version 1 and make the clear itself unrestorable.
-    restored = json.loads(history['before_json']) if history['before_json'] else _blank()
+    restored = json.loads(history['before_json']) if history['before_json'] else empty_document()
     if not isinstance(restored, dict):
-        restored = _blank()
+        restored = empty_document()
     new_id = _record(ctx.conn, item_id, current, restored, reason)
     stored = json.dumps(restored, ensure_ascii=False, sort_keys=True)
     updated = ctx.conn.execute(

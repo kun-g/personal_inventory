@@ -10,7 +10,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
 
-from attributes import CONSUMABLE_CATEGORY, consumable_traits
+from inventory.items.attribute_schema import CONSUMABLE_CATEGORY, consumable_traits
 from inventory import _operations_impl as operations
 from inventory.commands import Command
 from inventory.errors import DomainError

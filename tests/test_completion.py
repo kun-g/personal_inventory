@@ -266,13 +266,13 @@ def test_deleting_or_reordering_photos_reuses_assessments_without_inference(app,
     {'photos': [{'angle': 'front', 'label': '正面', 'tip': '拍全'}] * 2},
 ])
 def test_completion_schema_rejects_malformed_local_config_before_serving(raw):
-    from attributes import AttributesInvalid, _expand
+    from inventory.items.attribute_schema import AttributesInvalid, _expand
     with pytest.raises(AttributesInvalid, match='补全模式'):
         _expand({'completion': raw})
 
 
 def test_completion_field_titles_use_the_field_label(app, client, location, monkeypatch):
-    from attributes import SCHEMAS, _expand
+    from inventory.items.attribute_schema import SCHEMAS, _expand
     schema = _expand({'completion': {'fields': ['notes', 'model'], 'photos': []}})
     monkeypatch.setitem(SCHEMAS, '衣物/上装', schema)
     record = item(client, location)
