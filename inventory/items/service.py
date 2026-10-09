@@ -15,6 +15,28 @@ from inventory.quantities import quantity_value
 
 ITEM_FIELDS = frozenset(('name', 'location_id', 'quantity', 'precision', 'unit', 'category',
                          'model', 'condition', 'identity', 'notes', 'photos'))
+USAGE_LABELS = {'often': '常用', 'sometimes': '偶尔', 'rare': '很少', 'unused': '没用过'}
+USAGE_CODES = {code: code for code in USAGE_LABELS}
+USAGE_CODES.update({label: code for code, label in USAGE_LABELS.items()})
+
+
+def usage_code(value):
+    """Stored frequency. None clears it. Callers omit the key to leave the column alone."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in USAGE_CODES:
+        raise DomainError('invalid', '使用频率无效')
+    return USAGE_CODES[value]
+
+
+def usage_label(code):
+    return USAGE_LABELS.get(code)
+
+
+def ensure_usage_frequency(conn):
+    columns = {row['name'] for row in conn.execute('PRAGMA table_info(items)')}
+    if columns and 'usage_frequency' not in columns:
+        conn.execute('ALTER TABLE items ADD COLUMN usage_frequency TEXT')
 
 
 def item_dict(row):
@@ -53,10 +75,15 @@ def validate_item(ctx, b):
     unit = text(b.get('unit', '件'), 20)
     if not unit:
         raise DomainError('invalid', '请填写单位')
-    return dict(name=text(b.get('name', ''), 150) or '待识别物品', location_id=location,
-                quantity=quantity, precision=precision, unit=unit,
-                category=text(b.get('category', ''), 80), model=text(b.get('model', ''), 150),
-                condition=condition, identity=identity, notes=text(b.get('notes', ''), 5000), photos=json.dumps(photos))
+    fields = dict(name=text(b.get('name', ''), 150) or '待识别物品', location_id=location,
+                  quantity=quantity, precision=precision, unit=unit,
+                  category=text(b.get('category', ''), 80), model=text(b.get('model', ''), 150),
+                  condition=condition, identity=identity, notes=text(b.get('notes', ''), 5000),
+                  photos=json.dumps(photos))
+    # Absent key leaves the column alone, so older clients do not clear a frequency.
+    if 'usage_frequency' in b:
+        fields['usage_frequency'] = usage_code(b.get('usage_frequency'))
+    return fields
 
 
 def require_location(conn, location_id):
@@ -84,6 +111,30 @@ def _write(ctx, item_id, fields, *, before=None, reason):
     after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
     operations._record_history(ctx, item_id, item_dict(before) if before is not None else None, after, reason)
     return after
+
+
+def apply_item_changes(ctx, item, changes, *, reason):
+    """Edit one item inside the caller's operation. No nested receipt."""
+    payload = {**item, **changes}
+    fields = validate_item(ctx, payload)
+    before = ctx.conn.execute('SELECT * FROM items WHERE id=?', (item['id'],)).fetchone()
+    if before is None:
+        raise DomainError('not_found', '物品不存在')
+    operations._expect_version(before['version'], item.get('version'), '记录已被修改，请重新打开后编辑')
+    after = _write(ctx, before['id'], fields, before=before, reason=reason)
+    history_id = ctx.conn.execute(
+        'SELECT id FROM history WHERE item_id=? ORDER BY id DESC LIMIT 1', (item['id'],)).fetchone()['id']
+    return after, history_id
+
+
+def insert_item(ctx, item_id, payload, *, reason):
+    """Create one item inside the caller's operation. No nested receipt."""
+    fields = validate_item(ctx, payload)
+    if ctx.conn.execute('SELECT 1 FROM items WHERE id=?', (item_id,)).fetchone():
+        raise DomainError('id_taken', '该记录已经存在，请刷新查看')
+    if not json.loads(fields['photos']):
+        raise DomainError('invalid', '请先添加一张照片', details={'field': 'photos'})
+    return _write(ctx, item_id, fields, reason=reason)
 
 
 def create_candidate(ctx, row, batch_photos, *, reason):
@@ -132,7 +183,7 @@ class AgentCreateItem(CreateItem):
 
 class UpdateItem(Command):
     uuid_target = True
-    fields = ITEM_FIELDS | {'id', 'version', 'reason'}
+    fields = ITEM_FIELDS | {'id', 'version', 'reason', 'usage_frequency'}
     kind = 'edit'
     conflict = CreateItem.conflict
 
