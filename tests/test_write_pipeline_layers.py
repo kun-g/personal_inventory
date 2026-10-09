@@ -8,9 +8,14 @@ import pytest
 from inventory import operations
 
 ROOT = Path(__file__).resolve().parents[1]
-DOMAINS = {'items', 'locations', 'batches', 'showcase'}
+DOMAINS = {'items', 'locations', 'batches', 'showcase', 'projects'}
 OWNERS = {
-    'items': 'inventory/items/', 'locations': 'inventory/locations/',
+    'projects': 'inventory/projects/', 'stock_commitments': 'inventory/projects/',
+    'stock_movements': 'inventory/projects/', 'stock_consumption': 'inventory/projects/',
+    'project_schema': 'inventory/projects/', 'stock_item_events': 'inventory/items/',
+    'stock_transfers': 'inventory/items/',
+    'items': 'inventory/items/', 'item_attributes': 'inventory/items/',
+    'attribute_history': 'inventory/items/', 'locations': 'inventory/locations/',
     'batches': 'inventory/batches/', 'batch_feedback': 'inventory/batches/',
     'item_showcases': 'inventory/showcase/', 'showcase_candidates': 'inventory/showcase/',
     'history': 'inventory/_operations_impl.py', 'location_history': 'inventory/_operations_impl.py',
@@ -57,6 +62,7 @@ DDL = re.compile(r'\b(?P<kind>DROP\s+TABLE(?:\s+IF\s+EXISTS)?|ALTER\s+TABLE)\s*'
 # Existing additive startup migrations only; DROP/RENAME/other ALTER are never
 # allowed on protected tables, including inside their owning domain.
 SCHEMA_ADDITIONS = {
+    ('inventory/projects/service.py', 'initialize'): {'stock_movements'},
     ('batches.py', 'install'): {'batches'},
     ('inventory/locations/service.py', 'initialize'): {'locations'},
     ('inventory/migrations/audit.py', 'migrate'): {'history', 'location_history', 'showcase_history', 'operations'},
@@ -323,7 +329,7 @@ def test_receipt_comparison_and_candidate_id_rule_have_one_owner():
 
 
 def test_http_routes_cannot_notify_workers_and_all_mcp_tools_use_guard():
-    for filename in ('app.py', 'agent_api.py', 'locations.py', 'batches.py', 'item_showcase.py', 'recognition.py'):
+    for filename in ('app.py', 'agent_api.py', 'locations.py', 'batches.py', 'item_showcase.py', 'recognition.py', 'reservations.py'):
         tree = ast.parse((ROOT / filename).read_text())
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef) or not fn.decorator_list:

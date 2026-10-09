@@ -4,6 +4,7 @@ transaction_item is a temporary compatibility shim for the original kernel API;
 HTTP uses CreateItem/UpdateItem and CLI uses NormalizeCategory through apply.
 """
 import json
+from decimal import Decimal
 
 from inventory import _operations_impl as operations
 from inventory.commands import Command
@@ -65,6 +66,9 @@ def require_location(conn, location_id):
 
 def _write(ctx, item_id, fields, *, before=None, reason):
     conn = ctx.conn
+    if before is not None:
+        from inventory.projects.service import assert_item_edit
+        assert_item_edit(conn, before, {**dict(before), **fields})
     if 'location_id' in fields:
         require_location(conn, fields['location_id'])
     if before is None:
@@ -173,6 +177,7 @@ class RevertItem(Command):
         history = conn.execute('SELECT * FROM history WHERE id=? AND item_id=?', (history_id, item_id)).fetchone()
         if not history:
             raise DomainError('not_found', '该物品没有这条历史')
+        assert_item_revert(conn, current, history)
         if history['before_json'] is None:
             if history['actor'] != 'mcp':
                 raise DomainError('invalid', '仅支持撤销 agent 新建记录；其他记录请编辑状态')
@@ -243,3 +248,107 @@ def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次�
     if result.replayed and on_replay is not None:
         on_replay()
     return result
+
+
+def _record_stock_history(ctx, item_id, before, after, kind):
+    history_id = operations._record_history(ctx, item_id, before, after, ctx._audit_reason)
+    ctx.conn.execute('INSERT INTO stock_item_events(item_id,version,history_id,operation_id,actor,kind) VALUES(?,?,?,?,?,?)',
+                     (item_id, after['version'], history_id, ctx._operation_id, ctx.actor, kind))
+
+
+def change_stock_quantity(ctx, item, quantity, *, kind='project_stock'):
+    if item['quantity'] == quantity:
+        return item
+    try:
+        quantity_value(quantity)
+    except ValueError:
+        raise DomainError('invalid_quantity', '变动后的数量超出有效范围')
+    conn = ctx.conn
+    before = item_dict(item)
+    conn.execute('UPDATE items SET quantity=?, updated_at=?, version=version+1 WHERE id=?',
+                 (quantity, now(), item['id']))
+    after_row = conn.execute('SELECT * FROM items WHERE id=?', (item['id'],)).fetchone()
+    _record_stock_history(ctx, item['id'], before, item_dict(after_row), kind)
+    return after_row
+
+
+def assert_item_revert(conn, current, history):
+    """Field snapshots cannot reverse one side of a stock movement, even after settlement."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_item_events'").fetchone():
+        return
+    before = json.loads(history['before_json']) if history['before_json'] else None
+    event = conn.execute('SELECT MAX(version) FROM stock_item_events WHERE item_id=?',
+                         (current['id'],)).fetchone()[0]
+    if event is not None and (before is None or before.get('version', 0) < event):
+        raise DomainError('stock_committed', '这条历史跨过库存变动，请使用项目释放、归还或库存撤销；盘点请编辑并记录原因')
+
+
+class MoveStock(Command):
+    """Split unreserved exact stock into a new share in another physical location."""
+    uuid_target = True
+    kind = 'item.move'
+    fields = frozenset({'version', 'quantity', 'location_id', 'target_item_id', 'reason'})
+
+    def _execute(self, ctx):
+        from inventory.projects.service import (require_formal, positive_quantity, bucket_sum,
+                                                 subtract, load_item, availability)
+        operations._reason(ctx, self.payload.get('reason'))
+        conn, payload = ctx.conn, self.payload
+        source = load_item(conn, self.target)
+        operations._expect_version(source['version'], payload.get('version'), '物品已被修改，请重新查看',
+                                   strict=True, entity='item')
+        require_formal(source)
+        quantity = positive_quantity(payload.get('quantity'))
+        free = Decimal(str(source['quantity'])) - bucket_sum(conn, source['id'], 'reserved')
+        if Decimal(str(quantity)) > free:
+            raise DomainError('insufficient_available', '只能移动未预留的现存量', details=dict(available=float(free)))
+        location_id = identifier(payload.get('location_id'))
+        require_location(conn, location_id)
+        location = conn.execute('SELECT * FROM locations WHERE id=?', (location_id,)).fetchone()
+        if location['archived']:
+            raise DomainError('location_archived', '请选择未归档的目标位置')
+        if location_id == source['location_id']:
+            raise DomainError('same_location', '请选择不同的目标位置')
+        target_id = identifier(payload.get('target_item_id') or ctx._operation_id)
+        if conn.execute('SELECT 1 FROM items WHERE id=?', (target_id,)).fetchone():
+            raise DomainError('item_exists', '目标份额编号已存在')
+        target = dict(source)
+        target.update(id=target_id, location_id=location_id, quantity=quantity, version=1,
+                      source=None, created_at=now(), updated_at=now())
+        # inventory-sql: allow-dynamic items -- target keys copied from the fixed items schema
+        conn.execute(f'INSERT INTO items({",".join(target)}) VALUES({",".join("?" for _ in target)})',
+                     tuple(target.values()))
+        _record_stock_history(ctx, target_id, None, item_dict(target), 'item.move')
+        fresh = change_stock_quantity(ctx, source, subtract(source['quantity'], quantity), kind='item.move')
+        conn.execute('''INSERT INTO stock_transfers(operation_id,source_id,target_id,quantity,unit,actor,reason,created_at)
+                        VALUES(?,?,?,?,?,?,?,?)''',
+                     (ctx._operation_id, source['id'], target_id, quantity, source['unit'], ctx.actor, ctx._audit_reason, now()))
+        return dict(source=item_dict(fresh), target=item_dict(target),
+                    source_availability=availability(conn, fresh), target_availability=availability(conn, target))
+
+
+def initialize_stock(conn):
+    """Add physical-stock tables; project initialization controls the one-time upgrade."""
+    conn.execute('''CREATE TABLE IF NOT EXISTS stock_item_events(
+        item_id TEXT NOT NULL REFERENCES items(id), version INTEGER NOT NULL,
+        history_id INTEGER REFERENCES history(id), operation_id TEXT NOT NULL,
+        actor TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(item_id,version))''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS stock_transfers(
+        operation_id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES items(id),
+        target_id TEXT NOT NULL REFERENCES items(id), quantity REAL NOT NULL CHECK(quantity>0),
+        unit TEXT NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL)''')
+
+
+def backfill_stock_events(conn):
+    """Upgrade earlier project history once, linking events to the authoritative history rows."""
+    for movement in conn.execute('SELECT * FROM stock_movements WHERE item_id IS NOT NULL'):
+        before, after = json.loads(movement['before_json']), json.loads(movement['after_json'])
+        if before.get('quantity') != after.get('quantity'):
+            history = conn.execute('''SELECT id FROM history WHERE item_id=? AND
+                json_extract(after_json,'$.version')=? ORDER BY id LIMIT 1''',
+                (movement['item_id'], after['version'])).fetchone()
+            conn.execute('''INSERT INTO stock_item_events(item_id,version,history_id,operation_id,actor,kind)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(item_id,version) DO UPDATE SET
+                history_id=COALESCE(stock_item_events.history_id,excluded.history_id),actor=excluded.actor''',
+                (movement['item_id'], after['version'], history['id'] if history else None,
+                 movement['operation_id'], movement['actor'], 'project_stock'))
