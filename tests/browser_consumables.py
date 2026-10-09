@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 from datetime import date, timedelta
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import sync_playwright, expect
@@ -20,7 +21,9 @@ with tempfile.TemporaryDirectory() as temp:
     client.post('/api/login', headers=H, json={'password': 'browser-test'})
     loc = client.post('/api/locations', headers=H, json=dict(id=uid(), code='A01', name='合成耗材盒')).json
     item = make(client, loc['id'], name='PLA 测试耗材 <script>')
-    attrs(client, item, **remaining(moisture_proof='是', expires_on=(date.today()+timedelta(days=5)).isoformat()))
+    observed = (date.today()-timedelta(days=2)).isoformat()
+    with patch('inventory.items.attributes.now', return_value=observed+'T12:00:00Z'):
+        attrs(client, item, **remaining(moisture_proof='是', expires_on=(date.today()+timedelta(days=5)).isoformat()))
     server = make_server('127.0.0.1', 0, app, threaded=True)
     assert server.server_port != 8765
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -39,8 +42,10 @@ with tempfile.TemporaryDirectory() as temp:
             expect(page.locator('#view-consumables')).to_be_visible()
             expect(page.locator('#consumables-list')).to_contain_text('PLA 测试耗材 <script>')
             expect(page.locator('#consumables-list')).to_contain_text('打印前先烘干')
-            expect(page.locator('#consumables-list')).to_contain_text('估计还能用 25 天')
+            expect(page.locator('#consumables-list')).to_contain_text('估计还能用 23 天')
             expect(page.locator('#consumables-list')).to_contain_text('分类默认速度')
+            expect(page.locator('#consumables-list')).to_contain_text('约 0.46 卷')
+            expect(page.locator('#consumables-list')).to_contain_text('上次记录 '+observed+'：0.5 卷')
             for mode in ('restock', 'expiry', 'moisture'):
                 page.locator('#consumables-filter').select_option(mode)
                 expect(page.locator('#consumables-list')).to_contain_text('PLA 测试耗材')

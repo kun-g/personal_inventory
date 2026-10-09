@@ -97,7 +97,7 @@ def test_dynamic_expiry_defaults_more_remaining_means_earlier_reminder(client, l
     attrs(client, item, 1, **remaining(3, unit='瓶', expires_on=expiry))
     assert row(client, item)['remind_on'] < data['remind_on']
     attrs(client, item, 2, **remaining(0.1, unit='瓶', expires_on=expiry))
-    assert 'expiring' not in row(client, item)['status']
+    assert 'expiring' in row(client, item)['status']  # six days plus the 14-day buffer
     assert row(client, item)['remaining_days'] == 6
 
 
@@ -116,7 +116,7 @@ def test_fallback_window_expired_empty_and_rounding(client, location):
     assert 'expiring' in row(client, solder)['status']
     attrs(client, solder, 1, **remaining(0, expires_on=date.today().isoformat()))
     assert row(client, solder)['remaining_days'] == 0
-    assert 'expiring' not in row(client, solder)['status']
+    assert 'expiring' in row(client, solder)['status']
 
 
 def test_desiccant_thirty_days_and_filters(client, location):
@@ -131,8 +131,7 @@ def test_desiccant_thirty_days_and_filters(client, location):
         assert len(listing(client, filter='moisture')['items']) == int(due)
     assert listing(client, filter='restock')['items'] == []
     assert listing(client, filter='expiry')['items'] == []
-    assert len(listing(client, category='电子工具与耗材')['items']) == 1
-    assert listing(client, category='书籍')['items'] == []
+    assert client.get('/api/consumables', query_string={'category': '耗材'}).status_code == 400
 
 
 def test_only_present_consumable_category_is_tracked(client, location):
@@ -264,13 +263,14 @@ def test_rate_uses_attribute_observations_ignoring_metadata_and_restock(app, cli
         result = list_consumables(conn, mode='all', today=date(2026, 10, 9))['items'][0]
         assert result['consumption_rate'] == pytest.approx(0.2)
         assert result['rate_source'] == 'history' and result['rate_sample_days'] == 20
-        assert result['remaining_days'] == 25 and 'expiring' in result['status']
-        # A same-day correction isn't counted as another consumption interval.
+        assert result['remaining_days'] == 17 and 'expiring' in result['status']
+        assert result['quantity'] == pytest.approx(3.4) and result['observed_quantity'] == 5
+        # A same-day correction replaces the old endpoint instead of retaining its rate.
         monkeypatch.setattr('inventory.items.attributes.now', lambda: '2026-10-01T13:00:00Z')
         apply(Context(conn), ConsumableAction(action_payload('record_remaining', version, quantity=0.2, precision='estimate', unit='瓶'), target=item['id']))
         result = list_consumables(conn, mode='all', today=date(2026, 10, 9))['items'][0]
-        assert result['consumption_rate'] == pytest.approx(0.2)
-        assert result['remaining_days'] == 1 and 'expiring' not in result['status']
+        assert result['consumption_rate'] == pytest.approx(0.44)
+        assert result['remaining_days'] == 0 and 'expiring' not in result['status']
 
 
 @pytest.mark.parametrize('first,second,days', [(remaining(5), remaining(3), 6),
@@ -337,6 +337,8 @@ def test_mcp_actions_lost_response_and_new_key(app, client, location):
         retry = await invoke('update_consumable', **fields, request_key='count-1')
         assert retry['replayed'] and retry['result']['version'] == 2
         assert retry['result']['document']['parameters']['remaining_quantity']['source'] == 'record'
+        assert retry['result']['document']['parameters']['remaining_unit']['source'] == 'record'
+        assert retry['result']['document']['parameters']['remaining_unit']['confidence'] == 'inferred'
         another = await invoke('update_consumable', **fields, request_key='count-2')
         assert not another['replayed'] and another['result']['version'] == 3
         restock = await invoke('update_consumable', **{**fields, 'action': 'restock', 'quantity': 2}, request_key='restock-1')
@@ -402,3 +404,280 @@ def test_rate_calendar_days_match_local_reminder_calendar(app, client, location,
         else:
             os.environ['TZ'] = old_timezone
         time.tzset()
+
+
+def set_clock(monkeypatch, day):
+    monkeypatch.setattr('inventory.items.attributes.now', lambda: day + 'T12:00:00Z')
+
+
+def dated_action(app, item, monkeypatch, day, action='record_remaining', version=1, **fields):
+    set_clock(monkeypatch, day)
+    with app.app_context():
+        return apply(Context(app.db()), ConsumableAction(action_payload(action, version, **fields), target=item['id']))
+
+
+def on_date(app, day):
+    with app.app_context():
+        return list_consumables(app.db(), mode='all', today=date.fromisoformat(day))['items'][0]
+
+
+@pytest.mark.parametrize('name,unit,quantity,buffer', [('焊锡', '卷', 0.5, 7), ('树脂', '瓶', 0.5, 14)])
+def test_expiry_buffer_triggers_on_reminder_day(app, client, location, monkeypatch, name, unit, quantity, buffer):
+    set_clock(monkeypatch, '2026-10-01')
+    item = make(client, location, name=name)
+    expiry = date(2026, 10, 1) + timedelta(days=30 + buffer)
+    attrs(client, item, **remaining(quantity, unit=unit, expires_on=expiry.isoformat()))
+    result = on_date(app, '2026-10-01')
+    assert result['remaining_days'] == 30
+    assert result['runs_out_on'] < result['expires_on']  # buffer still matters before expected expiry
+    assert result['remind_on'] == '2026-10-01'
+    assert 'expiring' in result['status']
+    attrs(client, item, 1, **remaining(quantity, unit=unit, expires_on=(expiry + timedelta(days=1)).isoformat()))
+    assert 'expiring' not in on_date(app, '2026-10-01')['status']
+
+
+def test_projected_remaining_ages_without_writes_or_moving_deadline(app, client, location, monkeypatch):
+    set_clock(monkeypatch, '2026-10-01')
+    item = make(client, location)
+    attrs(client, item, **{**remaining(0.5, precision='exact'), 'restock_threshold': '少于 0.4 卷'})
+    first = on_date(app, '2026-10-01')
+    later = on_date(app, '2026-10-11')
+    depleted = on_date(app, '2026-11-10')
+    assert first['quantity'] == 0.5 and first['precision'] == 'exact' and not first['projected']
+    assert 'low' not in first['status']
+    assert later['quantity'] == pytest.approx(1/3) and later['precision'] == 'estimate' and later['projected']
+    assert later['remaining_days'] == 20 and 'low' in later['status']
+    assert first['runs_out_on'] == later['runs_out_on'] == depleted['runs_out_on'] == '2026-10-31'
+    assert depleted['quantity'] == 0 and depleted['remaining_days'] == 0
+    assert later['observed_quantity'] == 0.5 and later['observed_on'] == '2026-10-01'
+    assert later['observed_precision'] == 'exact'
+    saved = client.get(f'/api/items/{item["id"]}/attributes').json
+    assert saved['version'] == 1 and len(saved['history']) == 1
+    assert saved['document']['parameters']['remaining_quantity']['value'] == '0.5'
+    assert client.get(f'/api/items/{item["id"]}').json['quantity'] == 1
+
+
+def test_no_speed_does_not_invent_daily_usage(app, client, location, monkeypatch):
+    set_clock(monkeypatch, '2026-10-01')
+    item = make(client, location, name='无默认速度耗材')
+    attrs(client, item, **remaining(2))
+    result = on_date(app, '2026-10-20')
+    assert result['quantity'] == 2 and not result['projected']
+    assert result['runs_out_on'] is None and result['rate_source'] == 'unavailable'
+
+
+def test_revert_removes_bad_observation_and_can_redo_branch(app, client, location, monkeypatch):
+    set_clock(monkeypatch, '2026-10-01')
+    item = make(client, location, name='树脂')
+    attrs(client, item, **remaining(2, unit='瓶', expires_on='2026-10-25'))
+    original = on_date(app, '2026-10-09')
+    mistaken = dated_action(app, item, monkeypatch, '2026-10-08', quantity=0.1, precision='estimate', unit='瓶')
+    bad = on_date(app, '2026-10-09')
+    assert bad['rate_source'] == 'history' and 'expiring' not in bad['status']
+    with app.app_context():
+        reverted = apply(Context(app.db()), RevertAttributes(dict(operation_id=uid(), version=2,
+                         history_id=mistaken['history_id'], reason='撤销误记'), target=item['id']))
+    restored = on_date(app, '2026-10-09')
+    assert restored['rate_source'] == 'default' and restored['remaining_days'] == 112
+    assert restored['observed_on'] == '2026-10-01'
+    for key in ('quantity', 'consumption_rate', 'runs_out_on', 'status'):
+        assert restored[key] == original[key]
+    with app.app_context():
+        apply(Context(app.db()), RevertAttributes(dict(operation_id=uid(), version=3,
+              history_id=reverted['history_id'], reason='恢复先前记录'), target=item['id']))
+    redone = on_date(app, '2026-10-09')
+    assert redone['rate_source'] == 'history' and redone['quantity'] == bad['quantity']
+
+
+def test_revert_older_edit_removes_later_overwritten_observations(app, client, location, monkeypatch):
+    set_clock(monkeypatch, '2026-09-01')
+    item = make(client, location, name='树脂')
+    attrs(client, item, **remaining(5, unit='瓶'))
+    first = dated_action(app, item, monkeypatch, '2026-09-11', quantity=4, precision='estimate', unit='瓶')
+    dated_action(app, item, monkeypatch, '2026-09-21', version=2, quantity=2, precision='estimate', unit='瓶')
+    set_clock(monkeypatch, '2026-10-01')
+    with app.app_context():
+        apply(Context(app.db()), RevertAttributes(dict(operation_id=uid(), version=3,
+              history_id=first['history_id'], reason='撤销错误分支'), target=item['id']))
+    result = on_date(app, '2026-10-01')
+    assert result['rate_source'] == 'default' and result['observed_on'] == '2026-09-01'
+    assert result['observed_quantity'] == 5 and result['quantity'] == pytest.approx(4.5)
+
+
+def test_same_day_correction_replaces_bad_endpoint(app, client, location, monkeypatch):
+    set_clock(monkeypatch, '2026-10-01')
+    item = make(client, location, name='树脂')
+    attrs(client, item, **remaining(2, unit='瓶', expires_on='2026-10-25'))
+    dated_action(app, item, monkeypatch, '2026-10-08', quantity=0.1, precision='estimate', unit='瓶')
+    assert on_date(app, '2026-10-09')['rate_source'] == 'history'
+    corrected = dated_action(app, item, monkeypatch, '2026-10-08', version=2,
+                             quantity=2, precision='estimate', unit='瓶')
+    result = on_date(app, '2026-10-09')
+    assert result['rate_source'] == 'default' and result['observed_on'] == '2026-10-08'
+    assert result['remaining_days'] == 119 and 'expiring' in result['status']
+    with app.app_context():
+        apply(Context(app.db()), RevertAttributes(dict(operation_id=uid(), version=3,
+              history_id=corrected['history_id'], reason='撤销更正'), target=item['id']))
+    assert on_date(app, '2026-10-09')['rate_source'] == 'history'
+
+
+@pytest.mark.parametrize('explicit,expected_days,expected_rate', [(True, 10, 0.2), (False, 40, 0.05)])
+def test_same_quantity_observation_differs_from_metadata_edit(app, client, location, monkeypatch, explicit, expected_days, expected_rate):
+    set_clock(monkeypatch, '2026-09-01')
+    item = make(client, location, name='树脂')
+    fields = remaining(5, unit='瓶', expires_on='2026-11-30')
+    attrs(client, item, **fields)
+    if explicit:
+        dated_action(app, item, monkeypatch, '2026-10-01', quantity=5, precision='estimate', unit='瓶')
+    else:
+        set_clock(monkeypatch, '2026-10-01')
+        attrs(client, item, 1, **{**fields, 'moisture_proof': '是'})
+    dated_action(app, item, monkeypatch, '2026-10-11', version=2, quantity=3, precision='estimate', unit='瓶')
+    result = on_date(app, '2026-10-11')
+    assert result['rate_sample_days'] == expected_days
+    assert result['consumption_rate'] == pytest.approx(expected_rate)
+    assert ('expiring' in result['status']) is not explicit
+
+
+def test_repeated_identical_action_with_new_key_refreshes_observation_date(app, client, location, monkeypatch):
+    set_clock(monkeypatch, '2026-09-01')
+    item = make(client, location, name='树脂')
+    attrs(client, item, **remaining(5, unit='瓶'))
+    first = dated_action(app, item, monkeypatch, '2026-09-10', quantity=5, precision='estimate', unit='瓶')
+    second = dated_action(app, item, monkeypatch, '2026-10-01', version=2,
+                          quantity=5, precision='estimate', unit='瓶')
+    assert first['document'] == second['document']  # cannot infer intention from document differences
+    assert on_date(app, '2026-10-01')['observed_on'] == '2026-10-01'
+    dated_action(app, item, monkeypatch, '2026-10-11', version=3, quantity=3, precision='estimate', unit='瓶')
+    assert on_date(app, '2026-10-11')['consumption_rate'] == pytest.approx(0.2)
+
+
+def test_frequent_observations_accumulate_to_seven_days(app, client, location, monkeypatch):
+    set_clock(monkeypatch, '2026-10-01')
+    item = make(client, location, name='树脂')
+    attrs(client, item, **remaining(10, unit='瓶'))
+    for offset in range(1, 15):
+        day = (date(2026, 10, 1) + timedelta(days=offset)).isoformat()
+        dated_action(app, item, monkeypatch, day, version=offset,
+                     quantity=10-offset*0.2, precision='estimate', unit='瓶')
+        result = on_date(app, day)
+        assert result['rate_source'] == ('default' if offset < 7 else 'history')
+        if offset >= 7:
+            assert result['consumption_rate'] == pytest.approx(0.2)
+            assert result['rate_sample_days'] == (7 if offset < 14 else 14)
+
+
+@pytest.mark.parametrize('baseline', [None, 0])
+def test_restock_positive_total_even_when_previous_amount_unknown(app, client, location, baseline):
+    item = make(client, location)
+    if baseline is None:
+        attrs(client, item, remaining_precision='unknown', remaining_unit='卷')
+    else:
+        attrs(client, item, **remaining(baseline))
+    with app.app_context():
+        with pytest.raises(DomainError, match='大于 0'):
+            apply(Context(app.db()), ConsumableAction(action_payload('restock', quantity=0,
+                  precision='estimate', unit='卷'), target=item['id']))
+        assert app.db().execute('SELECT version FROM item_attributes').fetchone()[0] == 1
+
+
+@pytest.mark.parametrize('prefix', ['/api', '/api/agent'])
+@pytest.mark.parametrize('operation', ['missing', None, 'bad'])
+def test_http_actions_require_explicit_uuid_operation_id(client, location, prefix, operation):
+    item = make(client, location)
+    attrs(client, item, **remaining(moisture_proof='是'))
+    body = action_payload('replace_desiccant')
+    if operation == 'missing':
+        del body['operation_id']
+    else:
+        body['operation_id'] = operation
+    response = client.post(f'{prefix}/consumables/{item["id"]}/actions', headers=H, json=body)
+    assert response.status_code == 400 and response.json['code'] == 'invalid'
+    assert client.get(f'/api/items/{item["id"]}/attributes').json['version'] == 1
+
+
+def test_actions_preserve_item_and_project_with_both_reserved_and_held(app, client, location):
+    from test_reservations import create_project, move, current_item
+    item = make(client, location, quantity=10, condition='usable')
+    attrs(client, item, **remaining(moisture_proof='是'))
+    project = create_project(client)
+    held = move(client, project, 'checkout', item, 2, disposition='hold')
+    assert held.status_code == 200
+    reserved = move(client, held.json['project'], 'reserve', current_item(client, item), 2)
+    assert reserved.status_code == 200
+    item_before = client.get(f'/api/items/{item["id"]}').json
+    history_before = client.get(f'/api/items/{item["id"]}/history').json
+    project_before = client.get(f'/api/projects/{project["id"]}').json
+    assert item_before['availability']['held'] == item_before['availability']['reserved'] == 2
+    for version, action, fields in [(1, 'record_remaining', dict(quantity=0.2, precision='estimate', unit='卷')),
+                                    (2, 'restock', dict(quantity=2, precision='estimate', unit='卷')),
+                                    (3, 'replace_desiccant', {})]:
+        with app.app_context():
+            apply(Context(app.db()), ConsumableAction(action_payload(action, version, **fields), target=item['id']))
+        assert client.get(f'/api/items/{item["id"]}').json == item_before
+        assert client.get(f'/api/items/{item["id"]}/history').json == history_before
+        assert client.get(f'/api/projects/{project["id"]}').json == project_before
+
+
+def test_restock_compares_to_aged_amount_not_old_observation(app, client, location, monkeypatch):
+    observed = (date.today() - timedelta(days=30)).isoformat()
+    set_clock(monkeypatch, observed)
+    item = make(client, location)
+    attrs(client, item, **remaining(1))  # 0.5 remains today at the default rate
+    set_clock(monkeypatch, date.today().isoformat())
+    with app.app_context():
+        saved = apply(Context(app.db()), ConsumableAction(action_payload('restock', quantity=0.75,
+                      precision='estimate', unit='卷'), target=item['id']))
+    assert saved['document']['parameters']['remaining_quantity']['value'] == '0.75'
+    assert row(client, item)['quantity'] == 0.75
+    assert row(client, item)['rate_source'] == 'default'  # restock isn't a usage segment
+
+
+def test_legacy_revert_receipt_uses_unique_before_snapshot(app, client, location, monkeypatch):
+    set_clock(monkeypatch, '2026-10-01')
+    item = make(client, location, name='树脂')
+    attrs(client, item, **remaining(2, unit='瓶', expires_on='2026-10-25'))
+    mistaken = dated_action(app, item, monkeypatch, '2026-10-08', quantity=0.1, precision='estimate', unit='瓶')
+    with app.app_context():
+        conn = app.db()
+        op = uid()
+        apply(Context(conn), RevertAttributes(dict(operation_id=op, version=2,
+              history_id=mistaken['history_id'], reason='撤销误记'), target=item['id']))
+        conn.execute("UPDATE operations SET result=json_remove(result,'$.reverted_history_id') WHERE id=?", (op,))
+        conn.commit()
+    result = on_date(app, '2026-10-09')
+    assert result['rate_source'] == 'default' and result['observed_on'] == '2026-10-01'
+    assert 'expiring' in result['status']
+
+
+def test_mcp_restock_replaces_unit_provenance_but_keeps_other_facts(app, client, location):
+    item = make(client, location)
+    attrs(client, item, **remaining())
+    with app.app_context():
+        result = apply(Context(app.db(), actor='mcp'), ConsumableAction(action_payload('restock',
+                       quantity=2, precision='estimate', unit='卷'), target=item['id']))
+    facts = result['document']['parameters']
+    assert facts['remaining_unit']['value'] == '卷'
+    assert (facts['remaining_unit']['source'], facts['remaining_unit']['confidence']) == ('record', 'inferred')
+    assert (facts['restock_threshold']['source'], facts['restock_threshold']['confidence']) == ('user', 'confirmed')
+
+
+def test_ambiguous_legacy_revert_does_not_invent_observation_date(app, client, location, monkeypatch):
+    set_clock(monkeypatch, '2026-10-01')
+    item = make(client, location, name='树脂')
+    attrs(client, item, **remaining(2, unit='瓶'))
+    attrs(client, item, 1, **remaining(2, unit='瓶'))
+    mistaken = dated_action(app, item, monkeypatch, '2026-10-08', version=2,
+                            quantity=0.1, precision='estimate', unit='瓶')
+    with app.app_context():
+        conn = app.db()
+        op = uid()
+        apply(Context(conn), RevertAttributes(dict(operation_id=op, version=3,
+              history_id=mistaken['history_id'], reason='撤销误记'), target=item['id']))
+        conn.execute("UPDATE operations SET result=json_remove(result,'$.reverted_history_id') WHERE id=?", (op,))
+        conn.commit()
+    for day in ('2026-10-09', '2026-10-19'):
+        result = on_date(app, day)
+        assert result['observed_on'] is None and result['runs_out_on'] is None
+        assert result['rate_source'] == 'default' and result['quantity'] == 2
+        assert not result['projected']

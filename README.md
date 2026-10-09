@@ -305,7 +305,7 @@ MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delet
 
 「库存 → 补货清单」查看补货、临期和干燥剂待办，可跳转物品详情核对属性。完整卡片与购物清单交互留给前端选型。耗材余量、阈值、有效期、防潮及干燥剂更换日期都存入 #32 的耗材属性，不解析备注，不修改项目库存数量。
 
-`GET /api/consumables` / MCP `list_consumables` 支持 `filter=attention/all/restock/expiry/moisture`，显示预计可用天数和速度来源。有相隔至少 7 天的有效余量变化时估算历史速度，否则先用名称和单位匹配的默认值；不能估计时才用 `days` 临期窗口（默认 30）。防潮按上次更换干燥剂满 30 天提醒，卡片固定提示「打印前先烘干」。
+`GET /api/consumables` / MCP `list_consumables` 支持 `filter=attention/all/restock/expiry/moisture`，显示预计可用天数和速度来源。有效余量下降段累积满 7 天时估算历史速度，否则先用名称和单位匹配的默认值；同日更正和撤销会修正观测序列，重复记录相同余量仍保留日期。当前估计量随距上次观测的天数递减，用完日固定，临期包含缓冲天数；不能估计时才用 `days` 临期窗口（默认 30）。防潮按上次更换干燥剂满 30 天提醒，卡片固定提示「打印前先烘干」。
 
 `POST /api/consumables/<id>/actions`（及 agent 别名）/ MCP `update_consumable` 支持 `record_remaining`、`restock`、`replace_desiccant`。前两种填写变更后的总余量与精度、单位，后一种记录今天；全部经过 `inventory.operations.apply`，检查属性版本并保存幂等回执和历史。阈值/有效期用既有属性编辑，撤销用 `revert_change(entity=attributes)`。买前仍用 `search_items` 查重。
 

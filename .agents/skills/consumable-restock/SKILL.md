@@ -19,12 +19,12 @@ description: "有物库存耗材助理：设置补货阈值与有效期、记录
 
 ## 余量、补货、干燥剂
 
-1. 读取 `list_consumables(filter="all")` 或 `get_item_attributes`，以属性中的余量、精度、单位为准。库存 `quantity` 是独立份额数量，不能拿它替代耗材余量。
+1. 读取 `list_consumables(filter="all")` 或 `get_item_attributes`，区分清单中随时间推算的 quantity 与 observed_quantity/observed_on；属性保存上次观测原值，推算不会自动写回。库存 `quantity` 是独立份额数量，不能拿它替代耗材余量。
 2. 用 `update_consumable` 传动作：
    - 用户给出新余量：`record_remaining`，quantity 为变更后的总量；整卷、半瓶用 estimate，数清用 exact，未知用 unknown + null。
    - 用户明确补货：`restock`，填写补货后的总余量，不把购入量直接当总量；无法确定总量或单位时询问。
    - 用户说已换干燥剂：`replace_desiccant`，服务器记录今天，满 30 天再提醒。
-3. 提供 reason 和非空 request_key。工具保留其他参数、自动读取属性版本；报告新的属性版本与 history_id。需要撤销时用 `revert_change(entity="attributes")`。
+3. 提供 reason 和非空 request_key。余量和补货动作把余量、精度、单位一起写成 record/inferred，即使单位文字未变也会替换原来的 user/confirmed 来源；其他参数保留，工具自动读取属性版本。报告新的属性版本与 history_id，需要撤销时用 `revert_change(entity="attributes")`。
 
 已有余量是估计时，推算新的余量仍保留估计精度。余量未知时不做虚假的精确减法。补货不自动改有效期；新旧批次有效期不同时先核对该条目能否代表它们。
 

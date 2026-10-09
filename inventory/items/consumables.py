@@ -79,17 +79,23 @@ class ConsumableAction(Command):
                 except ValueError:
                     raise DomainError('invalid', '余量必须是 0–1000000000 的有限数值') from None
             if action == 'restock':
+                if quantity <= 0:
+                    raise DomainError('invalid', '补货后的总余量必须大于 0')
                 if traits['unit'] and unit != traits['unit']:
                     raise DomainError('invalid', '补货单位需与原余量单位一致；更正单位请记录余量')
-                if traits['quantity'] is not None and quantity <= traits['quantity']:
-                    raise DomainError('invalid', '请填写补货后的总余量，需大于原余量')
+                observations = _observations(_histories(ctx.conn, self.target)[self.target])
+                rate, _, _ = _rate(item, traits, observations)
+                current_q, _, _ = _estimate(current, observations, rate, date.today())
+                if current_q is not None and Decimal(str(quantity)) <= current_q:
+                    raise DomainError('invalid', '请填写补货后的总余量，需大于当前估计余量')
             parameters['remaining_precision'] = fact(precision)
             parameters['remaining_unit'] = fact(unit)
             if quantity is None:
                 parameters.pop('remaining_quantity', None)
             else:
                 parameters['remaining_quantity'] = fact(str(quantity))
-        return replace_document(ctx, self.target, document, version, self.payload.get('reason'))
+        return {**replace_document(ctx, self.target, document, version, self.payload.get('reason')),
+                'consumable_action': action}
 
 
 def _observation(document):
@@ -97,30 +103,64 @@ def _observation(document):
     return traits['quantity'], traits['precision'], traits['unit']
 
 
-def _rate(item, traits, history):
-    """Only adjacent amount observations at least seven calendar days apart count.
+def _observations(history):
+    """Reconstruct the effective observation branch, including undo/redo.
 
-    Metadata-only edits do not reset the interval. Increases, unit switches and
-    unknown observations break a segment; they are never interpreted as usage.
+    Receipts identify explicit same-value observations and revert targets. Each
+    revert restores the timeline before its target, just as it restores that
+    attribute document. Same-day corrections replace that day's observation.
     """
-    previous = None
+    active, states_before, processed = [], {}, []
+    for row in history:
+        states_before[row['id']] = active[:]
+        before = json.loads(row['before_json']) if row['before_json'] else None
+        after = json.loads(row['after_json']) if row['after_json'] else None
+        if row['operation_kind'] == 'attributes_revert':
+            target = row['reverted_history_id']
+            if target is None:
+                # Pre-F6 receipts have no target: only a unique matching snapshot
+                # proves the old branch; ambiguous legacy data starts afresh.
+                matches = [entry['id'] for entry in processed
+                           if (json.loads(entry['before_json']) if entry['before_json'] else None) == after]
+                target = matches[0] if len(matches) == 1 else None
+            active = states_before.get(target, [])[:]
+        elif (row['consumable_action'] in ('record_remaining', 'restock')
+              or _observation(after) != _observation(before)):
+            stamp = datetime.fromisoformat(row['created_at'].replace('Z', '+00:00')).astimezone().date()
+            restocked = row['consumable_action'] == 'restock'
+            if active and active[-1][0] == stamp:
+                restocked = restocked or active[-1][2]
+                active = active[:-1]
+            active.append((stamp, _observation(after), restocked))
+        processed.append(row)
+    return active
+
+
+def _rate(item, traits, observations):
+    """Accumulate frequent observations until a seven-day segment is available.
+
+    An unchanged baseline is a fresh observation. Partial declines retain their
+    anchor; replenishment, unit switches and unknown amounts reset it.
+    """
+    anchor = previous = None
     used = Decimal(0)
     elapsed = 0
-    for row in history:
-        observation = _observation(json.loads(row['after_json']) if row['after_json'] else None)
-        if previous and observation == previous[1]:
-            continue
-        # History stamps are UTC; reminders use the server's local calendar.
-        stamp = datetime.fromisoformat(row['created_at'].replace('Z', '+00:00')).astimezone().date()
-        if previous:
-            prior_date, (prior_q, prior_precision, prior_unit) = previous
-            q, precision, unit = observation
-            days = (stamp - prior_date).days
-            if (days >= 7 and prior_q is not None and q is not None and prior_q > q
-                    and prior_unit == unit == traits['unit']):
-                used += Decimal(str(prior_q)) - Decimal(str(q))
-                elapsed += days
-        previous = stamp, observation
+    for stamp, observation, restocked in observations:
+        q, _, unit = observation
+        if (restocked or previous is None or q is None or previous[1][0] is None
+                or unit != previous[1][2] or q > previous[1][0]):
+            anchor = (stamp, observation)
+        else:
+            days = (stamp - anchor[0]).days
+            start_q = anchor[1][0]
+            if q == start_q:
+                anchor = (stamp, observation)
+            elif days >= 7:
+                if unit == traits['unit']:
+                    used += Decimal(str(start_q)) - Decimal(str(q))
+                    elapsed += days
+                anchor = (stamp, observation)
+        previous = (stamp, observation)
     if elapsed and used > 0:
         return used / elapsed, 'history', elapsed
     for names, units, duration in DEFAULT_RATES:
@@ -135,9 +175,25 @@ def _shift(day, days):
     return date.fromordinal(ordinal).isoformat() if 1 <= ordinal <= date.max.toordinal() else None
 
 
+def _estimate(document, observations, rate, today):
+    observed_q, _, _ = _observation(document)
+    observed_on = (observations[-1][0] if observations and observations[-1][1] == _observation(document)
+                   else None)
+    age = max(0, (today - observed_on).days) if observed_on else 0
+    projected = rate is not None and observed_q is not None and age > 0
+    q = (max(Decimal(0), Decimal(str(observed_q)) - rate * age) if projected else
+         Decimal(str(observed_q)) if observed_q is not None else None)
+    return q, observed_on, projected
+
+
 def _profile(item, document, version, history, horizon, today):
     traits = consumable_traits(document)
-    q, precision, unit = traits['quantity'], traits['precision'], traits['unit']
+    observed_q, precision, unit = traits['quantity'], traits['precision'], traits['unit']
+    observations = _observations(history)
+    rate, rate_source, rate_days = _rate(item, traits, observations)
+    q, observed_on, projected = _estimate(document, observations, rate, today)
+    if projected:
+        precision = 'estimate'
     threshold = traits['threshold']
     status, reasons = [], []
     if threshold is None:
@@ -149,14 +205,17 @@ def _profile(item, document, version, history, horizon, today):
     elif threshold['unit'] != unit:
         status.append('unit_mismatch')
         reasons.append(f"阈值单位 {threshold['unit']} 与余量单位 {unit} 不一致")
-    elif q < threshold['quantity'] or threshold['operator'] == '<=' and q == threshold['quantity']:
+    elif (q < Decimal(str(threshold['quantity'])) or
+          threshold['operator'] == '<=' and q == Decimal(str(threshold['quantity']))):
         status.append('low')
         comparison = '低于' if threshold['operator'] == '<' else '不超过'
-        reasons.append(f"{'估计' if precision == 'estimate' else ''}余量 {q:g} {unit}，{comparison}阈值 {threshold['quantity']:g} {threshold['unit']}")
-    rate, rate_source, rate_days = _rate(item, traits, history)
+        reasons.append(f"{'估计' if precision == 'estimate' else ''}余量 {q:.6g} {unit}，{comparison}阈值 {threshold['quantity']:g} {threshold['unit']}")
     remaining_days = (int((Decimal(str(q)) / rate).to_integral_value(rounding=ROUND_HALF_UP))
                       if rate is not None and q is not None else None)
-    runs_out_on = _shift(today, remaining_days) if remaining_days is not None else None
+    # Anchor the deadline to the last observation, including after depletion.
+    total_days = (int((Decimal(str(observed_q)) / rate).to_integral_value(rounding=ROUND_HALF_UP))
+                  if rate is not None and observed_q is not None else None)
+    runs_out_on = _shift(observed_on, total_days) if observed_on and total_days is not None else None
     expires_on = traits['expires_on']
     days_left = (date.fromisoformat(expires_on) - today).days if expires_on else None
     buffer_days = 14 if any(word in item['name'] for word in ('胶', '树脂', '电池')) else 7
@@ -169,9 +228,9 @@ def _profile(item, document, version, history, horizon, today):
             reasons.append(f'有效期 {expires_on} 已过期 {-days_left} 天')
         elif remaining_days is not None:
             remind_on = _shift(date.fromisoformat(expires_on), -remaining_days - buffer_days)
-            if remaining_days > days_left and days_left - remaining_days - buffer_days <= 0:
+            if days_left - remaining_days - buffer_days <= 0:
                 status.append('expiring')
-                reasons.append(f'估计还可用 {remaining_days} 天，按当前速度到有效期 {expires_on} 用不完')
+                reasons.append(f'估计还可用 {remaining_days} 天，已到有效期 {expires_on} 前的提醒日（含 {buffer_days} 天缓冲）')
         else:
             remind_on = _shift(date.fromisoformat(expires_on), -horizon)
             reasons.append(f'余量未知或没有消耗速度，按 {horizon} 天窗口')
@@ -189,6 +248,9 @@ def _profile(item, document, version, history, horizon, today):
         'id': item['id'], 'name': item['name'], 'category': item['category'],
         'location_id': item['location_id'], 'location': item['location'] or '',
         'version': version, **traits, 'damp_sensitive': damp,
+        'quantity': float(q) if q is not None else None, 'precision': precision,
+        'observed_quantity': observed_q, 'observed_precision': traits['precision'],
+        'observed_on': observed_on.isoformat() if observed_on else None, 'projected': projected,
         'status': status or ['ok'], 'needs': [NEEDS[code] for code in status],
         'reason': '；'.join(reasons) or '余量达标', 'attention': bool(status),
         'consumption_rate': float(rate) if rate is not None else None,
@@ -200,24 +262,34 @@ def _profile(item, document, version, history, horizon, today):
     }
 
 
-def list_consumables(conn, *, horizon=30, mode='attention', category='', today=None):
+def _histories(conn, item_id=None):
+    histories = defaultdict(list)
+    for row in conn.execute('''SELECT h.*, o.kind AS operation_kind,
+                                      json_extract(o.result,'$.consumable_action') AS consumable_action,
+                                      json_extract(o.result,'$.reverted_history_id') AS reverted_history_id
+                               FROM attribute_history h JOIN items i ON i.id=h.item_id
+                               LEFT JOIN operations o ON o.item_id=h.item_id
+                                 AND o.kind IN ('attributes','attributes_revert','consumables.action')
+                                 AND json_extract(o.result,'$.history_id')=h.id
+                               WHERE i.category=? AND (? IS NULL OR h.item_id=?) ORDER BY h.id''',
+                            (CONSUMABLE_CATEGORY, item_id, item_id)):
+        histories[row['item_id']].append(row)
+    return histories
+
+
+def list_consumables(conn, *, horizon=30, mode='attention', today=None):
     if type(horizon) is not int or not 1 <= horizon <= 365:
         raise DomainError('invalid', 'days 必须是 1–365 的整数')
     if mode not in ('attention', 'all', 'restock', 'expiry', 'moisture'):
         raise DomainError('invalid', 'filter 只能是 attention、all、restock、expiry 或 moisture')
     today = today or date.today()
-    histories = defaultdict(list)
-    for row in conn.execute('''SELECT h.* FROM attribute_history h JOIN items i ON i.id=h.item_id
-                               WHERE i.category=? ORDER BY h.created_at,h.id''', (CONSUMABLE_CATEGORY,)):
-        histories[row['item_id']].append(row)
+    histories = _histories(conn)
     tracked = []
     for item in conn.execute('''SELECT i.*, l.name AS location, a.document, a.version AS attribute_version
                                FROM items i LEFT JOIN item_attributes a ON a.item_id=i.id
                                LEFT JOIN locations l ON l.id=i.location_id
                                WHERE i.category=? AND i.condition NOT IN ('disposed','incoming')''',
                              (CONSUMABLE_CATEGORY,)):
-        if category and category.casefold() not in item['category'].casefold():
-            continue
         tracked.append(_profile(item, json.loads(item['document']) if item['document'] else None,
                                item['attribute_version'] or 0, histories[item['id']], horizon, today))
     tracked.sort(key=lambda row: (not row['attention'], min((list(NEEDS).index(s) for s in row['status'] if s in NEEDS), default=len(NEEDS)), row['name'].casefold()))

@@ -85,7 +85,7 @@
 | POST | `/api/items/<id>/attributes/revert` | 恢复属性历史的 before。不修改物品字段，也不按当前分类重验 |
 | POST | `/api/agent/items/<id>/attributes/revert` | 同上，原因自动带 `[agent]` |
 
-相同操作编号和命令返回当时的回执，并带 `X-Inventory-Replayed: true`。编号被拿去写别的内容，或版本不符，返回 409。回执不含历史列表。
+相同操作编号和命令返回当时的回执，并带 `X-Inventory-Replayed: true`。编号被拿去写别的内容，或版本不符，返回 409。回执不含历史列表；属性撤销回执附 `reverted_history_id`，耗材据此排除被撤回的余量观测，没有新增数据库列。
 
 MCP 沿用 `get_item_attributes`、`search_attributes`、`set_item_attributes`。`set_item_attributes` 必须提供 `request_key`，同一次重试复用，新的修改换新值。撤销沿用 `revert_change`，`entity=attributes`。模式也可以读资源 `inventory://attribute-schemas`。
 

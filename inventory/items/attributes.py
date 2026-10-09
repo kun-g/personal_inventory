@@ -156,4 +156,4 @@ class RevertAttributes(Command):
             (stored, version + 1, now(), self.target, version))
         if updated.rowcount != 1:
             raise DomainError('version_conflict', '属性已被修改，请重新查看', details={'current': current_version})
-        return _present(item, restored, version + 1, new_id)
+        return {**_present(item, restored, version + 1, new_id), 'reverted_history_id': history_id}
