@@ -1,6 +1,7 @@
 """Real Streamable HTTP clients against CLI processes and temporary inventory only."""
 import base64
 from contextlib import asynccontextmanager
+import errno
 import io
 import json
 import os
@@ -23,7 +24,7 @@ from werkzeug.serving import make_server
 
 from app import create_app
 from inventory_mcp import InventoryClient, InventoryError, ROOT, create_server, local_photo
-from inventory_mcp_http import HTTP_MAX_BODY_BYTES, MCP_PORT, run_http, write_token
+from inventory_mcp_http import HTTPListenError, HTTP_MAX_BODY_BYTES, MCP_PORT, run_http, write_token
 
 
 @pytest.fixture
@@ -253,11 +254,11 @@ def test_token_replaces_symlink_and_insecure_file_without_exposing_secret(tmp_pa
 def test_duplicate_start_preserves_running_servers_token(tmp_path, monkeypatch):
     listener = MagicMock()
     listener.__enter__.return_value = listener
-    listener.bind.side_effect = OSError('Address already in use')
+    listener.bind.side_effect = OSError(errno.EADDRINUSE, 'Address already in use')
     monkeypatch.setattr('inventory_mcp_http.socket.socket', lambda *args: listener)
     token, path = write_token(tmp_path, '127.0.0.1', MCP_PORT)
     server = SimpleNamespace(settings=SimpleNamespace(host='127.0.0.1', port=MCP_PORT))
-    with pytest.raises(OSError):
+    with pytest.raises(HTTPListenError, match='端口已被占用'):
         run_http(server, tmp_path)
     assert path.read_text().strip() == token
 

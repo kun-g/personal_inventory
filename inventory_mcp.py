@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from attributes import public_schemas
 from inventory.actors import reason_for_actor
-from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, MCP_HOSTS, MCP_PORT,
+from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, HTTPListenError, MCP_HOSTS, MCP_PORT,
                                 run_http, validate_http_listener)
 
 ROOT = Path(__file__).resolve().parent
@@ -302,9 +302,15 @@ class InventoryClient:
         self.http_lock = threading.RLock()
         self.auth_generation = 0
 
-    def close(self):
-        with self.http_lock:
+    def close(self, timeout=5):
+        if not self.http_lock.acquire(timeout=timeout):
+            print('库存 HTTP 客户端仍有请求占用，关闭等待超时；连接将在进程退出时回收', file=sys.stderr)
+            return False
+        try:
             self.http.close()
+            return True
+        finally:
+            self.http_lock.release()
 
     def _request(self, method, path, **kwargs):
         try:
@@ -412,12 +418,15 @@ class InventoryClient:
         else:
             raw = decoded if decoded is not None else await anyio.to_thread.run_sync(
                 decode_photo, source.base64, abandon_on_cancel=True)
-        checked_photo(raw)
-        if expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash:
-            raise InventoryError('照片在读取后发生变化，请重新调用')
         endpoint = '/api/photos' if origin == 'user' else '/api/showcase/photos/' + origin
-        response = await anyio.to_thread.run_sync(lambda: self.request('POST', endpoint,
-            files={'photo': ('photo', raw, 'application/octet-stream')}), abandon_on_cancel=True)
+
+        def send_photo():
+            checked_photo(raw)
+            if expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash:
+                raise InventoryError('照片在读取后发生变化，请重新调用')
+            return self.request('POST', endpoint, files={'photo': ('photo', raw, 'application/octet-stream')})
+
+        response = await anyio.to_thread.run_sync(send_photo, abandon_on_cancel=True)
         self.check(response)
         return response.json()['id']
 
@@ -1070,7 +1079,10 @@ def main():
         except ValueError as exc:
             parser.error(str(exc))
         if http_mode:
-            run_http(server, data)
+            try:
+                run_http(server, data)
+            except HTTPListenError as exc:
+                parser.error(str(exc))
         else:
             server.run(transport='stdio')
     finally:

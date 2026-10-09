@@ -1,10 +1,13 @@
 """Local HTTP transport: private startup credential and a bounded SDK request body."""
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+import errno
+import fcntl
 import hmac
 import os
 from pathlib import Path
 import secrets
 import socket
+import stat
 import sys
 import tempfile
 from urllib.parse import urlsplit
@@ -38,10 +41,22 @@ def validate_http_port(port, backend_url):
 def validate_http_listener(host, port, backend_url=None):
     if host not in MCP_HOSTS:
         raise ValueError('MCP 只允许监听 127.0.0.1 或 ::1')
-    if not isinstance(port, int) or not 1 <= port <= 65535:
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError('MCP 监听端口必须在 1–65535 之间')
     if backend_url is not None:
         validate_http_port(port, backend_url)
+
+
+@contextmanager
+def _token_lock(target):
+    # Keep this empty lock file: unlinking it could split waiters across inodes.
+    fd = os.open(target.with_suffix('.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'r+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def write_token(data_dir, host, port):
@@ -55,10 +70,33 @@ def write_token(data_dir, host, port):
         with os.fdopen(fd, 'w') as stream:
             os.fchmod(stream.fileno(), 0o600)
             stream.write(token + '\n')
-        os.replace(temporary, target)
+        with _token_lock(target):
+            os.replace(temporary, target)
     finally:
         Path(temporary).unlink(missing_ok=True)
     return token, target
+
+
+def remove_token(path, token):
+    """Check ownership and unlink under the same interprocess lock as publication."""
+    with _token_lock(path):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:  # A replacement symlink is not ours.
+                return
+            raise
+        with os.fdopen(fd, 'rb') as stream:
+            expected = (token + '\n').encode('ascii')
+            if (stat.S_ISREG(os.fstat(stream.fileno()).st_mode)
+                    and hmac.compare_digest(stream.read(len(expected) + 1), expected)):
+                path.unlink()
+
+
+class HTTPListenError(RuntimeError):
+    pass
 
 
 class LocalHTTP:
@@ -105,19 +143,18 @@ def run_http(mcp, data_dir):
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if family == socket.AF_INET6:
             listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-        listener.bind((host, port))
-        listener.listen()
+        try:
+            listener.bind((host, port))
+            listener.listen()
+        except OSError as exc:
+            authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+            detail = ('端口已被占用；请停止已有服务或选择其他 --port' if exc.errno == errno.EADDRINUSE
+                      else f'监听失败（{exc.strerror or "系统拒绝绑定"}）；请检查地址和端口')
+            raise HTTPListenError(f'MCP HTTP 无法监听 {authority}：{detail}') from None
         token, path = write_token(data_dir, host, port)
-        owned_file = path.stat()
 
         def cleanup_token():
-            # A replacement belongs to a newer start; never remove its credential.
-            try:
-                current = path.lstat()
-                if (current.st_dev, current.st_ino) == (owned_file.st_dev, owned_file.st_ino):
-                    path.unlink()
-            except FileNotFoundError:
-                pass
+            remove_token(path, token)
 
         try:
             print(f'MCP HTTP bearer token 文件（0600，每次启动更新）：{path}', file=sys.stderr)

@@ -2,11 +2,16 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+import errno
 import hashlib
+import multiprocessing
+from pathlib import Path
 import socket
+import stat
 import threading
+import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import anyio
 import httpx
@@ -71,6 +76,79 @@ def test_shutdown_preserves_replacement_token(startup, tmp_path, replacement):
         assert path.is_symlink()
 
 
+def _paused_token_cleanup(path, token, checked, resume):
+    original_unlink = Path.unlink
+
+    def unlink(candidate, *args, **kwargs):
+        if candidate == path:
+            checked.set()  # Ownership matched; stop immediately before deletion.
+            assert resume.wait(10), 'parent did not release cleanup'
+        return original_unlink(candidate, *args, **kwargs)
+
+    with patch.object(Path, 'unlink', unlink):
+        transport.remove_token(path, token)
+
+
+def _contending_token_writer(data_dir, result):
+    original_flock = transport.fcntl.flock
+
+    def flock(file, operation):
+        if operation == transport.fcntl.LOCK_EX:
+            # Report actual lock contention, rather than infer it from a sleep.
+            try:
+                original_flock(file, operation | transport.fcntl.LOCK_NB)
+            except BlockingIOError:
+                result.put('blocked')
+            else:
+                result.put('acquired-before-cleanup')
+                return
+        original_flock(file, operation)
+
+    with patch.object(transport.fcntl, 'flock', flock):
+        token, _ = transport.write_token(data_dir, '127.0.0.1', transport.MCP_PORT)
+        result.put(token)
+
+
+def test_token_publication_waits_for_ownership_check_and_deletion(tmp_path):
+    token, path = transport.write_token(tmp_path, '127.0.0.1', transport.MCP_PORT)
+    ctx = multiprocessing.get_context('spawn')
+    checked, resume, result = ctx.Event(), ctx.Event(), ctx.Queue()
+    cleaner = ctx.Process(target=_paused_token_cleanup, args=(path, token, checked, resume))
+    writer = ctx.Process(target=_contending_token_writer, args=(tmp_path, result))
+    processes = []
+    try:
+        cleaner.start()
+        processes.append(cleaner)
+        assert checked.wait(10)
+        writer.start()
+        processes.append(writer)
+        assert result.get(timeout=10) == 'blocked'
+        assert path.read_text().strip() == token
+        resume.set()
+        new_token = result.get(timeout=10)
+        for process in processes:
+            process.join(10)
+            assert process.exitcode == 0
+        assert new_token != token
+        assert path.read_text().strip() == new_token
+        # A repeated shutdown callback must preserve the newly published token too.
+        transport.remove_token(path, token)
+        assert path.read_text().strip() == new_token
+        transport.remove_token(path, new_token)
+        assert not path.exists()
+        lock_path = path.with_suffix('.lock')
+        assert lock_path.read_bytes() == b''
+        assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600
+    finally:
+        resume.set()
+        for process in processes:
+            process.join(5)
+            if process.is_alive():
+                process.terminate()
+                process.join(5)
+        result.close()
+
+
 def test_lifespan_cleans_token_before_uvicorn_returns(startup, tmp_path, monkeypatch):
     mcp, _, server, path, app = startup
     events = []
@@ -110,7 +188,8 @@ def test_listener_reuse_is_disabled_on_macos(startup, tmp_path, monkeypatch, pla
 
 
 @pytest.mark.parametrize('host,port', [('0.0.0.0', 8760), ('localhost', 8760),
-                                       ('127.0.0.1', 0), ('::1', 65536)])
+                                       ('127.0.0.1', 0), ('::1', 65536),
+                                       ('127.0.0.1', True), ('::1', False)])
 def test_both_server_entrypoints_reject_invalid_listener_before_socket(tmp_path, monkeypatch, host, port):
     open_socket = Mock(side_effect=AssertionError('must validate before opening socket'))
     monkeypatch.setattr(transport.socket, 'socket', open_socket)
@@ -123,6 +202,25 @@ def test_both_server_entrypoints_reject_invalid_listener_before_socket(tmp_path,
     assert str(created.value) == str(started.value)
     open_socket.assert_not_called()
     assert not list(tmp_path.glob('*.token'))
+
+
+@pytest.mark.parametrize('failure', [errno.EADDRINUSE, errno.EACCES])
+def test_cli_bind_failure_is_friendly_and_preserves_existing_token(startup, tmp_path, monkeypatch, capsys, failure):
+    _, listener, server, path, _ = startup
+    token, _ = transport.write_token(tmp_path, '127.0.0.1', transport.MCP_PORT)
+    listener.bind.side_effect = OSError(failure, 'mock bind failure')
+    monkeypatch.setenv('INVENTORY_URL', 'http://127.0.0.1:8877')
+    monkeypatch.setenv('INVENTORY_DATA', str(tmp_path))
+    monkeypatch.setattr('sys.argv', ['inventory_mcp.py', '--transport', 'streamable-http'])
+    with pytest.raises(SystemExit) as error:
+        adapter.main()
+    assert error.value.code == 2
+    message = capsys.readouterr().err
+    assert 'MCP HTTP 无法监听 127.0.0.1:8760' in message
+    assert ('端口已被占用' if failure == errno.EADDRINUSE else '请检查地址和端口') in message
+    assert 'Traceback' not in message and token not in message
+    assert path.read_text().strip() == token
+    server.run.assert_not_called()
 
 
 @pytest.mark.parametrize('url', ['http://localhost:bad', 'http://localhost:65536',
@@ -178,6 +276,13 @@ def test_base64_decoded_once_in_worker_and_preserves_fingerprint(tmp_path, monke
     calls, requests, fingerprints = [], [], []
     entered, release = threading.Event(), threading.Event()
     real_decode = adapter.decode_photo
+    real_sha256 = hashlib.sha256
+
+    def sha256(value=b'', *args, **kwargs):
+        if value == raw:
+            assert threading.get_ident() != main_thread, 'photo digest blocked the event loop'
+        return real_sha256(value, *args, **kwargs)
+    monkeypatch.setattr(adapter.hashlib, 'sha256', sha256)
 
     def decode(value):
         assert threading.get_ident() != main_thread
@@ -231,7 +336,7 @@ def test_base64_decoded_once_in_worker_and_preserves_fingerprint(tmp_path, monke
         anyio.run(workflow)
         assert calls == [encoded]
         if tool != 'upload':
-            assert fingerprints == [[{'sha256': hashlib.sha256(raw).hexdigest()}]]
+            assert fingerprints == [[{'sha256': real_sha256(raw).hexdigest()}]]
         writes = [request for request in requests if request.method == 'POST']
         assert len(writes) == (1 if tool == 'upload' else 0 if replay else 2)
     finally:
@@ -248,12 +353,18 @@ def test_shared_client_serializes_requests_auth_and_close(tmp_path, second_actio
 
     class ObservedLock:
         def __enter__(self):
+            self.acquire()
+
+        def acquire(self, **kwargs):
             if blocking_thread is not None and threading.get_ident() != blocking_thread:
                 waiting.set()
-            lock.acquire()
+            return lock.acquire(**kwargs)
+
+        def release(self):
+            lock.release()
 
         def __exit__(self, *args):
-            lock.release()
+            self.release()
 
     def handler(request):
         nonlocal blocking_thread
@@ -289,6 +400,40 @@ def test_shared_client_serializes_requests_auth_and_close(tmp_path, second_actio
             following.result(timeout=3)
         assert calls == ['/blocking'] + ([] if second_action == 'close' else
                                         ['/api/session'] if second_action == 'login' else ['/second'])
+    finally:
+        release.set()
+        client.close()
+
+
+def test_close_times_out_while_abandoned_request_holds_lock(tmp_path, capsys):
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def handler(request):
+        entered.set()
+        assert release.wait(5), 'test did not release abandoned worker'
+        finished.set()
+        return httpx.Response(200, json={})
+
+    client = adapter.InventoryClient('http://inventory.test', tmp_path, httpx.MockTransport(handler))
+    client.authenticated = True
+
+    async def workflow():
+        with pytest.raises(TimeoutError):
+            with anyio.fail_after(0.1):
+                await anyio.to_thread.run_sync(lambda: client.request('GET', '/slow'), abandon_on_cancel=True)
+        assert entered.is_set() and not finished.is_set()
+        before = time.monotonic()
+        assert client.close(timeout=0.02) is False
+        assert time.monotonic() - before < 0.5
+        assert not client.http.is_closed
+        release.set()
+        assert await anyio.to_thread.run_sync(finished.wait, 2)
+        assert client.close() is True
+        assert client.http.is_closed
+
+    try:
+        anyio.run(workflow)
+        assert '关闭等待超时' in capsys.readouterr().err
     finally:
         release.set()
         client.close()
