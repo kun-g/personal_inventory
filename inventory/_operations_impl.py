@@ -58,9 +58,12 @@ def _reason(ctx, value, *, default=None, message='请填写修改原因'):
     return ctx._audit_reason
 
 
-def _expect_version(actual, expected, message, *, strict=False, code='version_conflict'):
+def _expect_version(actual, expected, message, *, strict=False, code='version_conflict', entity=None):
     if (strict and type(expected) is not int) or expected != actual:
-        raise DomainError(code, message, details={'current': actual})
+        details = {'current': actual}
+        if entity is not None:
+            details['entity'] = entity
+        raise DomainError(code, message, details=details)
 
 
 def _record_history(ctx, target, before, after, reason, *, table='history', kind=None, version=None):
@@ -117,3 +120,24 @@ def apply(ctx, command):
         ctx._pending.clear()
         ctx._operation_id = None
         ctx._audit_reason = None
+
+
+def _upgrade_project_audit(conn):
+    """One-time project upgrade; receipt/audit SQL stays owned by this module.
+
+    Old raw-payload project receipts scoped by item now scope by project. Their
+    payload hashes and original result snapshots stay intact for normal replay.
+    """
+    conn.execute('''UPDATE operations SET item_id=json_extract(result,'$.project.id')
+                    WHERE kind='project_stock' AND payload_hash NOT LIKE 'v2:%'
+                    AND json_extract(result,'$.project.id') IS NOT NULL''')
+    conn.execute('''UPDATE operations SET
+        actor=COALESCE(actor,(SELECT actor FROM stock_movements WHERE operation_id=operations.id),
+                             (SELECT actor FROM stock_transfers WHERE operation_id=operations.id)),
+        reason=COALESCE(reason,(SELECT reason FROM stock_movements WHERE operation_id=operations.id),
+                               (SELECT reason FROM stock_transfers WHERE operation_id=operations.id))
+        WHERE kind IN ('project_create','project_stock','item.move')''')
+    conn.execute('''UPDATE history SET
+        actor=(SELECT actor FROM stock_item_events WHERE history_id=history.id),
+        operation_id=(SELECT operation_id FROM stock_item_events WHERE history_id=history.id)
+        WHERE operation_id IS NULL AND id IN (SELECT history_id FROM stock_item_events)''')

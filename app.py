@@ -278,6 +278,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_batches(app, validate_item, item_dict, now)
     from agent_api import install as install_agent_api
     install_agent_api(app, transaction_item, validate_item, item_dict, body, now)
+    from reservations import install as install_reservations
+    install_reservations(app, body)
     from showcase_processing import install as install_showcase_processing
     install_showcase_processing(app)
     from item_showcase import install as install_item_showcase

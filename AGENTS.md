@@ -8,3 +8,5 @@
 - **验证记录**：每个 issue 或 PR 在 `docs/validation/` 新建自己的文件，不再追加 `docs/validation.md`，见 [docs/validation/README.md](docs/validation/README.md)。
 - **真实库存**：主 checkout 的 `data/` 是真实库存。worktree 里的 agent 只连自己的端口（`.inventory.env`）或临时数据目录，不得连接 `127.0.0.1:8765`。写入真实库存前先备份。
 - **隐私**：`data/`、`artifacts/` 和原始视频都不进 Git。用户已同意照片和视频发送给云端模型处理。
+
+- **项目库存**：修改预留、领用、归还、消耗或部分移动时，读 [inventory/projects/AGENTS.md](inventory/projects/AGENTS.md)。项目命令与 MoveStock 均经 `inventory.operations.apply`；普通物品编辑和撤销保留领域守卫。
