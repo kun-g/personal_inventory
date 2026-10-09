@@ -156,12 +156,12 @@ def install(app):
         return job
 
     def enqueue(item_id, retry=False):
-        conn = app.db()
-        with conn:
-            conn.execute('BEGIN IMMEDIATE')
-            job = enqueue_in_transaction(conn, item_id, retry)
-        wake.set()
-        return job
+        from inventory.context import Context
+        from inventory.items.service import QueueRecognition
+        from inventory.operations import apply
+        ctx = Context(app.db(), enqueue_recognition=enqueue_in_transaction,
+                      notifications={'recognition': wake.set})
+        return apply(ctx, QueueRecognition({'retry': retry}, target=item_id)).value
 
     def public(job):
         value = dict(job)

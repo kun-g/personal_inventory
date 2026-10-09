@@ -1,26 +1,54 @@
-# inventory/ 领域服务层
+# inventory/ 领域内核
 
-网页（`app.py` 等）、MCP（经 HTTP）、命令行（`manage.py`）共用的领域规则。方案见 [docs/architecture/target.md](../docs/architecture/target.md)。
+改写操作前读 [target.md §2.5–2.6](../docs/architecture/target.md)、[ADR 0002](../docs/architecture/adr/0002-write-operation-pipeline.md)。当前完成内核骨架和统一写管线；任务 runner、版本化迁移 runner、全量路由拆分仍是后续步骤。
 
-## 当前状态（Issue #13 第 3 步原型）
+## 写入口
 
-只有内核骨架和 `items` 的写入；其余领域仍在根目录的 `app.py`、`batches.py`、`recognition.py`、`agent_api.py`。
+```python
+from inventory.context import Context
+from inventory.items.service import UpdateItem
+from inventory.operations import apply
 
-| 文件 | 负责 |
+result = apply(ctx, UpdateItem(payload))
+# result.value 是首次提交时的结果；result.replayed 表示已有回执。
+```
+
+| 接口 | 隐藏的规则 |
 | --- | --- |
-| `errors.py` | `DomainError(code, message, details=)` 与错误码表（HTTP 状态、重试提示） |
-| `db.py` | `connect()`、`immediate(conn)`（`BEGIN IMMEDIATE`，异常回滚） |
-| `values.py` | `now()`、`identifier()`、`text()` |
-| `operations.py` | 回执查询与写入、`payload_digest`、`record_history` |
-| `items/service.py` | `item_dict`、`transaction_item`（新建、编辑） |
+| `operations.apply(ctx, command)` | 锁与回滚、回执查询/比较/写入、旧 kind/原始哈希兼容、审计 metadata、提交后通知 |
+| 领域 `Command` 类型 | 固定字段白名单、目标、版本要求、校验、写入、历史快照；入口传意图，不传 SQL 或回调 |
+| `Context` | 连接、actor 和应用启动时装配的照片/任务/展示图依赖；HTTP 在 `operation_http.context()` 集中装配，CLI 直接创建 |
+| `Result.value / replayed / status` | 原响应内容、是否重放、兼容状态码；暂时兼容 dict，HTTP 用 `operation_http.response` 输出重放头 |
 
-旧导入路径保留转发：`app.transaction_item`、`app.item_dict`、`app.identifier`、`app.text`、`app.now`、`operation_receipts.replay`。新代码直接从 `inventory` 导入。
+命令类型定义在 `items/service.py`、`batches/service.py`、`locations/service.py`、`showcase/service.py`。`commands.Command.fields` 是本步的固定字段 schema；完整 Pydantic/OpenAPI 契约属于后续迁移。新哈希只包含 schema 接受的字段，不包含 operation_id；存量未带 `v2:` 的哈希仍按原请求体匹配。回执命中先于当前资源、版本、照片校验，返回历史快照，不重新执行或通知。
 
-## 规则
+调用方只调 `apply`；`_find_receipt`、`_save_receipt`、`_reason`、`_expect_version`、`_record_history` 是内核实现。同一命令的领域组合通过 service 的公开函数完成，例如批次用 `items.create_candidate` 写物品；事务一直由最外层 apply 持有。
 
-- 本目录不导入 `flask`、`werkzeug` 或任何入口模块；`tests/test_layers.py` 检查。
-- 新写操作用 `immediate(conn)` 包住，并通过 `operations.find_receipt` / `save_receipt` / `record_history` 处理回执与历史，不再手写 `INSERT INTO operations`。
-- 已有回执 kind（`create`、`edit`、`batch_commit`、`agent_collect`、`agent_commit`、`revert`、`recognition`）不改名；新 kind 用 `领域.动作`。
-- 新错误抛 `DomainError`，不用 `abort`。错误码只用 `errors.ERRORS` 里的；需要新码时先改表。HTTP 响应的 `error` 仍是中文说明，`code`、`retry`、`details` 是新增字段。
-- 写事务里不做模型调用或其他慢 I/O。
-- 服务层测试放在 `tests/test_inventory_kernel.py` 一类文件里，直接调函数，不经 HTTP。
+新增写操作：
+
+1. 在对应 service 声明 Command 子类，列出固定 `fields`、kind、目标和需要保留的响应状态。存量 kind 保持原名，新 kind 用 `领域.动作`。
+2. 在 `_execute` 内调用领域校验；版本和历史用内核 helper，后台通知用 `ctx._notify(kind)` 登记。apply 成功提交后自动通知。
+3. HTTP 入口构造命令并调用 apply/response；CLI 设置 actor=`cli`。actor 支持 web/mcp/cli/worker，原因前缀统一在 `actors.py`，不要在路由拼接。
+4. 新增直接调用 apply 的行为测试，跑 `tests/test_write_pipeline_layers.py`。已有入口只调用公开函数；跨领域只导入对方 service 的公开函数。
+
+## 存量兼容与迁移边界
+
+- `migrations/audit.py` 仅追加 history/location_history/showcase_history 的 actor、operation_id，以及 operations 的 actor、reason。旧 history 根据原前缀回填 actor，撤销按 actor 判断；新记录保留可见 `[agent]` 前缀以兼容现有客户端。
+- `operations`、history 的写入格式只有内核一份。不依赖 Flask/werkzeug，不导入入口模块。`test_layers.py` 与 `test_write_pipeline_layers.py` 自动检查。
+- 保留现有 locations/showcase 建表与启动初始化行为；后台领取/运行/恢复仍在根目录 worker。依赖测试只对 `batches.install/run_one/run_feedback` 的旧任务状态 SQL 保留例外，HTTP 批次写操作均已迁入 apply。
+- Obsidian 导入经过 apply 的锁与回滚，领域 SQL 已迁入内核；它保持原先按 source 去重、不增加逐件 history/回执的行为。新增导入审计属于后续行为变更。本次指定的 normalize 使用 `NormalizeCategory`，有版本、history、回执及 cli actor。
+- 测试只用临时数据；worktree 不连接 127.0.0.1:8765。
+
+## 转发删除条件
+
+| 转发 | 删除条件 |
+| --- | --- |
+| `app.transaction_item` | 在途分支与旧调用方迁到 CreateItem/UpdateItem 后删除；当前 HTTP 路由仍经它以保持既有拦截点 |
+| `items.transaction_item` | 原型调用方迁到命令后删除；仅此兼容入口仍接受预校验字段和 on_replay，不用于新的入口 |
+| `app.item_dict/identifier/text/now/require_location`、`items.__init__` | 旧导入方迁到 inventory 后删除 |
+| `manage.transaction_item` | normalize 的旧拦截点迁完后删除；内部固定调用 NormalizeCategory，actor 为 cli |
+| 根 `quantities.py`、`batches` 候选归一函数导入 | 下游导入全部迁到 inventory 后删除；实现只有内核一份 |
+| `recognition.enqueue_in_transaction` 和 app 挂载依赖 | 统一 jobs runner 后删除；新入口用 RequestRecognition/QueueRecognition，提交与唤醒由 apply 完成 |
+| `operation_http.py` 与展示图只读 projection 回调 | 第 9 步拆路由/查询层时迁入正式 web adapter；本步只迁写管线 |
+
+`operation_receipts.py` 已删除；没有仍需回执 helper 的入口。

@@ -1,5 +1,6 @@
 """Local stdio / Streamable HTTP MCP adapter, backed exclusively by Flask HTTP APIs."""
 import argparse
+from contextvars import ContextVar
 import base64
 from functools import partial, wraps
 import hashlib
@@ -24,6 +25,8 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from inventory.actors import reason_for_actor
 
 from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, MCP_HOSTS, MCP_PORT,
                                 run_http, validate_http_port)
@@ -102,7 +105,7 @@ def configuration(checkout=ROOT, environ=None):
     return url.rstrip('/'), data.resolve()
 
 
-def local_photo(path, checkout=ROOT, require_allowlist=False):
+def _local_photo_path(path, checkout=ROOT, require_allowlist=False):
     path = Path(path).expanduser()
     if not path.is_absolute():
         raise InventoryError('照片路径必须为绝对路径')
@@ -119,6 +122,20 @@ def local_photo(path, checkout=ROOT, require_allowlist=False):
                 raise InventoryError('照片不在 INVENTORY_PHOTO_DIRS 允许目录内')
         if not stat.S_ISREG(os.stat(path).st_mode):
             raise InventoryError('照片路径必须是普通文件')
+        return path
+    except OSError:
+        raise InventoryError('本地照片无法读取；路径必须是可读的普通文件') from None
+
+
+_source_policy = ContextVar('inventory_photo_source_policy', default=None)
+
+
+def local_photo(path, checkout=ROOT, require_allowlist=False):
+    policy = _source_policy.get()
+    if policy is not None:
+        checkout, require_allowlist = policy
+    path = _local_photo_path(path, checkout, require_allowlist)
+    try:
         # Nonblocking open + descriptor check also protects against replacement by a FIFO.
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, 'rb') as stream:
@@ -203,11 +220,26 @@ class PhotoSource(BaseModel):
         return self
 
 
+def _guard_photo_sources(value, checkout, http_mode):
+    if isinstance(value, PhotoSource):
+        if http_mode and value.photo_id is not None:
+            raise InventoryError('HTTP 照片来源不接受 photo_id；请使用 base64 或 URL')
+        if value.path is not None:
+            _local_photo_path(value.path, checkout, http_mode)
+    elif isinstance(value, dict):
+        for nested in value.values():
+            _guard_photo_sources(nested, checkout, http_mode)
+    elif isinstance(value, (list, tuple)):
+        for nested in value:
+            _guard_photo_sources(nested, checkout, http_mode)
+
+
 def reason_text(reason, limit=220):
     reason = reason.strip()
     if not reason:
         raise InventoryError('请说明修改原因')
-    reason = reason if reason.startswith('[agent] ') else '[agent] ' + reason
+    # Preserve pre-pipeline MCP operation fingerprints and receipt recovery.
+    reason = reason_for_actor(reason, 'mcp')
     if len(reason) > limit:
         raise InventoryError(f'含 [agent] 前缀的原因最多 {limit} 字')
     return reason
@@ -255,7 +287,7 @@ class InventoryClient:
         self.http_mode = http_mode
         self.http = httpx.Client(base_url=self.url, timeout=45, trust_env=False,
                                  follow_redirects=False, transport=transport,
-                                 headers={'X-Inventory-Client': 'web', 'Origin': self.url})
+                                 headers={'X-Inventory-Client': 'web', 'X-Inventory-Actor': 'mcp', 'Origin': self.url})
         self.authenticated = False
         self.login_lock = threading.Lock()
         self.auth_generation = 0
@@ -411,6 +443,9 @@ class InventoryClient:
 
 
 def photo_arguments(photos, checkout=ROOT, http_mode=False):
+    policy = _source_policy.get()
+    if policy is not None:
+        checkout, http_mode = policy
     values = []
     for photo in photos:
         value = photo.model_dump(exclude_none=True)
@@ -458,14 +493,19 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     def tool(**settings):
         def register(fn):
-            if inspect.iscoroutinefunction(fn):
-                return mcp.tool(**settings)(fn)
-
             @wraps(fn)
-            async def in_thread(*args, **kwargs):
-                return await anyio.to_thread.run_sync(partial(fn, *args, **kwargs))
-
-            return mcp.tool(**settings)(in_thread)
+            async def guarded(*args, **kwargs):
+                policy = (client.checkout, client.http_mode)
+                token = _source_policy.set(policy)
+                try:
+                    # This guard runs before every tool body, including receipt reads.
+                    await anyio.to_thread.run_sync(partial(_guard_photo_sources, (args, kwargs), *policy))
+                    if inspect.iscoroutinefunction(fn):
+                        return await fn(*args, **kwargs)
+                    return await anyio.to_thread.run_sync(partial(fn, *args, **kwargs))
+                finally:
+                    _source_policy.reset(token)
+            return mcp.tool(**settings)(guarded)
         return register
 
     photo_rules = HTTP_PHOTO_RULES if client.http_mode else ''
@@ -706,7 +746,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                   'parent_id': str(uuid.UUID(parent_id)) if parent_id else None}
         op = client.operation_id('create_location', fields, request_key)
         result = client.json('POST', '/api/locations', json={**fields, 'id': op, 'operation_id': op,
-                                                          'reason': '[agent] 新建位置'})
+                                                          'reason': reason_text('新建位置')})
         return {'operation_id': op, 'result': result}
 
     def location_write(tool_name, location_id, fields, reason, request_key, method, suffix=''):
@@ -751,7 +791,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                        note: str | None = None, photo_notes: dict[str, str] | None = None) -> dict:
         if not 1 <= len(photos) <= 20:
             raise InventoryError('每批需要 1–20 张照片')
-        payload = {'location_id': str(uuid.UUID(location_id)), 'reason': '[agent] 收集照片'}
+        payload = {'location_id': str(uuid.UUID(location_id)), 'reason': reason_text('收集照片')}
         submitted_notes = {}
         if note is not None:
             submitted_notes['note'] = note

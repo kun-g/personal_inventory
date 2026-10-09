@@ -1,0 +1,266 @@
+"""Shared candidate validation and atomic batch commit for web and agent commands."""
+import json
+import uuid
+
+from inventory import operations
+from inventory.commands import Command
+from inventory.errors import DomainError, NOT_FOUND_MESSAGE
+from inventory.items.service import ITEM_FIELDS, validate_candidate, create_candidate
+from inventory.values import now
+from inventory.quantities import quantity_locked
+
+NOTE_LIMIT = 1000
+NOTES_TOTAL_LIMIT = 3000
+
+def public(conn, row):
+    value=dict(row)
+    for k in ['photos','candidates','photo_notes']:value[k]=json.loads(value[k])
+    # Derive links from authoritative inventory instead of rewriting old batches.
+    links={}
+    own_items={r['id'] for r in value['candidates'] if r['saved']}
+    for item in conn.execute('SELECT id,name,photos FROM items'):
+        if item['id'] in own_items or item['id']==value.get('source_item_id'):continue
+        for photo in json.loads(item['photos']):
+            if photo in value['photos']:links.setdefault(photo,[]).append({'id':item['id'],'name':item['name']})
+    value['existing_links']=links
+    value['feedback']=[dict(j) for j in conn.execute('SELECT id,candidate_ids,opinion,status,result,error,created_at FROM batch_feedback WHERE batch_id=? ORDER BY created_at',(value['id'],))]
+    for j in value['feedback']:
+        j['candidate_ids']=json.loads(j['candidate_ids'])
+        j['result']=json.loads(j['result']) if j['result'] else None
+    return value
+
+def get(conn, bid):
+    row=conn.execute('SELECT * FROM batches WHERE id=?',(bid,)).fetchone()
+    if not row:raise DomainError('not_found', NOT_FOUND_MESSAGE)
+    return row
+
+def notes_conflict(prior, error='这些照片已提交且说明不同；新说明尚未保存，请打开原批次核对'):
+    raise DomainError('batch_notes_conflict', error, details={'batch_id': prior['id']})
+
+
+def _collect(ctx, b):
+    conn = ctx.conn
+    try:bid=str(uuid.UUID(b.get('id','')))
+    except (ValueError,TypeError,AttributeError):raise DomainError('invalid','批次编号无效')
+    photos=b.get('photos');loc=b.get('location_id');source=b.get('source_item_id')
+    if not isinstance(photos,list) or not 1<=len(photos)<=20 or any(not isinstance(p,str) for p in photos) or len(set(photos))!=len(photos):raise DomainError('invalid','每批选择 1–20 张不同照片')
+    note=b.get('note','');photo_notes=b.get('photo_notes',{})
+    if not isinstance(note,str) or len(note)>NOTE_LIMIT:raise DomainError('invalid','整批说明需为文本，最多 1000 字')
+    if not isinstance(photo_notes,dict) or any(p not in photos or not isinstance(v,str) or len(v)>NOTE_LIMIT for p,v in photo_notes.items()):raise DomainError('invalid','单张说明需对应本批次照片，每段最多 1000 字')
+    if len(note)+sum(map(len,photo_notes.values()))>NOTES_TOTAL_LIMIT:raise DomainError('invalid','整批与单张说明合计最多 3000 字')
+    if not conn.execute('SELECT 1 FROM locations WHERE id=?',(loc,)).fetchone():raise DomainError('invalid','请先选择存放位置')
+    if any(not isinstance(p,str) or len(p)!=76 or not p.endswith('.preview.jpg') or any(c not in '0123456789abcdef' for c in p[:64]) or not ctx.photo_exists(p) for p in photos):raise DomainError('invalid','照片尚未保存')
+    for photo_id in photos:ctx.require_user_photo(photo_id)
+    if source is not None:
+        parent=conn.execute('SELECT * FROM items WHERE id=?',(source,)).fetchone() if isinstance(source,str) else None
+        if not parent or not set(photos).issubset(json.loads(parent['photos'])):raise DomainError('invalid','来源物品或照片无效')
+    old=conn.execute('SELECT * FROM batches WHERE id=?',(bid,)).fetchone()
+    if old:
+        if json.loads(old['photos'])!=photos or old['location_id']!=loc or old['source_item_id']!=source:notes_conflict(old,'该批次已提交且照片、位置或来源不同；本次修改尚未保存，请打开原批次核对')
+        if old['note']!=note or json.loads(old['photo_notes'])!=photo_notes:notes_conflict(old)
+        return public(conn, old), False
+    conflict=None
+    for prior in conn.execute('SELECT * FROM batches ORDER BY created_at'):
+        if set(photos)==set(json.loads(prior['photos'])) and prior['source_item_id']==source:
+            if prior['note']==note and json.loads(prior['photo_notes'])==photo_notes:return public(conn, prior), False
+            if conflict is None:conflict=prior
+    if conflict is not None:notes_conflict(conflict)
+    conn.execute('INSERT INTO batches(id,photos,location_id,status,created_at,updated_at,source_item_id,note,photo_notes) VALUES(?,?,?,?,?,?,?,?,?)',(bid,json.dumps(photos),loc,'queued',now(),now(),source,note,json.dumps(photo_notes,ensure_ascii=False)))
+    ctx._notify('batches')
+    return public(conn, get(conn, bid)), True
+
+def validate_candidates(ctx, b, rows):
+    if not isinstance(rows,list) or len(rows)>240:raise DomainError('invalid','最多 240 个候选')
+    saved={r['id']:r for r in b['candidates'] if r['saved']}
+    original={r['id']:r for r in b['candidates']}
+    checked=[];seen=set();fields_by_id={}
+    for r in rows:
+        if not isinstance(r,dict):raise DomainError('invalid', 'The browser (or proxy) sent a request that this server could not understand.')
+        try:rid=str(uuid.UUID(r.get('id','')))
+        except (ValueError,TypeError,AttributeError):raise DomainError('invalid','候选编号无效')
+        if rid in seen:raise DomainError('invalid','候选编号重复')
+        seen.add(rid)
+        if rid in saved:
+            checked.append(saved[rid]);continue
+        fields=validate_candidate(ctx, {**r,'id':rid}, b['photos'])
+        fields_by_id[rid]=fields
+        photos=json.loads(fields['photos'])
+        trusted={k:original[rid][k] for k in ('quantity_locked','quantity_evidence') if rid in original and k in original[rid]}
+        trusted['quantity_locked']=quantity_locked({'photos':photos,**trusted},b)
+        checked.append({**fields,**trusted,'feedback_history':original.get(rid,{}).get('feedback_history',[]),'id':rid,'photos':photos,'selected':r.get('selected') is True,'saved':False})
+    if not set(saved).issubset(seen):raise DomainError('invalid','已入库条目不能从批次删除')
+    return checked, fields_by_id
+
+def _commit(ctx, batch, rows, reason):
+    for row in rows:
+        if not row['selected'] or row['saved']:
+            continue
+        if all(photo in batch['existing_links'] for photo in row['photos']):
+            raise DomainError('already_linked', '照片已关联库存，请打开已有物品，避免重复入库')
+        create_candidate(ctx, row, batch['photos'], reason=reason)
+        row.update(saved=True, selected=False)
+
+
+class CollectBatch(Command):
+    fields = frozenset(('id', 'photos', 'location_id', 'source_item_id', 'note', 'photo_notes', 'reason'))
+    kind = 'batch.collect'
+    required_operation = False
+    reason_required = False
+
+    def _execute(self, ctx):
+        if self.reason_required:
+            operations._reason(ctx, self.payload.get('reason'))
+        result, created = _collect(ctx, self.payload)
+        return operations.Result(result, status=201 if created else 200)
+
+
+class AgentCollectBatch(CollectBatch):
+    uuid_target = True
+    kind = 'agent_collect'
+    required_operation = True
+    reason_required = True
+
+
+class SaveDraft(Command):
+    fields = frozenset(('version', 'candidates'))
+    kind = 'batch.save'
+    required_operation = False
+    commit = False
+
+    def _canonical_payload(self):
+        payload = super()._canonical_payload()
+        rows = payload.get('candidates')
+        if isinstance(rows, list):
+            accepted = ITEM_FIELDS | {'id', 'selected'}
+            payload['candidates'] = [{key: value for key, value in row.items() if key in accepted}
+                                     if isinstance(row, dict) else row for row in rows]
+        return payload
+
+    def _execute(self, ctx):
+        conn, payload, bid = ctx.conn, self.payload, self.target
+        batch = public(conn, get(conn, bid))
+        if batch['status'] != 'ready':
+            raise DomainError('busy', '请等待识别完成，或转为手动整理')
+        operations._expect_version(batch['version'], payload.get('version'), '批次已更新，请重新打开；当前编辑内容仍保留在本机')
+        if any(job['status'] in ('queued','running') for job in batch['feedback']):
+            raise DomainError('busy', '这一组正在重新整理，请等待结果后再保存')
+        rows, _ = validate_candidates(ctx, batch, payload.get('candidates'))
+        if self.commit:
+            if not any(row['selected'] and not row['saved'] for row in rows):
+                raise DomainError('invalid', '请先勾选要入库的候选')
+            _commit(ctx, batch, rows, operations._reason(ctx, None, default='批量整理后确认入库'))
+        conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
+                     (json.dumps(rows), now(), bid))
+        return public(conn, get(conn, bid))
+
+
+class CommitBatch(SaveDraft):
+    kind = 'batch_commit'
+    required_operation = True
+    conflict = '操作已经提交，请重新打开批次'
+    commit = True
+
+
+class CommitCandidates(Command):
+    fields = frozenset(('version', 'candidate_ids', 'changes', 'reason'))
+    kind = 'agent_commit'
+
+    def _execute(self, ctx):
+        conn, payload, bid = ctx.conn, self.payload, self.target
+        reason = operations._reason(ctx, payload.get('reason'))
+        ids, changes = payload.get('candidate_ids'), payload.get('changes', {})
+        if not isinstance(ids, list) or not ids or any(not isinstance(i, str) for i in ids) or len(set(ids)) != len(ids):
+            raise DomainError('invalid', '请选择不重复的候选编号')
+        if not isinstance(changes, dict) or set(changes) - set(ids):
+            raise DomainError('invalid', '只能修改本次选择的候选')
+        batch = public(conn, get(conn, bid))
+        if batch['status'] != 'ready':
+            raise DomainError('busy', '请等待整理完成并重新读取批次版本')
+        operations._expect_version(batch['version'], payload.get('version'), '请等待整理完成并重新读取批次版本')
+        if any(job['status'] in ('queued', 'running') for job in batch['feedback']):
+            raise DomainError('busy', '这组物品正在重新整理，请稍后')
+        rows = batch['candidates']
+        if set(ids) - {row['id'] for row in rows if not row['saved']}:
+            raise DomainError('invalid', '候选不存在或已经入库')
+        for row in rows:
+            if row['id'] not in ids:
+                continue
+            patch = changes.get(row['id'], {})
+            if not isinstance(patch, dict) or set(patch) - ITEM_FIELDS:
+                raise DomainError('invalid', '候选字段无效')
+            fields = validate_candidate(ctx, {**row, **patch}, batch['photos'])
+            row.update(fields, photos=json.loads(fields['photos']), selected=True)
+        _commit(ctx, batch, [row for row in rows if row['id'] in ids], reason)
+        conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
+                     (json.dumps(rows), now(), bid))
+        return public(conn, get(conn, bid))
+
+
+class RetryBatch(Command):
+    kind = 'batch.retry'
+    required_operation = False
+    replay_status = 202
+
+    def _execute(self, ctx):
+        conn, bid = ctx.conn, self.target
+        batch = public(conn, get(conn, bid))
+        if batch['status'] == 'ready':
+            raise DomainError('busy', '这批照片已有整理结果')
+        if batch['status'] == 'failed':
+            conn.execute("UPDATE batches SET status='queued',attempts=0,retry_at=NULL,error=NULL,version=version+1,updated_at=? WHERE id=?", (now(), bid))
+        ctx._notify('batches')
+        return operations.Result(public(conn, get(conn, bid)), status=202)
+
+
+class ManualBatch(Command):
+    kind = 'batch.manual'
+    required_operation = False
+
+    def _execute(self, ctx):
+        from inventory.batches.candidates import normalize_quantity, recognized_candidate
+        conn, bid = ctx.conn, self.target
+        batch = public(conn, get(conn, bid))
+        if batch['status'] == 'ready':
+            return batch
+        rows = batch['candidates']
+        for photo in batch['photos'][batch['progress']:]:
+            row = dict(name='待确认物品', notes='手动整理：请核对照片，可拆分或合并候选。')
+            row.update(normalize_quantity(row, batch, [photo], [], set()))
+            rows.append(recognized_candidate(row, batch, [photo], batch['location_id']))
+        conn.execute("UPDATE batches SET status='ready',candidates=?,progress=?,version=version+1,updated_at=? WHERE id=?", (json.dumps(rows), len(batch['photos']), now(), bid))
+        return public(conn, get(conn, bid))
+
+
+class GiveFeedback(Command):
+    fields = frozenset(('version', 'candidate_ids', 'opinion'))
+    kind = 'batch.feedback'
+
+    def _execute(self, ctx):
+        conn, bid, body = ctx.conn, self.target, self.payload
+        opinion, ids, jid = body.get('opinion'), body.get('candidate_ids'), ctx._operation_id
+        if not isinstance(opinion, str) or not opinion.strip() or len(opinion) > 2000:
+            raise DomainError('invalid', '请填写修改意见（最多2000字）')
+        if not isinstance(ids, list) or not ids or any(not isinstance(i, str) for i in ids) or len(ids) != len(set(ids)):
+            raise DomainError('invalid', '请选择要重新整理的物品')
+        # Backward compatibility for feedback jobs created before operation receipts.
+        old = conn.execute('SELECT * FROM batch_feedback WHERE id=?', (jid,)).fetchone()
+        if old:
+            if old['batch_id'] != bid or json.loads(old['candidate_ids']) != ids or old['opinion'] != opinion.strip():
+                raise DomainError('operation_reused', '操作编号已使用')
+            return public(conn, get(conn, bid))
+        batch = public(conn, get(conn, bid))
+        if batch['status'] != 'ready':
+            raise DomainError('busy', '整理结果已更新，请关闭后重新打开')
+        operations._expect_version(batch['version'], body.get('version'), '整理结果已更新，请关闭后重新打开')
+        if any(job['status'] in ('queued', 'running') for job in batch['feedback']):
+            raise DomainError('busy', '这组物品正在重新整理，请稍后')
+        rows = [row for row in batch['candidates'] if row['id'] in ids]
+        if len(rows) != len(ids) or any(row['saved'] for row in rows):
+            raise DomainError('invalid', '只能重新整理未入库物品')
+        if any(all(photo in batch['existing_links'] for photo in row['photos']) for row in rows):
+            raise DomainError('already_linked', '照片已在库存，请打开已有物品')
+        conn.execute("UPDATE batch_feedback SET status='superseded' WHERE batch_id=? AND status='failed' AND candidate_ids=?", (bid, json.dumps(ids)))
+        conn.execute('INSERT INTO batch_feedback VALUES(?,?,?,?,?,?,?,?,?,?)', (jid, bid, json.dumps(ids), opinion.strip(), 'queued', json.dumps(rows), None, None, now(), now()))
+        conn.execute('UPDATE batches SET version=version+1,updated_at=? WHERE id=?', (now(), bid))
+        ctx._notify('batches')
+        return operations.Result(public(conn, get(conn, bid)), status=202)
