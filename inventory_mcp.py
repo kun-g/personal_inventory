@@ -507,7 +507,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
     mcp = FastMCP('inventory', instructions=RULES + RETRY +
                  '用户已允许 agent 直接核对和写入；逐次确认由客户端权限决定。'
-                 '展示图选择例外：必须先获得用户对具体候选的明确确认；生成图仅用户要求时生成，永久标注 AI 生成。'
+                 '展示图选择和书籍 ISBN 补全例外：必须先获得用户对具体候选的明确确认；生成图仅用户要求时生成，永久标注 AI 生成。'
                  '展示图工作流先读 inventory://showcase。delete_location 可物理删除无引用的空位置并通过历史恢复；物品不提供物理删除。'
                  + LOCATION_RETRY,
                  host=host, port=port, max_request_body_size=HTTP_MAX_BODY_BYTES,
@@ -835,6 +835,23 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         payload.update(submitted_notes)
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
+
+    @tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    def lookup_book_isbn(item_id: str, isbn: str) -> dict:
+        """按 ISBN 查询书目，查不到时识别已有封面/版权页照片，返回待核对候选及各来源结果。仅保存候选；请先向用户展示候选值、来源和不确定点，等待用户选定字段。"""
+        item_id = str(uuid.UUID(item_id))
+        return client.json('POST', f'/api/agent/items/{item_id}/book-lookup', json={'isbn': isbn}, timeout=300)
+
+    @tool(annotations=WRITE)
+    def apply_book_candidate(item_id: str, lookup_id: str, candidate_index: int,
+                             fields: list[str], reason: str, request_key: str) -> dict:
+        """用户核对并明确选择候选字段后写入书籍属性。fields 填用户选定的属性键（含 isbn），保留原来源和置信度；不改书名显示、型号、数量或身份。重试复用 request_key，撤销用 revert_change(entity=attributes)。"""
+        require_request_key(request_key, ATTRIBUTE_RETRY)
+        item_id, lookup_id = str(uuid.UUID(item_id)), str(uuid.UUID(lookup_id))
+        reason = reason_text(reason)
+        payload = {'lookup_id': lookup_id, 'candidate_index': candidate_index, 'fields': fields, 'reason': reason}
+        return client.write('apply_book_candidate', [item_id, payload], request_key,
+                            lambda op: ('POST', f'/api/agent/items/{item_id}/book-lookup/apply', payload))
 
     @tool(annotations=READ)
     def get_item_attributes(item_id: str, reveal: bool = False) -> dict:

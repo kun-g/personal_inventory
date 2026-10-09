@@ -311,7 +311,16 @@ def normalize_document(category, document, model):
             raise AttributesInvalid(f'{label}的写法无效')
         normalized_parameters[key] = fact
     facts = normalized_capabilities + list(normalized_parameters.values())
-    if any(fact['source'] == 'datasheet' for fact in facts) and not str(model or '').strip():
+    # Books use their validated ISBN as the edition identifier, without duplicating it in model.
+    book_isbn = False
+    if category == '书籍与资料/书籍' and 'isbn' in normalized_parameters:
+        from inventory.items.isbn import normalize_isbn
+        try:
+            normalize_isbn(normalized_parameters['isbn']['value'])
+            book_isbn = True
+        except ValueError:
+            pass
+    if any(fact['source'] == 'datasheet' for fact in facts) and not (str(model or '').strip() or book_isbn):
         raise AttributesInvalid('型号未确认，不能按资料补属性')
     return {'capabilities': normalized_capabilities, 'parameters': normalized_parameters}
 

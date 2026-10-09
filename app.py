@@ -286,6 +286,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_item_showcase(app, body, now)
     from attributes import install as install_attributes
     install_attributes(app, body, identifier, now)
+    from book_lookup import install as install_book_lookup
+    install_book_lookup(app, body)
     from operation_http import install_agent_routes
     install_agent_routes(app)
     return app

@@ -92,6 +92,10 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 
 实现参考：[Flask 文件上传](https://flask.palletsprojects.com/en/stable/patterns/fileuploads/)、[MDN IndexedDB](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API)。
 
+## 书籍 ISBN 补全
+
+书籍详情的「按 ISBN 补全」依次查询 Open Library、Google Books，查不到时识别已保存的封面和版权页实拍照片。结果先作为候选，核对并选择字段后才写入结构化属性；保留来源和置信度，可撤销。缺 Key、网络失败、查无结果、ISBN 校验错误均显示原因。Google Key 通过 `INVENTORY_GOOGLE_BOOKS_API_KEY` 由现有 `op run` 注入，新增变量后需用启动器重启服务。接口、密钥引用及限制见 [书籍补全](docs/features/book-isbn.md)。
+
 ## 云端 AI 识别
 
 新登记且身份为“待确认”的物品自动排队识别；旧记录在“找东西 → 点开物品 → 识别照片”手动启动。候选包含名称、类别、可读型号、证据、可能用途及不确定点。点击“填入编辑表单”，核对后“保存修改”；需要时手动将身份改为“已人工确认”。不会自动更改数量、位置、可用状态或拆分混装物品。
@@ -106,6 +110,7 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 | --- | --- |
 | `INVENTORY_ANTHROPIC_BASE_URL` | API 根地址，默认 `https://api.concertcalendar.cloud`，不包含 `/v1/messages`；远程地址必须为 HTTPS，HTTP 仅限 localhost/127.0.0.1/::1 本机调试；不跟随重定向 |
 | `INVENTORY_ANTHROPIC_API_KEY` | 必填，启动时从 1Password 注入 |
+| `INVENTORY_GOOGLE_BOOKS_API_KEY` | 可选，书籍 ISBN 补全的 Google Books 回退查询密钥，通过 1Password 注入 |
 | `INVENTORY_VISION_MODEL` | 可选，覆盖默认模型 `claude-sonnet-5-5` |
 
 API 根地址需有有效端口（如有），不能包含用户信息、查询参数或片段。请求不使用环境或系统配置的 HTTP/HTTPS 代理，仅连接 `INVENTORY_ANTHROPIC_BASE_URL` 指定的服务，避免本机 HTTP 调试请求绕经外部代理。

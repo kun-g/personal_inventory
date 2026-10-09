@@ -8,7 +8,7 @@ import recognition
 
 @pytest.fixture(autouse=True)
 def isolated_vision_http(monkeypatch):
-    for name in ('INVENTORY_ANTHROPIC_API_KEY', 'INVENTORY_ANTHROPIC_BASE_URL', 'INVENTORY_VISION_MODEL'):
+    for name in ('INVENTORY_ANTHROPIC_API_KEY', 'INVENTORY_ANTHROPIC_BASE_URL', 'INVENTORY_VISION_MODEL', 'INVENTORY_GOOGLE_BOOKS_API_KEY'):
         monkeypatch.delenv(name, raising=False)
     unexpected = []
 
