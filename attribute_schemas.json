@@ -145,9 +145,13 @@
         ]
       },
       "parameters": {
+        "remaining_quantity": {"label": "耗材余量", "required": false, "capture": "非负数，未知时留空；与余量精度和余量单位一起记录"},
+        "remaining_precision": {"label": "余量精度", "required": false, "capture": "exact（精确）、estimate（估计）或 unknown（未知）"},
+        "remaining_unit": {"label": "余量单位", "required": false, "capture": "例如卷、克、瓶；不自动换算库存单位"},
         "restock_threshold": {"label": "补货阈值", "required": false, "capture": "写成「少于 1 卷」"},
         "expires_on": {"label": "有效期", "required": false, "capture": "写成 YYYY-MM-DD"},
-        "moisture_proof": {"label": "是否防潮", "required": false, "capture": "只填是或否"}
+        "moisture_proof": {"label": "是否防潮", "required": false, "capture": "只填是或否"},
+        "desiccant_replaced_on": {"label": "上次更换干燥剂", "required": false, "capture": "最近一次更换日期 YYYY-MM-DD；满 30 天提醒"}
       }
     }
   },

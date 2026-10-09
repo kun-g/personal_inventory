@@ -64,7 +64,7 @@ function renderLocations(){
  document.querySelectorAll('[data-label]').forEach(b=>b.onclick=()=>showLabel(b.dataset.label));
  document.querySelectorAll('[data-manage-location]').forEach(b=>b.onclick=()=>openLocationEditor(b.dataset.manageLocation));
 }
-function switchView(name){if(name==='projects')loadProjects();document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!=='view-'+name));document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===name));window.scrollTo({top:0,behavior:'smooth'});}
+function switchView(name){if(name==='projects')loadProjects();if(name==='consumables')loadConsumables();document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!=='view-'+name));document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===name));window.scrollTo({top:0,behavior:'smooth'});}
 let categorySuggestionsPromise=null;
 const populatedCategoryLists=new WeakSet();
 async function loadCategorySuggestions(){

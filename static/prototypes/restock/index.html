@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>有物 · 补货</title>
+<style>
+:root {
+  --paper: #f6f5f0;
+  --ink: #213d31;
+  --muted: #7b8178;
+  --line: #e2e5db;
+  --green: #214f3c;
+  --accent: #e7eddd;
+  --white: #fffefa;
+  --warn: #886019;
+  --warn-bg: #f7e5c9;
+  --bad: #9b3025;
+  --bad-bg: #f8e4e0;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-synthesis: none;
+}
+button { font: inherit; cursor: pointer; }
+button:disabled { opacity: 0.45; cursor: default; }
+.phone {
+  width: min(100%, 390px);
+  margin: 0 auto;
+  min-height: 100dvh;
+  padding: 20px 16px 28px;
+}
+.eyebrow {
+  margin: 0;
+  font-size: 10px;
+  letter-spacing: 2.3px;
+  font-weight: 650;
+  color: #758267;
+}
+h1 {
+  margin: 6px 0 4px;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.8px;
+}
+.lede, .meta, .small { color: var(--muted); }
+.lede { margin: 0 0 14px; font-size: 13px; line-height: 1.5; }
+.notice {
+  background: var(--green);
+  color: white;
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 12px;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.stat {
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 8px 8px;
+  text-align: center;
+}
+.stat strong {
+  display: block;
+  font-family: Georgia, serif;
+  font-weight: 400;
+  font-size: 26px;
+}
+.stat span { font-size: 11px; color: var(--muted); }
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.tabs[hidden], .notice[hidden] { display: none; }
+.tabs button, .back, .primary, .secondary {
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+}
+.tabs button {
+  background: var(--white);
+  border-color: var(--line);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 550;
+}
+.tabs button[aria-selected="true"] {
+  background: var(--green);
+  color: white;
+  border-color: var(--green);
+}
+.card {
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 10px;
+}
+.card-top, .shop-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: flex-start;
+}
+h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
+.tag {
+  flex: none;
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 20px;
+  background: var(--accent);
+  color: var(--green);
+}
+.tag.warn { background: var(--warn-bg); color: var(--warn); }
+.tag.bad { background: var(--bad-bg); color: var(--bad); }
+.meta { margin: 6px 0 8px; font-size: 13px; }
+.card p { margin: 0 0 8px; font-size: 14px; line-height: 1.55; }
+.small { font-size: 12px; line-height: 1.5; }
+details { margin: 4px 0 10px; }
+summary { font-size: 12px; color: var(--green); cursor: pointer; }
+details p { margin: 8px 0 0; }
+.primary, .secondary, .back {
+  width: 100%;
+  font-size: 14px;
+  font-weight: 550;
+}
+.primary { background: var(--green); color: white; }
+.secondary, .back { background: var(--white); color: var(--ink); border-color: var(--line); }
+.card .primary, .card .secondary { margin-top: 4px; }
+.foot {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.rule {
+  background: #edf0e5;
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  margin-bottom: 12px;
+}
+.shop-line {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.shop-line strong { display: block; font-size: 15px; }
+.shop-line p { margin: 4px 0 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
+pre {
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  background: #f7f8f2;
+  border-radius: 10px;
+  padding: 12px;
+  margin: 12px 0;
+}
+.actions { display: grid; gap: 8px; margin-top: 8px; }
+.empty { text-align: center; color: var(--muted); padding: 28px 8px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="phone">
+  <p class="eyebrow">有物 · 原型</p>
+  <h1 id="title">补货</h1>
+  <p class="lede">示意日期 2026-10-09。数据在这一页的内存里，样式参考库存快照，不连接接口。</p>
+  <div id="notice" class="notice" hidden></div>
+  <div class="stats" id="stats"></div>
+  <div class="tabs" id="tabs" role="tablist">
+    <button type="button" role="tab" data-view="restock" aria-selected="true">补货</button>
+    <button type="button" role="tab" data-view="expiry" aria-selected="false">临期</button>
+    <button type="button" role="tab" data-view="damp" aria-selected="false">防潮</button>
+  </div>
+  <div id="list"></div>
+</div>
+<script>
+const TODAY = '2026-10-09';
+const DESICCANT_DAYS = 30;
+
+const state = {
+  view: 'restock',
+  notice: '',
+  items: [
+    {
+      id: 'solder',
+      name: '焊锡丝 0.8mm',
+      location: '耗材盒',
+      quantity: 0.2,
+      precision: 'estimate',
+      unit: '卷',
+      threshold: { op: '<', quantity: 1, raw: '少于 1 卷' },
+      expiresOn: null,
+      damp: false,
+      desiccantOn: null,
+      rateNum: 1,
+      rateDen: 60,
+      rateLabel: '分类默认 1/60 卷/天',
+      buffer: 7,
+      basis: '快照 62c5ede1-d7c3-42c0-a2d6-6c3cee6685e2。history 45 到 50 在同一天把估计余量从 0.5 卷改成 0.2 卷，间隔不足 7 天，不用这次变化。'
+    },
+    {
+      id: 'pla',
+      name: '3D 打印 PLA 1.75mm',
+      location: '耗材盒',
+      quantity: 0.3,
+      precision: 'estimate',
+      unit: '卷',
+      threshold: { op: '<', quantity: 1, raw: '少于 1 卷' },
+      expiresOn: null,
+      damp: true,
+      desiccantOn: null,
+      rateNum: 1,
+      rateDen: 50,
+      rateLabel: '分类默认 1/50 卷/天',
+      buffer: 7,
+      basis: '快照 e4509bb4-7b0a-4b2c-9bd4-09378b8eb9c8。备注只有「防潮」，没有干燥剂日期，也没有有效期。'
+    },
+    {
+      id: 'resin',
+      name: '紫外树脂',
+      location: '耗材盒',
+      quantity: 2,
+      precision: 'exact',
+      unit: '瓶',
+      threshold: null,
+      expiresOn: '2026-10-25',
+      damp: false,
+      desiccantOn: null,
+      rateNum: 1,
+      rateDen: 60,
+      rateLabel: '分类默认 1/60 瓶/天',
+      buffer: 14,
+      basis: '快照 589a1679-48ab-4557-a304-2a0620a07753。只有创建记录，没有跨过 7 天的消耗。'
+    },
+    {
+      id: 'glue502',
+      name: '502 胶水',
+      location: '耗材盒',
+      quantity: 1,
+      precision: 'exact',
+      unit: '支',
+      threshold: null,
+      expiresOn: '2026-08-01',
+      damp: false,
+      desiccantOn: null,
+      rateNum: 1,
+      rateDen: 120,
+      rateLabel: '分类默认 1/120 支/天',
+      buffer: 14,
+      basis: '快照 0548b16d-740e-4165-920b-fca500a89ce6。有效期已过，提醒日不再往前推。'
+    },
+    {
+      id: 'glue5000',
+      name: '5000强力胶',
+      location: '家里',
+      quantity: 1,
+      precision: 'exact',
+      unit: '件',
+      threshold: null,
+      expiresOn: null,
+      damp: false,
+      desiccantOn: null,
+      rateNum: 1,
+      rateDen: 120,
+      rateLabel: '分类默认 1/120 件/天',
+      buffer: 14,
+      basis: '快照 20f9b3d6-a414-532c-ade6-6ca764941f6c。原库存条目，备注为空，还没设阈值。'
+    },
+    {
+      id: 'heat',
+      name: '热缩管套装',
+      location: '耗材盒',
+      quantity: 3,
+      precision: 'exact',
+      unit: '卷',
+      threshold: { op: '<', quantity: 1, raw: '少于 1 卷' },
+      expiresOn: null,
+      damp: false,
+      desiccantOn: null,
+      rateNum: 1,
+      rateDen: 180,
+      rateLabel: '分类默认 1/180 卷/天',
+      buffer: 7,
+      basis: '快照 c31645eb-730a-46bd-a9ab-1bce154da57e。余量高于阈值，用来对照「够用的不进清单」。'
+    }
+  ]
+};
+
+function parseDay(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return Date.UTC(y, m - 1, d);
+}
+
+function formatDay(utc) {
+  return new Date(utc).toISOString().slice(0, 10);
+}
+
+function addDays(iso, days) {
+  return formatDay(parseDay(iso) + days * 86400000);
+}
+
+function daysBetween(from, to) {
+  return Math.round((parseDay(to) - parseDay(from)) / 86400000);
+}
+
+function qtyText(item) {
+  const n = Number.isInteger(item.quantity) ? String(item.quantity) : String(Math.round(item.quantity * 10) / 10);
+  const precision = item.precision === 'estimate' ? '估计 ' : '精确 ';
+  return precision + n + ' ' + item.unit;
+}
+
+function supply(item) {
+  if (item.quantity == null || item.precision === 'unknown' || !item.rateDen) return null;
+  const days = Math.round(item.quantity * item.rateDen / item.rateNum);
+  return { days, deplete: addDays(TODAY, days) };
+}
+
+function reminder(item) {
+  const stock = supply(item);
+  if (!item.expiresOn) return { kind: 'none', stock };
+  if (item.expiresOn < TODAY) {
+    return { kind: 'expired', overdue: daysBetween(item.expiresOn, TODAY), stock };
+  }
+  if (!stock) return { kind: 'fallback', stock: null };
+  const shelf = daysBetween(TODAY, item.expiresOn);
+  if (stock.days > shelf) {
+    const remind = addDays(item.expiresOn, -(stock.days + item.buffer));
+    return { kind: remind <= TODAY ? 'now' : 'later', remind, shelf, stock };
+  }
+  return { kind: 'use-before', shelf, stock };
+}
+
+function isLow(item) {
+  if (!item.threshold || item.quantity == null || item.precision === 'unknown') return false;
+  if (item.threshold.unit && item.threshold.unit !== item.unit) return false;
+  return item.threshold.op === '<'
+    ? item.quantity < item.threshold.quantity
+    : item.quantity <= item.threshold.quantity;
+}
+
+function dampState(item) {
+  if (!item.damp) return null;
+  if (!item.desiccantOn) return { due: true, text: '还没有更换干燥剂的日期。按推荐方案，现在提醒。' };
+  const age = daysBetween(item.desiccantOn, TODAY);
+  const next = addDays(item.desiccantOn, DESICCANT_DAYS);
+  if (age >= DESICCANT_DAYS) return { due: true, text: '距上次更换已 ' + age + ' 天，该换了。' };
+  return { due: false, text: '更换日 ' + item.desiccantOn + '。满 30 天后再提醒，下次 ' + next + '。' };
+}
+
+function buyQty(item) {
+  const gap = item.threshold.quantity - item.quantity;
+  const raw = item.threshold.op === '<' ? Math.ceil(gap - 1e-9) : Math.floor(gap) + 1;
+  return Math.max(1, raw);
+}
+
+function restockItems() {
+  return state.items.filter(item => isLow(item) || item.id === 'glue5000');
+}
+
+function expiryItems() {
+  return state.items.filter(item => {
+    const kind = reminder(item).kind;
+    return kind === 'expired' || kind === 'now' || kind === 'later' || kind === 'fallback';
+  });
+}
+
+function dampItems() {
+  return state.items.filter(item => item.damp);
+}
+
+function shopItems() {
+  return state.items.filter(isLow);
+}
+
+function el(tag, attrs, children) {
+  const node = document.createElement(tag);
+  Object.entries(attrs || {}).forEach(([key, value]) => {
+    if (value == null || value === false) return;
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2).toLowerCase(), value);
+    else node.setAttribute(key, value);
+  });
+  (children || []).forEach(child => node.append(child));
+  return node;
+}
+
+function cardShell(item, tag, bodyNodes, action) {
+  const top = el('div', { class: 'card-top' }, [
+    el('h2', { text: item.name }),
+    el('span', { class: 'tag' + (tag.tone ? ' ' + tag.tone : ''), text: tag.label })
+  ]);
+  const nodes = [
+    top,
+    el('p', { class: 'meta', text: item.location + ' · ' + qtyText(item) }),
+    ...bodyNodes
+  ];
+  const basis = el('p', { text: item.basis });
+  const details = el('details', {}, [el('summary', { text: '这条的依据' }), basis]);
+  nodes.push(details);
+  if (action) nodes.push(action);
+  return el('article', { class: 'card' }, nodes);
+}
+
+function renderRestock(root) {
+  const rows = restockItems();
+  if (!rows.length) {
+    root.append(el('p', { class: 'empty', text: '现在没有低于阈值的耗材，也没有待设阈值的条目。' }));
+  }
+  rows.forEach(item => {
+    const stock = supply(item);
+    const low = isLow(item);
+    let text;
+    if (low) {
+      text = '阈值' + item.threshold.raw + '。按' + item.rateLabel + '，还能用 ' + stock.days + ' 天，用完日 ' + stock.deplete + '。';
+    } else {
+      text = '还没设补货阈值。按' + item.rateLabel + '，大约还能用 ' + stock.days + ' 天，用完日 ' + stock.deplete + '。没有有效期，不进临期。先设阈值，再决定买不买。';
+    }
+    const action = low
+      ? el('button', { class: 'primary', type: 'button', text: '已补货', onClick: () => replenish(item.id) })
+      : null;
+    root.append(cardShell(
+      item,
+      low ? { label: '要补', tone: 'warn' } : { label: '先设阈值' },
+      [el('p', { text })],
+      action
+    ));
+  });
+  const heat = state.items.find(item => item.id === 'heat');
+  const heatSupply = supply(heat);
+  root.append(el('p', {
+    class: 'foot',
+    text: '不在清单里：' + heat.name + '，' + qtyText(heat) + '，阈值' + heat.threshold.raw + '。按' + heat.rateLabel + '，还能用 ' + heatSupply.days + ' 天，用完日 ' + heatSupply.deplete + '。'
+  }));
+  root.append(el('button', {
+    class: 'primary',
+    type: 'button',
+    text: '生成购物清单',
+    onClick: () => { state.view = 'shop'; state.notice = ''; render(); }
+  }));
+}
+
+function renderExpiry(root) {
+  root.append(el('div', {
+    class: 'rule',
+    text: '还能用的天数 = 余量 ÷ 消耗速度，四舍五入到整天。用完日晚于有效期时，提醒日 = 有效期 − 还能用的天数 − 缓冲。剩得越多，提醒越早。'
+  }));
+  expiryItems().forEach(item => {
+    const info = reminder(item);
+    if (info.kind === 'expired') {
+      root.append(cardShell(item, { label: '已过期', tone: 'bad' }, [
+        el('p', { text: '有效期 ' + item.expiresOn + '，已过期 ' + info.overdue + ' 天。现在处理。' }),
+        el('p', { class: 'small', text: item.rateLabel + ' 只说明假如没过期，大约还能用 ' + info.stock.days + ' 天。已过期的提醒日不再往前推。' })
+      ]));
+      return;
+    }
+    const left = '到期时大约还剩 ' + (item.quantity - info.shelf * item.rateNum / item.rateDen).toFixed(2) + ' ' + item.unit + '。';
+    const when = info.kind === 'now'
+      ? '提醒日 ' + info.remind + '（有效期 − ' + info.stock.days + ' − 缓冲 ' + item.buffer + '）。这一天已过，所以现在提醒。'
+      : '提醒日 ' + info.remind + '。到那天再提醒。';
+    root.append(cardShell(item, { label: info.kind === 'now' ? '现在提醒' : '将提醒', tone: 'warn' }, [
+      el('p', { text: '有效期 ' + item.expiresOn + '，还有 ' + info.shelf + ' 天。还能用 ' + info.stock.days + ' 天，用完日 ' + info.stock.deplete + '，晚于有效期。' }),
+      el('p', { text: when + left })
+    ]));
+  });
+}
+
+function renderDamp(root) {
+  root.append(el('div', {
+    class: 'rule',
+    text: '推荐按距上次更换干燥剂满 30 天提醒。没有更换记录就现在提醒。打印前先烘干是提示，不是另一条触发。'
+  }));
+  dampItems().forEach(item => {
+    const damp = dampState(item);
+    const button = el('button', {
+      class: 'primary',
+      type: 'button',
+      text: '已更换干燥剂',
+      onClick: () => replaceDesiccant(item.id)
+    });
+    if (!damp.due) button.disabled = true;
+    root.append(cardShell(
+      item,
+      damp.due ? { label: '该处理', tone: 'warn' } : { label: '已更换' },
+      [el('p', { text: damp.text }), el('p', { text: '打印前先烘干。' })],
+      button
+    ));
+  });
+}
+
+function shopText() {
+  const lines = shopItems().map(item => {
+    return '- ' + item.name + ' · 建议买 ' + buyQty(item) + ' ' + item.unit
+      + ' · ' + item.location + ' · 现在' + qtyText(item) + '，阈值' + item.threshold.raw;
+  });
+  const head = '购物清单（示意日期 ' + TODAY + '）';
+  if (!lines.length) return head + '\n低于阈值的项都已标成补货，这份清单是空的。';
+  return [
+    head,
+    ...lines,
+    '下单前查同款。502 胶水已过期，在临期清单，不在这张单上。5000强力胶还没设阈值，也不在这张单上。'
+  ].join('\n');
+}
+
+function renderShop(root) {
+  const lines = shopItems();
+  root.append(el('button', {
+    class: 'back',
+    type: 'button',
+    text: '返回补货清单',
+    onClick: () => { state.view = 'restock'; render(); }
+  }));
+  const card = el('article', { class: 'card' });
+  if (!lines.length) {
+    card.append(el('p', { class: 'empty', text: '低于阈值的项都标过已补货了。' }));
+  } else {
+    lines.forEach(item => {
+      const row = el('div', { class: 'shop-line' }, [
+        el('strong', { text: item.name }),
+        el('p', { text: '建议买 ' + buyQty(item) + ' ' + item.unit + '。现在' + qtyText(item) + '，阈值' + item.threshold.raw + '。放在' + item.location + '。' })
+      ]);
+      card.append(row);
+    });
+  }
+  const pre = el('pre', { id: 'shop-text', text: shopText() });
+  card.append(pre);
+  card.append(el('div', { class: 'actions' }, [
+    el('button', { class: 'secondary', type: 'button', text: '复制清单文字', onClick: copyShop })
+  ]));
+  root.append(card);
+}
+
+function copyShop() {
+  const text = shopText();
+  const done = () => {
+    state.notice = '购物清单文字已复制。这一页仍然没有写入库存。';
+    render();
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, () => {
+      state.notice = '浏览器没有允许复制。清单文字在上面的框里，可以长按选中。';
+      render();
+    });
+  } else {
+    state.notice = '这个浏览器没有复制接口。清单文字在框里，可以长按选中。';
+    render();
+  }
+}
+
+function replenish(id) {
+  const item = state.items.find(row => row.id === id);
+  item.quantity = Math.round((item.quantity + 1) * 10) / 10;
+  item.precision = 'estimate';
+  state.notice = item.name + ' 已标为补货。这一页按再买 1 ' + item.unit + ' 计，余量记为 ' + qtyText(item) + '。没有写入库存。';
+  render();
+}
+
+function replaceDesiccant(id) {
+  const item = state.items.find(row => row.id === id);
+  item.desiccantOn = TODAY;
+  state.notice = item.name + ' 的干燥剂更换日记为 ' + TODAY + '。下次提醒 ' + addDays(TODAY, DESICCANT_DAYS) + '。没有写入库存。';
+  render();
+}
+
+function render() {
+  const titles = { restock: '补货', expiry: '临期', damp: '防潮', shop: '购物清单' };
+  document.getElementById('title').textContent = titles[state.view];
+  const notice = document.getElementById('notice');
+  notice.hidden = !state.notice;
+  notice.textContent = state.notice;
+  const stats = document.getElementById('stats');
+  stats.replaceChildren(
+    stat(String(state.items.filter(isLow).length), '低于阈值'),
+    stat(String(expiryItems().length), '临期'),
+    stat(String(dampItems().filter(item => dampState(item).due).length), '防潮待处理')
+  );
+  const tabs = document.getElementById('tabs');
+  tabs.hidden = state.view === 'shop';
+  tabs.querySelectorAll('button').forEach(button => {
+    const on = button.dataset.view === state.view;
+    button.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  const list = document.getElementById('list');
+  list.replaceChildren();
+  if (state.view === 'restock') renderRestock(list);
+  else if (state.view === 'expiry') renderExpiry(list);
+  else if (state.view === 'damp') renderDamp(list);
+  else renderShop(list);
+}
+
+function stat(value, label) {
+  return el('div', { class: 'stat' }, [el('strong', { text: value }), el('span', { text: label })]);
+}
+
+document.getElementById('tabs').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  state.view = button.dataset.view;
+  state.notice = '';
+  render();
+});
+
+render();
+</script>
+</body>
+</html>

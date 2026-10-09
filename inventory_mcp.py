@@ -627,6 +627,33 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         return [_mask_queue(row) for row in rows]
 
     @tool(annotations=READ)
+    def list_consumables(days: int = 30,
+                         filter: Literal['attention', 'all', 'restock', 'expiry', 'moisture'] = 'attention') -> dict:
+        """读取耗材属性，列出补货、动态临期和干燥剂提醒，含余量、预计可用天数与估算来源。days 只控制缺少余量或速度时的临期窗口。"""
+        params = {'days': days, 'filter': filter}
+        return client.json('GET', '/api/consumables', params=params)
+
+    @tool(annotations=WRITE, description='记录耗材余量、已补货或已更换干燥剂。record_remaining/restock 填 quantity（变更后的总余量）、precision、unit；未知余量用 quantity=null、precision=unknown。replace_desiccant 记录今天。仅修改耗材属性，保留其他参数；自动读取属性版本。必须提供 request_key，同一次重试复用，新的动作换新值。撤销使用 revert_change(entity=attributes)。' + ATTRIBUTE_RETRY)
+    def update_consumable(item_id: str,
+                          action: Literal['record_remaining', 'restock', 'replace_desiccant'],
+                          reason: str, request_key: str,
+                          quantity: float | None = None,
+                          precision: Literal['exact', 'estimate', 'unknown'] = 'estimate',
+                          unit: str = '') -> dict:
+        item_id = str(uuid.UUID(item_id))
+        require_request_key(request_key, ATTRIBUTE_RETRY)
+        fields = {'action': action, 'reason': reason}
+        if action != 'replace_desiccant':
+            fields.update(quantity=quantity, precision=precision, unit=unit)
+
+        def prepare(op):
+            current = client.json('GET', f'/api/items/{item_id}/attributes')
+            return 'POST', f'/api/agent/consumables/{item_id}/actions', {
+                **fields, 'operation_id': op, 'version': current['version']}
+
+        return client.write('update_consumable', [item_id, fields], request_key, prepare)
+
+    @tool(annotations=READ)
     def get_photo(photo_id: str) -> Image:
         """返回预览图的 MCP 图片内容。预览处理中或失败时明确报错，稍后重试。"""
         if not PHOTO_ID.fullmatch(photo_id):
