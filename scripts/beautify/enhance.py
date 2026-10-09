@@ -6,6 +6,8 @@ Compared with scripts/cutout/showcase.py (`studio`), this adds:
   +10% saturation and an unsharp mask for "clarity";
 - light: a soft key-light gradient across the subject (top-left brighter, bottom-right darker);
 - framing: tighter margin (8%) and a slightly stronger, layered shadow;
+- output: a trimmed transparent WebP (`cutout.webp`) is the primary artifact; the UI composes the
+  background with CSS. The baked JPEG templates are kept for comparison:
 - templates: `plus` (light seamless paper) and `stage` (charcoal stage with a floor reflection,
   meant for colorful PCBs / dark gear).
 
@@ -121,15 +123,29 @@ def style_stage(subject):
 STYLES = {'plus': style_plus, 'stage': style_stage}
 
 
-def render(subject_path, out_dir):
-    subject = Image.open(subject_path).convert('RGBA')
-    polished, info = polish(subject)
-    out_dir.mkdir(parents=True, exist_ok=True)
+def save_cutout(subject, path, max_side=1024):
+    """Primary B artifact (#8 decision): transparent WebP trimmed to the subject; the UI draws the background."""
+    bbox = subject.getchannel('A').point(lambda a: 255 if a > 8 else 0).getbbox()
+    subject = subject.crop(bbox) if bbox else subject
+    subject.thumbnail((max_side, max_side), Image.LANCZOS)
+    subject.save(path, 'WEBP', quality=85, alpha_quality=90, method=6)
+    return path
+
+
+def render_styles(polished, out_dir):
     paths = {}
     for name, style in STYLES.items():
         path = out_dir / f'b-{name}.jpg'
         style(polished).save(path, 'JPEG', quality=90)
         paths[name] = path
+    return paths
+
+
+def render(subject_path, out_dir):
+    polished, info = polish(Image.open(subject_path).convert('RGBA'))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = render_styles(polished, out_dir)
+    paths['cutout'] = save_cutout(polished, out_dir / 'cutout.webp')
     return paths, info
 
 
