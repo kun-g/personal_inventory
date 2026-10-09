@@ -707,6 +707,30 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
 
+    @tool(annotations=READ)
+    def get_kit(item_id: str) -> dict:
+        """套装双向查询（原型，Issue #31）：components 是该物品的组件及完整度（在套装里、在别处、被借走、未登记、数量不足、位置未知等），part_of 是包含它的套装；version 用于 update_kit。"""
+        return client.json('GET', f'/api/items/{uuid.UUID(item_id)}/kit')
+
+    @tool(annotations=WRITE, description='建立或解除套装组成关系（原型，Issue #31）。kit_id 是代表整套的物品。changes 每项为 '
+          '{"action":"add","component_id":物品id,"quantity":1} 或未入库组件 {"action":"add","name":"杜邦线","quantity":2,"unit":"根"}，'
+          '{"action":"remove","link_id":…}，{"action":"lend","link_id":…,"lent_to":"借给谁或哪个项目"}，{"action":"return","link_id":…}。'
+          'link_id 见 get_kit。撤销：提供 revert_history_id（返回值或 /kit/history 的 history_id），恢复该次修改之前的组件清单，此时 changes 留空。'
+          '组件单位须与库存一致；不改物品本身的位置或数量。自动使用最新 version。' + RETRY)
+    def update_kit(kit_id: str, reason: str, changes: list[dict] | None = None,
+                   revert_history_id: int | None = None, request_key: str = '') -> dict:
+        kit_id = str(uuid.UUID(kit_id))
+        reason = reason_text(reason)
+        if bool(changes) == (revert_history_id is not None):
+            raise InventoryError('请只提供 changes 或 revert_history_id 之一')
+        def prepare(op):
+            version = client.json('GET', f'/api/items/{kit_id}/kit')['version']
+            if revert_history_id is not None:
+                return 'POST', f'/api/items/{kit_id}/kit/revert', {
+                    'history_id': revert_history_id, 'version': version, 'reason': reason}
+            return 'POST', f'/api/items/{kit_id}/kit', {'changes': changes, 'version': version, 'reason': reason}
+        return client.write('update_kit', [kit_id, changes, revert_history_id, reason], request_key, prepare)
+
     @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。' + RETRY)
     def revert_change(item_id: str, history_id: int, reason: str, request_key: str = '') -> dict:
         item_id = str(uuid.UUID(item_id))

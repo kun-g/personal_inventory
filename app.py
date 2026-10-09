@@ -365,6 +365,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_showcase_processing(app)
     from item_showcase import install as install_item_showcase
     install_item_showcase(app, body, now)
+    from kits import install as install_kits
+    install_kits(app, body, now)
     return app
 
 

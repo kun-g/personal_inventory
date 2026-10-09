@@ -111,11 +111,11 @@ def test_tool_catalog_rules_and_defaults(tmp_path):
         server = create_server(client)
         tools = await server.list_tools()
         readonly = {'search_items', 'get_item', 'list_locations', 'list_review_queue', 'get_photo',
-                    'get_showcase_candidates', 'get_showcase_image'}
+                    'get_showcase_candidates', 'get_showcase_image', 'get_kit'}
         assert {t.name for t in tools} == readonly | {
             'update_item', 'commit_candidates', 'request_reorganize', 'create_location',
             'start_recognition', 'create_item', 'collect_photos', 'revert_change',
-            'submit_showcase_candidate', 'set_item_showcase', 'request_item_cutout'}
+            'submit_showcase_candidate', 'set_item_showcase', 'request_item_cutout', 'update_kit'}
         for tool in tools:
             assert tool.annotations.readOnlyHint == (tool.name in readonly)
             assert tool.annotations.idempotentHint is True
@@ -255,7 +255,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
 
     async def workflow():
         async with mcp_session(url, app.config['DATA_DIR']) as session:
-            assert len((await session.list_tools()).tools) == 18
+            assert len((await session.list_tools()).tools) == 20
             taxonomy = await session.read_resource('inventory://taxonomy')
             assert '开发板与模块' in taxonomy.contents[0].text
             location = await call(session, 'create_location', name='测试盒', code='M1')
@@ -292,6 +292,17 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
             assert await call(session, 'revert_change', **revert_args) == {**reverted, 'replayed': True}
             # Receipt replays never undo the later revert, and are explicitly marked stale.
             assert await call(session, 'update_item', **update_args) == {**updated, 'replayed': True}
+            kit_args = dict(kit_id=item['id'], reason='组成套装',
+                            changes=[{'action': 'add', 'name': '杜邦线', 'quantity': 2, 'unit': '根'}])
+            kit = await call(session, 'update_kit', **kit_args)
+            assert kit['result']['counts'] == {'unregistered': 1} and kit['result']['version'] == 1
+            assert await call(session, 'update_kit', **kit_args) == {**kit, 'replayed': True}
+            undone = await call(session, 'update_kit', kit_id=item['id'], reason='撤销组成',
+                                revert_history_id=kit['result']['history_id'])
+            assert undone['result']['components'] == [] and undone['result']['version'] == 2
+            view = await call(session, 'get_kit', item_id=item['id'])
+            assert view['version'] == 2 and not view['is_kit'] and view['part_of'] == []
+            assert (await session.call_tool('update_kit', {'kit_id': item['id'], 'reason': 'x'})).isError
             collect_args = {'photos': images[1:], 'location_id': loc_id,
                             'note': '  原始整批说明：大概三件\n', 'photo_notes': {'1': '正面特写', '2': '背面标识'}}
             batch = (await call(session, 'collect_photos', **collect_args))['result']
