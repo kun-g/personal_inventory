@@ -1,5 +1,7 @@
 # 目标架构与迁移路线
 
+> 2026-10-10 #58：项目域已下线；通用 MoveStock、stock_item_events 和 stock_transfers 保留在物品域。`inventory/migrations/remove_projects.py` 沿用现有幂等迁移模块，在启动改 schema 前自动备份并事务删表，提供独立 dry-run；完整版本迁移 runner 仍未实现。见 [迁移说明](../features/stock-moves.md)。
+
 2026-10-09，Issue #13 第一步。现状与根因见 [assessment.md](assessment.md)。本文给出目标形态和逐步迁移路线，关键决策的取舍记录在 [adr/](adr/)。
 
 **这是方案，尚待用户确认。** 第二步原型等 PR #7、#9、#10 合并后再开始，并且只做用户确认的那一步。

@@ -79,6 +79,9 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         if conn:
             conn.close()
 
+    # Destructive legacy cleanup backs up before any startup schema changes.
+    from inventory.migrations.remove_projects import migrate as remove_projects
+    remove_projects(data)
     with app.app_context():
         db().executescript('''
         PRAGMA journal_mode=WAL;
@@ -281,8 +284,20 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_batches(app, validate_item, item_dict, now)
     from agent_api import install as install_agent_api
     install_agent_api(app, transaction_item, validate_item, item_dict, body, now)
-    from reservations import install as install_reservations
-    install_reservations(app, body)
+    from inventory.items.service import initialize_stock, MoveStock
+    with app.app_context(), app.db() as conn:
+        initialize_stock(conn)
+
+    @app.get('/api/items/<item_id>')
+    def item_detail(item_id):
+        item = db().execute('SELECT * FROM items WHERE id=?', (identifier(item_id),)).fetchone()
+        if item is None:
+            abort(404, '物品不存在')
+        return jsonify(item_dict(item))
+
+    @app.post('/api/items/<item_id>/move')
+    def move_item(item_id):
+        return operation_response(apply(operation_context(), MoveStock(body(), target=identifier(item_id))))
     from showcase_processing import install as install_showcase_processing
     install_showcase_processing(app)
     from item_showcase import install as install_item_showcase

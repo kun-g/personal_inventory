@@ -639,19 +639,11 @@ def test_http_actions_require_explicit_uuid_operation_id(client, location, prefi
     assert client.get(f'/api/items/{item["id"]}/attributes').json['version'] == 1
 
 
-def test_actions_preserve_item_and_project_with_both_reserved_and_held(app, client, location):
-    from test_reservations import create_project, move, current_item
+def test_actions_preserve_item_quantity_and_history(app, client, location):
     item = make(client, location, quantity=10, condition='usable')
     attrs(client, item, **remaining(moisture_proof='是'))
-    project = create_project(client)
-    held = move(client, project, 'checkout', item, 2, disposition='hold')
-    assert held.status_code == 200
-    reserved = move(client, held.json['project'], 'reserve', current_item(client, item), 2)
-    assert reserved.status_code == 200
     item_before = client.get(f'/api/items/{item["id"]}').json
     history_before = client.get(f'/api/items/{item["id"]}/history').json
-    project_before = client.get(f'/api/projects/{project["id"]}').json
-    assert item_before['availability']['held'] == item_before['availability']['reserved'] == 2
     for version, action, fields in [(1, 'record_remaining', dict(quantity=0.2, precision='estimate', unit='卷')),
                                     (2, 'restock', dict(quantity=2, precision='estimate', unit='卷')),
                                     (3, 'replace_desiccant', {})]:
@@ -659,7 +651,6 @@ def test_actions_preserve_item_and_project_with_both_reserved_and_held(app, clie
             apply(Context(app.db()), ConsumableAction(action_payload(action, version, **fields), target=item['id']))
         assert client.get(f'/api/items/{item["id"]}').json == item_before
         assert client.get(f'/api/items/{item["id"]}/history').json == history_before
-        assert client.get(f'/api/projects/{project["id"]}').json == project_before
 
 
 def test_restock_compares_to_aged_amount_not_old_observation(app, client, location, monkeypatch):

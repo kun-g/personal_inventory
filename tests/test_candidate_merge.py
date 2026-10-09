@@ -10,7 +10,7 @@ from inventory.context import Context
 from inventory.errors import DomainError
 from inventory.operations import apply
 from test_app import H, app, client, location, uid
-from test_reservations import create_project, move, current_item
+from stock_helpers import current_item
 
 
 def upload(client, seed=1):
@@ -141,7 +141,7 @@ def test_photo_limit_choices_and_immutable_merged_candidate(client, location):
     assert saved.json['candidates'][0]['merged_into'] == item['id']
 
 
-@pytest.mark.parametrize('conflict', ['item_version', 'attribute_version', 'version', 'unit', 'location', 'project'])
+@pytest.mark.parametrize('conflict', ['item_version', 'attribute_version', 'version', 'unit', 'location'])
 def test_conflicts_rollback_everything(app, client, location, conflict):
     item, batch = setup(client, location, attributes=attrs(color='蓝色'))
     body = payload(item, batch)
@@ -154,10 +154,6 @@ def test_conflicts_rollback_everything(app, client, location, conflict):
             row['unit'] = '袋'
         elif conflict == 'location':
             row['location_id'] = client.post('/api/locations', headers=H, json=dict(id=uid(), name='另一个盒', code='B')).json['id']
-        else:
-            project = create_project(client)
-            assert move(client, project, 'reserve', item, 1).status_code == 200
-            row.update(quantity=None, precision='unknown')
         batch = client.put(f"/api/batches/{batch['id']}", headers=H, json={'version': batch['version'], 'candidates': [row]}).json
         body['version'] = batch['version']
     before = current_item(client, item)
@@ -169,21 +165,6 @@ def test_conflicts_rollback_everything(app, client, location, conflict):
     assert client.get(f"/api/agent/operations/{body['operation_id']}").status_code == 404
     with app.app_context():
         assert app.db().execute('SELECT COUNT(*) FROM candidate_merges').fetchone()[0] == 0
-
-
-def test_undo_project_reservation_conflict_is_atomic(client, location):
-    item, batch = setup(client, location, attributes=attrs(color='蓝色'))
-    body = payload(item, batch)
-    body['quantity_mode'] = 'add_stock'
-    result = submit(client, batch, body).json
-    project = create_project(client)
-    assert move(client, project, 'reserve', result['item'], 4).status_code == 200
-    response = client.post(f"/api/candidate-merges/{result['merge_id']}/revert", headers=H, json=dict(
-        operation_id=uid(), version=result['version'], reason='撤销'))
-    assert response.status_code == 409 and response.json['code'] == 'stock_committed'
-    assert current_item(client, item)['quantity'] == 5
-    assert client.get(f"/api/items/{item['id']}/attributes").json['version'] == 1
-    assert client.get(f"/api/batches/{batch['id']}").json['candidates'][0]['saved']
 
 
 def test_attribute_conflict_choices_and_undo_boundary(client, location):
@@ -326,3 +307,20 @@ def test_merge_receipt_reuse_and_later_attribute_edit_block_undo(client, locatio
         version=result['version'], operation_id=uid(), reason='撤销'))
     assert rejected.status_code == 409 and rejected.json['code'] == 'version_conflict'
     assert client.get(f"/api/batches/{batch['id']}").json['candidates'][0]['saved']
+
+
+@pytest.mark.parametrize('corrupt_quantity', ['Infinity', '-Infinity', 'NaN', 'sNaN', 'not-a-number'])
+def test_corrupt_stored_quantity_cannot_crash_or_partially_merge(app, client, location, corrupt_quantity):
+    item, batch = setup(client, location)
+    body = payload(item, batch)
+    body['quantity_mode'] = 'add_stock'
+    with app.app_context(), app.db() as conn:
+        conn.execute('UPDATE items SET quantity=? WHERE id=?', (corrupt_quantity, item['id']))
+    before = current_item(client, item)
+    history = client.get(f"/api/items/{item['id']}/history").json
+    response = submit(client, batch, body)
+    assert response.status_code == 409 and response.json['code'] == 'invalid_quantity'
+    assert current_item(client, item) == before
+    assert client.get(f"/api/items/{item['id']}/history").json == history
+    assert not client.get(f"/api/batches/{batch['id']}").json['candidates'][0]['saved']
+    assert client.get(f"/api/agent/operations/{body['operation_id']}").status_code == 404
