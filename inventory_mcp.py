@@ -529,6 +529,11 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         return client.json('GET', '/api/locations')
 
     @tool(annotations=READ)
+    def get_location_audit(location_id: str) -> dict:
+        """一个位置的巡检计划：直接存放的应有物品、未关闭的待查和待拍照、子位置、上次巡检与是否到期。不含子位置中的物品。系统位置返回不可巡检原因。"""
+        return client.json('GET', f'/api/locations/{uuid.UUID(location_id)}/audit')
+
+    @tool(annotations=READ)
     def list_review_queue(batch_id: str | None = None) -> list[dict]:
         """待整理批次及候选、后台状态、修改意见与已有库存关联；指定 batch_id 可读取已入库批次。"""
         if batch_id:
@@ -760,6 +765,28 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         payload.update(submitted_notes)
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
+
+    @tool(annotations=WRITE, description='提交一次位置巡检，或撤销该位置最近一次。lines 正好覆盖 get_location_audit 的应有物品，result 为 present 或 missing。不在只记待查，不删除、不改实物状态、不改位置。extras 是多出来的：photos 为已上传实拍预览编号时才建档，没有照片只记待拍照。每次新巡检或撤销使用新 request_key，重试复用原值。撤销时只传 revert_audit_id。新建物品若已被另行修改，撤销会拒绝。清单与当前位置不一致时返回 audit_stale，需重新读取计划。' + RETRY)
+    def record_location_audit(location_id: str, reason: str, request_key: str, lines: list[dict] | None = None,
+                              extras: list[dict] | None = None, interval_days: int = 90,
+                              revert_audit_id: str = '') -> dict:
+        require_request_key(request_key)
+        location_id = str(uuid.UUID(location_id))
+        reason = reason_text(reason)
+        if revert_audit_id:
+            if lines or extras:
+                raise InventoryError('撤销巡检时不要同时提交清单或多出的物品')
+            revert_audit_id = str(uuid.UUID(revert_audit_id))
+            return client.write('revert_location_audit', [location_id, revert_audit_id, reason], request_key,
+                                lambda op: ('POST', f'/api/locations/{location_id}/audits/{revert_audit_id}/revert',
+                                            {'reason': reason}))
+        if lines is None:
+            raise InventoryError('请提交本次应有物品的在位清单')
+        if type(interval_days) is not int or not 30 <= interval_days <= 365:
+            raise InventoryError('提醒间隔需为 30 到 365 天')
+        payload = {'reason': reason, 'interval_days': interval_days, 'lines': lines, 'extras': extras or []}
+        return client.write('record_location_audit', [location_id, payload], request_key,
+                            lambda op: ('POST', f'/api/locations/{location_id}/audits', payload))
 
     @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。物品和位置撤销都必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
     def revert_change(item_id: str, history_id: int, reason: str, request_key: str,

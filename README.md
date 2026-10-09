@@ -213,12 +213,14 @@ orca terminal create --worktree current --command 'codex' --json
 | --- | --- |
 | `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含历史及识别状态 |
 | `list_locations`、`list_review_queue` | 位置和待整理候选；指定 `batch_id` 可查询收集、重新整理的进展 |
+| `get_location_audit` | 一个位置的应有物品、待查、待拍照、子位置和是否到期 |
 | `get_photo` | 将预览作为 MCP 图片交给 agent；未完成预览时提示稍后重试 |
 | `update_item`、`revert_change` | 修改指定字段；按历史编号恢复 before 快照 |
 | `create_item`、`commit_candidates` | 直接新建库存；核对选中候选并原子入库 |
 | `collect_photos`、`request_reorganize` | 收集照片进入后台整理；提交候选修改意见 |
 | `create_location`、`start_recognition` | 创建位置；触发单件识别，复用已有排队、运行或完成任务 |
 | `update_location`、`delete_location`、`archive_location` | 编辑、删除空位置、归档/取消归档；返回位置撤销参数 |
+| `record_location_audit` | 提交一次位置巡检，或撤销该位置最近一次 |
 
 stdio 下，`create_item` 的 `photos` 接受 `[{"path":"/绝对路径/照片.jpg"}]`、`[{"url":"https://…"}]`、`[{"base64":"…"}]` 或 `[{"photo_id":"<sha256>.preview.jpg"}]`，每张只提供一种来源；最多 8 张，单张 20 MiB。`collect_photos` 用相同结构，最多 20 张。HTTP 下默认仅接受 base64 和 URL 来源；只有显式设置非空 `INVENTORY_PHOTO_DIRS` 才接受白名单内的 path，不接受 photo_id 来源。
 
@@ -240,7 +242,7 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 
 `create_location`、`collect_photos`、`start_recognition` 不写入物品 history；请求中的 `[agent]` 原因不构成物品历史审计。`request_reorganize` 的意见保存在批次反馈中。位置编辑、归档、删除和撤销写入独立 `location_history`，见下方位置管理。
 
-全部工具有 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`。可自动允许 5 个只读工具，写工具是否自动允许由用户决定。Claude Code 可在项目 `.claude/settings.local.json` 中合并以下名单：
+全部工具有 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`。可自动允许 6 个只读工具，写工具是否自动允许由用户决定。Claude Code 可在项目 `.claude/settings.local.json` 中合并以下名单：
 
 ```json
 {"permissions":{"allow":[
@@ -248,7 +250,8 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
   "mcp__inventory-local__get_item",
   "mcp__inventory-local__list_locations",
   "mcp__inventory-local__list_review_queue",
-  "mcp__inventory-local__get_photo"
+  "mcp__inventory-local__get_photo",
+  "mcp__inventory-local__get_location_audit"
 ]}}
 ```
 
@@ -275,6 +278,12 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 | POST `/api/locations/:id/revert` | `history_id`；恢复该条历史的 before 快照，仍校验短编号、父位置和环；删除后先撤销最近的删除 |
 
 MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delete_location(location_id, reason, request_key)`、`archive_location(location_id, reason, request_key, archived=true)`，均要求非空 `request_key`，自动取版本、持久重试并添加 `[agent]` 原因。结果的 `undo.arguments` 可传给 `revert_change` 并补 `reason` 和新的 `request_key`；`entity="location"` 时，其兼容参数 `item_id` 填位置 ID，默认仍撤销物品。每次新的位置编辑、归档、取消归档、删除或撤销都使用新 request_key，同一次动作的网络重试复用原值；即使原因相同，也不能将上次动作的键用于下一次状态切换。前端以当前版本和请求内容区分新动作。撤销后缀超过原因长度时截断原因为后缀留位，不拒绝合法撤销。撤销会覆盖目标历史之后的字段修改；父位置已删除或短编号被占用时先解决冲突再恢复。新增工具是写工具，沿用 stdio 客户端审批和 HTTP bearer / Host / Origin 权限规则。
+
+## 位置巡检（#37）
+
+原型。打开一个位置（扫码仍是 `/?location=<位置 id>`，或从位置列表选中）后，`GET /api/locations/:id/audit` 给出**直接**放在这里的应有物品，不含子位置，也不含已处理（`disposed`）和待到货（`incoming`）。用户逐件标 `present`（在）或 `missing`（不在），并列出多出来的东西。`POST /api/locations/:id/audits` 一次写完：清单必须和当前应有物品一致，否则 `409 audit_stale` 并返回当前编号。不在只新增一条待查，不删除、不改实物状态、不改位置、不写物品 history。多出来的物品带上已上传的实拍预览编号才入库（身份待确认、数量未知，history 原因即本次巡检原因）；没有照片只记待拍照，下次带同一 `observation_id` 和照片再入库。相同 `operation_id` 和内容返回原回执。`POST .../audits/:audit_id/revert` 只能撤销该位置最近一次，把这次新建且仍未被修改的物品标为已处理，并重新打开这次关掉的待查。默认 90 天后再提醒，可传 30–365；到期只体现在计划的 `due` 上，没有推送。未定位和随身 / 在用不巡检。详情、取舍和试跑见 [docs/features/location-audit.md](docs/features/location-audit.md)。
+
+MCP：`get_location_audit(location_id)` 读计划；`record_location_audit` 提交或撤销。写操作要非空 `request_key`（新的一次用新值，重试复用），原因自动加 `[agent]`。照片不在这个工具里上传，沿用已有 `/api/photos`，再把预览编号放进 `extras.photos`。
 
 ## 物品展示图（#18）
 

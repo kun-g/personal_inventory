@@ -1,0 +1,28 @@
+---
+name: location-audit
+description: "有物的位置巡检：打开一个位置，逐件确认在、不在或多出来，记下待查，有照片才把多出来的入库。用户说「盘点这个柜子」「这个抽屉对一下」「巡检」「哪些位置该盘了」时使用。原型，对应 Issue #37。"
+---
+
+# 位置巡检
+
+对照一个位置的应有清单做在位确认。术语见 [CONTEXT.md](../../../CONTEXT.md)。规则在服务端，下面只写调用顺序和必须等人确认的地方。
+
+## 连接
+
+只用本仓库的 `inventory_mcp.py`，连本 checkout 的 `.inventory.env` 端口。不要连 `127.0.0.1:8765`。
+
+## 步骤
+
+1. 确定位置：用户给的编号、名称，或扫码打开的 `/?location=<id>`。`list_locations` 把名称解成 id。一次只巡检这一个位置，子位置另开一次。
+2. `get_location_audit`。`auditable` 为 false 时转述 `blocked_reason`，停止。未定位要先归位，随身 / 在用不盘。
+3. 把 `expected` 念给用户，每件记下 `present` 或 `missing`。漏掉或多出来的编号不要猜，重新读计划。`open_missing` 为 true 的是上次待查。`photo_count` 为 0 或身份仍待确认时，只提示以后按补全建议处理，这次不改照片、不改身份。
+4. 用户说多出来的：有已上传实拍预览编号就放进 `extras.photos`，没有就只留名称，记成待拍照。不要调用 `create_item` 绕过这次巡检。
+5. 列出对应表，等人确认后再 `record_location_audit`。`lines` 正好覆盖 `expected`。`reason` 写清这次站在哪个位置、确认了什么。新的一次用新 `request_key`，网络重试复用原值。
+6. 回复在、不在、新建、待拍照的数量，以及 `next_due_at`。用户要撤销时，对返回的巡检 id 再调一次并只填 `revert_audit_id`，换一个新的 `request_key`。
+
+## 不要做的事
+
+- 不要因为不在就 `update_item` 改成 `disposed`，也不要删物品或删位置。
+- 不要在巡检里改数量、分类、身份。数量对不上只写在该行 `note`。
+- `audit_stale` 时重新 `get_location_audit`，用新的 `request_key` 提交。
+- 归档位置可以巡检；警告只说明它已归档，不要顺手取消归档。

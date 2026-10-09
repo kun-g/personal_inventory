@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory, session
+from flask import Flask, abort, g, has_request_context, jsonify, request, send_file, send_from_directory, session
 from categories import category_table
 from operation_receipts import REPLAY_HEADER, replay
 from quantities import quantity_value
@@ -60,16 +60,24 @@ def require_location(conn, location_id):
         abort(response)
 
 
-def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次登记'):
-    """Persist validated fields with the shared version, operation and history rules."""
+def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次登记', manage_transaction=True):
+    """Persist validated fields with the shared version, operation and history rules.
+
+    Pass manage_transaction=False only when the caller already holds BEGIN IMMEDIATE
+    on this connection and will commit or roll back the whole operation.
+    """
     item_id = identifier(b.get('id'))
     op_id = identifier(b.get('operation_id'))
     payload_hash = hashlib.sha256(json.dumps(b, sort_keys=True).encode()).hexdigest()
-    with conn:
-        conn.execute('BEGIN IMMEDIATE')
+
+    def persist():
+        # A nested write must not mark the outer HTTP response as a receipt hit.
+        replayed_before = g.get('operation_replayed', False) if has_request_context() else False
         previous = replay(conn, op_id, 'edit' if editing else 'create', item_id, payload_hash,
                           conflict='该操作已经提交，请刷新查看记录')
         if previous is not None:
+            if not manage_transaction and has_request_context():
+                g.operation_replayed = replayed_before
             return previous
         # Recheck after acquiring the write lock: the earlier field validation may race deletion.
         if 'location_id' in fields:
@@ -101,7 +109,13 @@ def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次�
                      (item_id, json.dumps(item_dict(before)) if before else None, json.dumps(after), reason, now()))
         conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
                      (op_id, 'edit' if editing else 'create', item_id, payload_hash, json.dumps(after), now()))
-    return after
+        return after
+
+    if not manage_transaction:
+        return persist()
+    with conn:
+        conn.execute('BEGIN IMMEDIATE')
+        return persist()
 
 
 def create_app(data_dir=None, password=None, testing=False, *, start_workers=False):
@@ -381,6 +395,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_showcase_processing(app)
     from item_showcase import install as install_item_showcase
     install_item_showcase(app, body, now)
+    from location_audits import install as install_location_audits
+    install_location_audits(app, transaction_item, validate_item, item_dict, body, now)
     return app
 
 
