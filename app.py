@@ -90,7 +90,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
           quantity REAL, precision TEXT NOT NULL CHECK(precision IN ('exact','estimate','unknown')),
           unit TEXT NOT NULL, category TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
           condition TEXT NOT NULL DEFAULT 'untested', identity TEXT NOT NULL DEFAULT 'pending',
-          notes TEXT NOT NULL DEFAULT '', photos TEXT NOT NULL DEFAULT '[]',
+          notes TEXT NOT NULL DEFAULT '', photos TEXT NOT NULL DEFAULT '[]', usage_frequency TEXT,
           source TEXT UNIQUE, original TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
           version INTEGER NOT NULL DEFAULT 1,
           CHECK(quantity IS NULL OR quantity>=0),
@@ -135,7 +135,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         payload = error.to_dict()
         if error.code == 'location_version_conflict':
             payload['version'] = error.details['current']
-        elif error.code in ('location_not_empty', 'batch_notes_conflict'):
+        elif error.details and (error.code.startswith(('audit_', 'idle_'))
+                                or error.code in ('location_not_empty', 'batch_notes_conflict')):
             payload.update(error.details)
         return jsonify(payload), error.status
 
@@ -284,6 +285,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_showcase_processing(app)
     from item_showcase import install as install_item_showcase
     install_item_showcase(app, body, now)
+    from location_audits import install as install_location_audits
+    install_location_audits(app, body, now)
     from attributes import install as install_attributes
     install_attributes(app, body, identifier, now)
     from book_lookup import install as install_book_lookup

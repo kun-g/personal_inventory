@@ -8,7 +8,7 @@ import pytest
 from inventory import operations
 
 ROOT = Path(__file__).resolve().parents[1]
-DOMAINS = {'items', 'locations', 'batches', 'showcase', 'projects'}
+DOMAINS = {'items', 'locations', 'batches', 'showcase', 'projects', 'audits'}
 OWNERS = {
     'projects': 'inventory/projects/', 'stock_commitments': 'inventory/projects/',
     'stock_movements': 'inventory/projects/', 'stock_consumption': 'inventory/projects/',
@@ -19,6 +19,7 @@ OWNERS = {
     'attribute_history': 'inventory/items/', 'locations': 'inventory/locations/',
     'batches': 'inventory/batches/', 'batch_feedback': 'inventory/batches/',
     'item_showcases': 'inventory/showcase/', 'showcase_candidates': 'inventory/showcase/',
+    'location_audits': 'inventory/audits/', 'location_audit_lines': 'inventory/audits/',
     'history': 'inventory/_operations_impl.py', 'location_history': 'inventory/_operations_impl.py',
     'showcase_history': 'inventory/_operations_impl.py', 'operations': 'inventory/_operations_impl.py',
 }
@@ -67,6 +68,8 @@ SCHEMA_ADDITIONS = {
     ('batches.py', 'install'): {'batches'},
     ('inventory/locations/service.py', 'initialize'): {'locations'},
     ('inventory/migrations/audit.py', 'migrate'): {'history', 'location_history', 'showcase_history', 'operations'},
+    ('inventory/items/service.py', 'ensure_usage_frequency'): {'items'},
+    ('inventory/audits/service.py', 'ensure_schema'): {'location_audit_lines'},
 }
 
 
