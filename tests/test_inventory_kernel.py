@@ -101,7 +101,7 @@ def test_immediate_rolls_back_on_error(conn):
     conn.execute("CREATE TRIGGER fail_receipt BEFORE INSERT ON operations BEGIN SELECT RAISE(ABORT, 'boom'); END")
     import sqlite3
     with pytest.raises(sqlite3.IntegrityError, match='boom'):
-        operations.apply(Context(conn), CreateLocation({'id': uid(), 'name': '回滚', 'code': 'ROLLBACK'}))
+        operations.apply(Context(conn), CreateLocation({'id': uid(), 'operation_id': uid(), 'name': '回滚', 'code': 'ROLLBACK'}))
     assert conn.execute("SELECT COUNT(*) FROM locations WHERE code='ROLLBACK'").fetchone()[0] == 0
     assert conn.execute('SELECT COUNT(*) FROM operations').fetchone()[0] == 0
 

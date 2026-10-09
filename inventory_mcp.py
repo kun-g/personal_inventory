@@ -287,7 +287,7 @@ class InventoryClient:
         self.http_mode = http_mode
         self.http = httpx.Client(base_url=self.url, timeout=45, trust_env=False,
                                  follow_redirects=False, transport=transport,
-                                 headers={'X-Inventory-Client': 'web', 'X-Inventory-Actor': 'mcp', 'Origin': self.url})
+                                 headers={'X-Inventory-Client': 'web', 'Origin': self.url})
         self.authenticated = False
         self.login_lock = threading.Lock()
         self.auth_generation = 0
@@ -649,7 +649,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                     return receipt
                 photo_id = await client.upload(photo, sources[0].get('sha256'), origin=kind)
                 return await anyio.to_thread.run_sync(lambda: client.submit(op, 'POST',
-                    f'/api/items/{item_id}/showcase/candidates', {**fields, 'photo_id': photo_id}), abandon_on_cancel=True)
+                    f'/api/agent/items/{item_id}/showcase/candidates', {**fields, 'photo_id': photo_id}), abandon_on_cancel=True)
         except TimeoutError as error:
             raise InventoryError('提交候选超时，可用相同参数重试') from error
 
@@ -663,14 +663,14 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         payload = dict(kind=kind, version=version, reason=reason_text(reason), confirmed_by_user=True,
                        photo_id=photo_id, candidate_id=candidate_id)
         return client.write('set_item_showcase', {'item_id': item_id, **payload}, request_key,
-                            lambda op: ('PUT', f'/api/items/{item_id}/showcase', payload))
+                            lambda op: ('PUT', f'/api/agent/items/{item_id}/showcase', payload))
 
     @tool(annotations=ADD, description='请求对物品的一张实拍重新抠图。后台失败不影响库存；不改变用户的当前选择。相同 request_key 重放原任务回执，要再次处理须换 request_key。用 get_showcase_candidates 查看最新状态。')
     def request_item_cutout(item_id: str, photo_id: str, reason: str = '重新抠图', request_key: str = '') -> dict:
         item_id = str(uuid.UUID(item_id))
         payload = dict(photo_id=photo_id, reason=reason_text(reason))
         return client.write('request_item_cutout', {'item_id': item_id, **payload}, request_key,
-                            lambda op: ('POST', f'/api/items/{item_id}/showcase/retry', payload))
+                            lambda op: ('POST', f'/api/agent/items/{item_id}/showcase/retry', payload))
 
     @tool(annotations=WRITE, description='只提供要修改的字段和原因；自动补齐其他字段与最新 version。' + RULES + RETRY)
 
@@ -684,7 +684,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         def prepare(op):
             item = client.item(item_id)
             fields = {k: item[k] for k in ITEM_FIELDS}
-            return 'PUT', f'/api/items/{item_id}', {**fields, **changes, 'id': item_id,
+            return 'PUT', f'/api/agent/items/{item_id}', {**fields, **changes, 'id': item_id,
                                                    'version': item['version'], 'reason': reason}
         return client.write('update_item', [item_id, changes, reason], request_key, prepare)
 
@@ -745,7 +745,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         fields = {'name': name.strip(), 'code': code.strip().upper(),
                   'parent_id': str(uuid.UUID(parent_id)) if parent_id else None}
         op = client.operation_id('create_location', fields, request_key)
-        result = client.json('POST', '/api/locations', json={**fields, 'id': op, 'operation_id': op,
+        result = client.json('POST', '/api/agent/locations', json={**fields, 'id': op, 'operation_id': op,
                                                           'reason': reason_text('新建位置')})
         return {'operation_id': op, 'result': result}
 
@@ -755,7 +755,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         reason = reason_text(reason)
         def prepare(op):
             location = client.location(location_id)
-            return method, f'/api/locations/{location_id}{suffix}', {
+            return method, f'/api/agent/locations/{location_id}{suffix}', {
                 **fields, 'version': location['version'], 'reason': reason}
         result = client.write(tool_name, [location_id, fields, reason], request_key, prepare)
         return {**result, 'undo': {'tool': 'revert_change', 'arguments': {
@@ -812,12 +812,12 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 history = client.json('GET', f'/api/locations/{item_id}/history')
                 if not history:
                     raise InventoryError('位置没有变更历史')
-                return 'POST', f'/api/locations/{item_id}/revert', {
+                return 'POST', f'/api/agent/locations/{item_id}/revert', {
                     'history_id': history_id, 'version': history[0]['version'], 'reason': reason}
             return client.write('revert_location', [item_id, history_id, reason], request_key, prepare_location)
         def prepare(op):
             item = client.item(item_id)
-            return 'POST', f'/api/items/{item_id}/revert', {'history_id': history_id,
+            return 'POST', f'/api/agent/items/{item_id}/revert', {'history_id': history_id,
                                                          'version': item['version'], 'reason': reason}
         return client.write('revert_change', [item_id, history_id, reason], request_key, prepare)
 

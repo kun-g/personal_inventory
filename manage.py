@@ -18,6 +18,7 @@ from inventory.context import Context
 from inventory.operations import apply as apply_operation
 from inventory.items.service import NormalizeCategory
 from inventory.errors import DomainError
+from inventory.migrations.audit import migrate
 from categories import category_values, suggest_category
 from locations import UNLOCATED
 
@@ -70,6 +71,8 @@ def normalize_categories(data, apply=False, confirmed=None):
             with closing(sqlite3.connect(database + '?mode=rw', uri=True, timeout=20)) as conn:
                 conn.row_factory = sqlite3.Row
                 conn.execute('PRAGMA foreign_keys=ON')
+                with conn:
+                    migrate(conn)
                 for item, row in zip(items, rows):
                     if not row['changed'] or row['needs_confirmation']:
                         continue

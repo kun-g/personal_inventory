@@ -114,6 +114,7 @@ def install(app, validate_item, item_dict, now):
             app.db().execute('ALTER TABLE batches ADD COLUMN source_item_id TEXT')
         columns={r['name'] for r in app.db().execute('PRAGMA table_info(batches)')}
         for name,definition in [('attempts','INTEGER NOT NULL DEFAULT 0'),('retry_at','REAL'),('error','TEXT'),('note',"TEXT NOT NULL DEFAULT ''"),('photo_notes',"TEXT NOT NULL DEFAULT '{}'")]:
+            # inventory-sql: allow-dynamic batches -- fixed legacy startup column definitions
             if name not in columns:app.db().execute(f'ALTER TABLE batches ADD COLUMN {name} {definition}')
         if app.config['START_WORKERS']:
             app.db().execute("UPDATE batches SET status='queued' WHERE status='running'")

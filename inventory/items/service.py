@@ -5,11 +5,12 @@ HTTP uses CreateItem/UpdateItem and CLI uses NormalizeCategory through apply.
 """
 import json
 
-from inventory import operations
+from inventory import _operations_impl as operations
 from inventory.commands import Command
+from inventory.actors import reason_for_actor
 from inventory.context import Context
 from inventory.errors import NOT_FOUND_MESSAGE, DomainError
-from inventory.values import identifier, now, text
+from inventory.values import identifier, now, text, photo_id as validate_photo_id
 from inventory.quantities import quantity_value
 
 ITEM_FIELDS = frozenset(('name', 'location_id', 'quantity', 'precision', 'unit', 'category',
@@ -39,9 +40,8 @@ def validate_item(ctx, b):
     if not isinstance(photos, list) or len(photos) > 8:
         raise DomainError('invalid', '每条记录最多 8 张照片')
     for photo_id in photos:
-        if (not isinstance(photo_id, str) or len(photo_id) != 76 or not photo_id.endswith('.preview.jpg')
-                or any(c not in '0123456789abcdef' for c in photo_id[:64])
-                or ctx.photo_exists is None or not ctx.photo_exists(photo_id)):
+        validate_photo_id(photo_id, message='照片尚未上传完成')
+        if ctx.photo_exists is None or not ctx.photo_exists(photo_id):
             raise DomainError('invalid', '照片尚未上传完成')
         if ctx.require_user_photo is None:
             raise RuntimeError('photo origin validation is required')
@@ -70,10 +70,12 @@ def _write(ctx, item_id, fields, *, before=None, reason):
         require_location(conn, fields['location_id'])
     if before is None:
         names = ','.join(fields)
+        # inventory-sql: allow-dynamic items -- validated ITEM_FIELDS only; values remain bound parameters
         conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{",".join("?" for _ in fields)},?,?)',
                      (item_id, *fields.values(), now(), now()))
     else:
         assignments = ','.join(f'{key}=?' for key in fields)
+        # inventory-sql: allow-dynamic items -- validated ITEM_FIELDS only; values remain bound parameters
         conn.execute(f'UPDATE items SET {assignments},updated_at=?,version=version+1 WHERE id=?',
                      (*fields.values(), now(), item_id))
     after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
@@ -131,25 +133,25 @@ class UpdateItem(Command):
     kind = 'edit'
     conflict = CreateItem.conflict
 
-    def _execute(self, ctx):
+    def _load_edit(self, ctx):
         item_id = identifier(self.target)
         before = ctx.conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
         if before is None:
             raise DomainError('not_found', NOT_FOUND_MESSAGE)
         operations._expect_version(before['version'], self.payload.get('version'), '记录已被修改，请重新打开后编辑')
         reason = operations._reason(ctx, self.payload.get('reason'))
-        return _write(ctx, item_id, validate_item(ctx, self.payload), before=before, reason=reason)
+        return before, reason
+
+    def _execute(self, ctx):
+        before, reason = self._load_edit(ctx)
+        return _write(ctx, before['id'], validate_item(ctx, self.payload), before=before, reason=reason)
 
 
 class NormalizeCategory(UpdateItem):
     fields = frozenset(('id', 'version', 'reason', 'category'))
 
     def _execute(self, ctx):
-        before = ctx.conn.execute('SELECT * FROM items WHERE id=?', (identifier(self.target),)).fetchone()
-        if before is None:
-            raise DomainError('not_found', NOT_FOUND_MESSAGE)
-        operations._expect_version(before['version'], self.payload.get('version'), '记录已被修改，请重新打开后编辑')
-        reason = operations._reason(ctx, self.payload.get('reason'))
+        before, reason = self._load_edit(ctx)
         return _write(ctx, before['id'], {'category': text(self.payload.get('category', ''), 80)}, before=before, reason=reason)
 
 
@@ -162,6 +164,9 @@ class RevertItem(Command):
         conn, b = ctx.conn, self.payload
         item_id = identifier(self.target)
         reason = operations._reason(ctx, b.get('reason'))
+        # The original revert endpoint always labelled its visible reason as agent.
+        # Preserve that text contract; authorization uses the separately stored actor.
+        reason = reason_for_actor(reason, 'mcp')
         history_id = b.get('history_id')
         if type(history_id) is not int or history_id < 1:
             raise DomainError('invalid', '历史编号无效')
@@ -187,7 +192,7 @@ class RequestRecognition(Command):
     uuid_target = True
     fields = frozenset(('reason', 'retry'))
     kind = 'recognition'
-    replay_status = 202
+    replay_status = 200
 
     def _execute(self, ctx):
         operations._reason(ctx, self.payload.get('reason'))
@@ -209,20 +214,17 @@ class QueueRecognition(Command):
         return job
 
 
-class _LegacyItem(Command):
+class _LegacyItem(UpdateItem):
     uuid_target = True
     fields = ITEM_FIELDS | {'id', 'reason', 'version'}
     conflict = CreateItem.conflict
 
     def _execute(self, ctx):
         item_id = identifier(self.target)
-        before = ctx.conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
         if self.kind == 'edit':
-            if before is None:
-                raise DomainError('not_found', NOT_FOUND_MESSAGE)
-            operations._expect_version(before['version'], self.payload.get('version'), '记录已被修改，请重新打开后编辑')
-            reason = operations._reason(ctx, self.payload.get('reason'))
+            before, reason = self._load_edit(ctx)
         else:
+            before = ctx.conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
             if before is not None:
                 raise DomainError('id_taken', '该记录已经存在，请刷新查看')
             if not json.loads(self.validated['photos']):
@@ -239,7 +241,9 @@ def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次�
     command.kind = 'edit' if editing else 'create'
     command.validated = fields
     command.creation_reason = creation_reason
-    result = operations.apply(Context(conn), command)
+    reason = b.get('reason') if editing else creation_reason
+    actor = 'mcp' if isinstance(reason, str) and reason.startswith('[agent] ') else 'web'
+    result = operations.apply(Context(conn, actor=actor), command)
     if result.replayed and on_replay is not None:
         on_replay()
     return result

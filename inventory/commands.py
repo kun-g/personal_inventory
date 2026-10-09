@@ -14,7 +14,7 @@ class Command:
     kind = None
     required_operation = True
     receipted = True
-    conflict = '操作编号已用于其他修改'
+    conflict = '操作编号已使用'
     replay_status = 200
     uuid_target = False
 

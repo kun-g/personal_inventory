@@ -2,7 +2,7 @@
 import json
 import uuid
 
-from inventory import operations
+from inventory import _operations_impl as operations
 from inventory.commands import Command
 from inventory.errors import DomainError, NOT_FOUND_MESSAGE
 from inventory.values import identifier, text, now
@@ -35,6 +35,7 @@ def initialize(ctx, logger):
                                  ('is_system', 'INTEGER NOT NULL DEFAULT 0'),
                                  ('system_type', 'TEXT')]:
             if name not in columns:
+                # inventory-sql: allow-dynamic locations -- fixed startup column definitions
                 conn.execute(f'ALTER TABLE locations ADD COLUMN {name} {definition}')
         # No FK: a deleted location must retain its audit trail and restoration snapshot.
         conn.execute('''CREATE TABLE IF NOT EXISTS location_history(
@@ -42,7 +43,7 @@ def initialize(ctx, logger):
             before_json TEXT, after_json TEXT, version INTEGER NOT NULL,
             reason TEXT NOT NULL, created_at TEXT NOT NULL)''')
         conn.execute('CREATE INDEX IF NOT EXISTS location_history_location ON location_history(location_id,id)')
-        migrate(conn)
+        migrate(conn, tables=('history', 'location_history'))
         # Discard the old heuristic flags; identity comes only from these two fixed IDs.
         conn.execute('UPDATE locations SET is_system=0,system_type=NULL WHERE id NOT IN (?,?)', (UNLOCATED, CARRY))
         for loc_id, code, name in [(UNLOCATED, 'UNLOCATED', '未定位'), (CARRY, 'CARRY', '随身 / 在用')]:

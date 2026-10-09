@@ -16,18 +16,22 @@ def install(app, body, identifier, text, now):
 
     app.rename_location = legacy_rename
 
+    @app.put('/api/agent/locations/<loc_id>')
     @app.put('/api/locations/<loc_id>')
     def update_location(loc_id):
         return response(apply(context(), UpdateLocation(body(), target=loc_id)))
 
+    @app.delete('/api/agent/locations/<loc_id>')
     @app.delete('/api/locations/<loc_id>')
     def delete_location(loc_id):
         return response(apply(context(), DeleteLocation(body(), target=loc_id)))
 
+    @app.post('/api/agent/locations/<loc_id>/archive')
     @app.post('/api/locations/<loc_id>/archive')
     def archive_location(loc_id):
         return response(apply(context(), ArchiveLocation(body(), target=loc_id)))
 
+    @app.post('/api/agent/locations/<loc_id>/revert')
     @app.post('/api/locations/<loc_id>/revert')
     def revert_location(loc_id):
         return response(apply(context(), RevertLocation(body(), target=loc_id)))

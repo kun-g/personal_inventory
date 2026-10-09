@@ -1,14 +1,13 @@
 """Showcase candidates and selection under the common write pipeline."""
 import json
-import re
 from urllib.parse import urlsplit
 
-from inventory import operations
+from inventory import _operations_impl as operations
 from inventory.commands import Command
+from inventory.migrations.audit import migrate
 from inventory.errors import DomainError
-from inventory.values import identifier, text, now
+from inventory.values import identifier, text, now, photo_id
 
-PHOTO_ID = re.compile(r'[0-9a-f]{64}\.preview\.jpg\Z')
 
 def web_url(value):
     value = text(value, 2000)
@@ -46,6 +45,7 @@ def initialize(conn):
         INSERT INTO item_showcases(item_id,updated_at) VALUES(new.id,new.created_at);
     END;
     ''')
+    migrate(conn, tables=('showcase_history',), receipts=False)
     conn.commit()
 
 def item(ctx, item_id):
@@ -55,7 +55,8 @@ def item(ctx, item_id):
     return {**dict(row), 'photos': json.loads(row['photos'])}
 
 def valid_photo(ctx, value):
-    if not isinstance(value, str) or not PHOTO_ID.fullmatch(value) or not ctx.photo_exists(value):
+    photo_id(value, message='照片编号无效或尚未上传完成')
+    if not ctx.photo_exists(value):
         raise DomainError('invalid', '照片编号无效或尚未上传完成')
     return value
 

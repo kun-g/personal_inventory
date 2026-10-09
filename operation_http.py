@@ -6,10 +6,11 @@ from inventory.context import Context
 REPLAY_HEADER = 'X-Inventory-Replayed'
 
 
-def context(*, actor=None):
+def context():
     app = current_app
-    actor = actor or ('worker' if not has_request_context() else 'mcp' if request.path.startswith('/api/agent/')
-                     or request.headers.get('X-Inventory-Actor') == 'mcp' else 'web')
+    # API routes run after app.protect has verified the session (or explicit NO_AUTH mode).
+    actor = ('worker' if not has_request_context() else
+             'mcp' if request.path.startswith('/api/agent/') else 'web')
     return Context(app.db(), actor=actor, photo_exists=app.photo_exists,
                    photo_origin=app.photo_origin, require_user_photo=app.require_user_photo,
                    enqueue_recognition=app.enqueue_recognition_in_transaction,

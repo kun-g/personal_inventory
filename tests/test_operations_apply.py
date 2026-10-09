@@ -190,3 +190,70 @@ def test_operation_without_item_history_retains_actor_and_reason(store):
     receipt = ctx.conn.execute('SELECT actor,reason FROM operations WHERE id=?', (body['operation_id'],)).fetchone()
     assert receipt[:] == ('mcp', '[agent] 收纳盒')
     assert ctx.conn.execute('SELECT COUNT(*) FROM history').fetchone()[0] == 0
+
+
+def test_unnumbered_commands_do_not_accumulate_receipts_or_synthetic_ids(store):
+    from inventory.items.service import QueueRecognition
+    ctx, _, _ = store
+    observed = []
+    ctx.enqueue_recognition = lambda conn, target, retry: observed.append(ctx._operation_id) or {'id': target, 'candidate': 'large result'}
+    ctx.notifications = {'recognition': lambda: observed.append('notified')}
+    for _ in range(3):
+        result = apply(ctx, QueueRecognition({}, target=uid()))
+        assert not result.replayed
+    assert observed == [None, 'notified'] * 3
+    assert ctx.conn.execute('SELECT COUNT(*) FROM operations').fetchone()[0] == 0
+    assert ctx._operation_id is None
+
+
+def test_optional_operation_id_still_provides_durable_replay(store):
+    ctx, _, _ = store
+    body = {'id': uid(), 'operation_id': uid(), 'code': 'OPTIONAL', 'name': '新位置'}
+    first = apply(ctx, CreateLocation(body))
+    assert apply(ctx, CreateLocation(body)).value == first.value
+    assert apply(ctx, CreateLocation(body)).replayed
+    assert ctx.conn.execute('SELECT COUNT(*) FROM operations').fetchone()[0] == 1
+
+
+@pytest.mark.parametrize('operation_id', [None, '', 'invalid'])
+def test_required_operation_id_fails_before_mutation_with_original_message(store, operation_id):
+    ctx, _, loc = store
+    with pytest.raises(DomainError, match='操作编号无效') as caught:
+        apply(ctx, CreateItem(payload(loc, operation_id=operation_id)))
+    assert caught.value.retry == 'never'
+    assert ctx.conn.execute('SELECT COUNT(*) FROM items').fetchone()[0] == 0
+    assert ctx.conn.execute('SELECT COUNT(*) FROM operations').fetchone()[0] == 0
+
+
+def test_legacy_agent_creation_keeps_authoritative_actor_and_can_be_reverted(store):
+    from inventory.items.service import transaction_item, validate_item
+    ctx, _, loc = store
+    body = payload(loc)
+    created = transaction_item(ctx.conn, body, validate_item(ctx, body), creation_reason='[agent] 原型登记')
+    history = ctx.conn.execute('SELECT * FROM history WHERE item_id=?', (created['id'],)).fetchone()
+    assert history['actor'] == 'mcp'
+    restored = apply(ctx, RevertItem({'operation_id': uid(), 'history_id': history['id'],
+                                     'version': 1, 'reason': '撤销'}, target=created['id']))
+    assert restored['condition'] == 'disposed'
+
+
+def test_apply_does_not_run_schema_migration(store):
+    ctx, _, _ = store
+    statements = []
+    ctx.conn.set_trace_callback(statements.append)
+    try:
+        for code in ('A', 'B'):
+            apply(ctx, CreateLocation({'id': uid(), 'name': code, 'code': code}))
+    finally:
+        ctx.conn.set_trace_callback(None)
+    assert not any('table_info' in sql or 'ALTER TABLE' in sql for sql in statements)
+    for table in ('history', 'location_history', 'showcase_history', 'operations'):
+        assert 'actor' in {row['name'] for row in ctx.conn.execute(f'PRAGMA table_info({table})')}
+
+
+@pytest.mark.parametrize('value', ['A' * 64 + '.preview.jpg', 'a' * 63 + '.preview.jpg', '../photo.jpg', None])
+def test_photo_id_validation_is_shared_and_preserves_domain_message(value):
+    from inventory.values import photo_id
+    assert photo_id('a' * 64 + '.preview.jpg') == 'a' * 64 + '.preview.jpg'
+    with pytest.raises(DomainError, match='照片尚未保存'):
+        photo_id(value, message='照片尚未保存')

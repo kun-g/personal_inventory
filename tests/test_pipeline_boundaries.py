@@ -114,3 +114,93 @@ def test_batch_receipt_ignores_unaccepted_candidate_metadata(http_app):
     row['client_debug_note'] = 'ignored by the candidate command'
     repeated = client.post(route, json=body, headers=H)
     assert repeated.json == first.json and repeated.headers['X-Inventory-Replayed'] == 'true'
+
+
+@pytest.mark.parametrize('prefix,actor', [('/api', 'web'), ('/api/agent', 'mcp')])
+def test_http_actor_comes_from_authenticated_route_and_ignores_forged_header(http_app, prefix, actor):
+    app, client, location, photo = http_app
+    headers = {**H, 'X-Inventory-Actor': 'mcp' if actor == 'web' else 'web'}
+    body = {'id': uid(), 'operation_id': uid(), 'location_id': location, 'photos': [photo],
+            'identity': 'confirmed', 'reason': '[agent] 客户端自报'}
+    created = client.post(prefix + '/items', json=body, headers=headers)
+    assert created.status_code == 201
+    edited = client.put(prefix + '/items/' + body['id'], headers=headers,
+                        json={**created.json, 'operation_id': uid(), 'reason': '[agent] 更改', 'name': '新名称'})
+    assert edited.status_code == 200
+    history = client.get('/api/items/' + body['id'] + '/history').json
+    assert {entry['actor'] for entry in history} == {actor}
+    reverted = client.post(prefix + '/items/' + body['id'] + '/revert', headers=headers,
+                           json={'operation_id': uid(), 'version': 2, 'reason': '撤销', 'history_id': history[1]['id']})
+    assert reverted.status_code == (400 if actor == 'web' else 200)
+    with app.app_context():
+        receipts = app.db().execute('SELECT actor FROM operations WHERE item_id=?', (body['id'],)).fetchall()
+        assert {row['actor'] for row in receipts} == {actor}
+
+
+def test_agent_route_prefix_requires_login_and_same_origin(http_app):
+    app, _, _, _ = http_app
+    client = app.test_client()
+    headers = {**H, 'X-Inventory-Actor': 'mcp'}
+    # Includes the aliases used by MCP after removing its actor header.
+    for method, path in [('POST', '/api/agent/items'), ('PUT', '/api/agent/items/' + uid()),
+                         ('POST', '/api/agent/locations'), ('PUT', '/api/agent/locations/' + uid()),
+                         ('PUT', '/api/agent/items/' + uid() + '/showcase')]:
+        assert client.open(path, method=method, json={}, headers=headers).status_code == 401
+    client.post('/api/login', json={'password': 'test'}, headers=H)
+    assert client.post('/api/agent/locations', json={}, headers={**headers, 'Origin': 'https://foreign.test'}).status_code == 403
+
+
+def test_unnumbered_draft_saves_and_recognition_leave_receipt_count_unchanged(http_app):
+    app, client, location, photo = http_app
+    batch = client.post('/api/batches', json={'id': uid(), 'location_id': location, 'photos': [photo]}, headers=H).json
+    batch = client.post(f'/api/batches/{batch["id"]}/manual', headers=H).json
+    for _ in range(3):
+        result = client.put(f'/api/batches/{batch["id"]}', json={'version': batch['version'], 'candidates': batch['candidates']}, headers=H)
+        assert result.status_code == 200
+        batch = result.json
+    item = client.post('/api/items', json={'id': uid(), 'operation_id': uid(), 'location_id': location,
+                                          'photos': [photo], 'identity': 'confirmed'}, headers=H).json
+    for _ in range(3):
+        assert client.post(f'/api/items/{item["id"]}/recognition', headers=H).status_code == 202
+    with app.app_context():
+        assert app.db().execute('SELECT kind FROM operations').fetchall()[0]['kind'] == 'create'
+        assert app.db().execute('SELECT COUNT(*) FROM operations').fetchone()[0] == 1
+
+
+def test_recognition_receipt_replay_returns_completed_request_status(http_app):
+    _, client, location, photo = http_app
+    item = client.post('/api/items', json={'id': uid(), 'operation_id': uid(), 'location_id': location,
+                                          'photos': [photo], 'identity': 'confirmed'}, headers=H).json
+    route = f'/api/agent/items/{item["id"]}/recognition'
+    body = {'operation_id': uid(), 'reason': '识别'}
+    first = client.post(route, json=body, headers=H)
+    replay = client.post(route, json=body, headers=H)
+    assert first.status_code == 202 and replay.status_code == 200
+    assert replay.json == first.json and replay.headers['X-Inventory-Replayed'] == 'true'
+
+
+@pytest.mark.parametrize('prefix,actor', [('/api', 'web'), ('/api/agent', 'mcp')])
+def test_location_and_showcase_aliases_keep_server_selected_actor(http_app, prefix, actor):
+    app, client, location, photo = http_app
+    headers = {**H, 'X-Inventory-Actor': 'mcp' if actor == 'web' else 'web'}
+    changed = client.put(prefix + '/locations/' + location, json={'operation_id': uid(), 'version': 1,
+                                                                 'name': '改位置', 'reason': '核对'}, headers=headers)
+    assert changed.status_code == 200
+    item = client.post('/api/items', json={'id': uid(), 'operation_id': uid(), 'location_id': location,
+                                          'photos': [photo], 'identity': 'confirmed'}, headers=H).json
+    selected = client.put(prefix + '/items/' + item['id'] + '/showcase', headers=headers,
+                          json={'operation_id': uid(), 'version': 1, 'kind': 'original',
+                                'photo_id': photo, 'confirmed_by_user': True, 'reason': '核对'})
+    assert selected.status_code == 200
+    with app.app_context():
+        assert app.db().execute('SELECT actor FROM location_history WHERE location_id=?', (location,)).fetchone()['actor'] == actor
+        assert app.db().execute('SELECT actor FROM showcase_history WHERE item_id=?', (item['id'],)).fetchone()['actor'] == actor
+
+
+def test_impossible_batch_retry_does_not_tell_client_to_wait(http_app):
+    _, client, location, photo = http_app
+    batch = client.post('/api/batches', json={'id': uid(), 'location_id': location, 'photos': [photo]}, headers=H).json
+    client.post(f'/api/batches/{batch["id"]}/manual', headers=H)
+    retry = client.post(f'/api/batches/{batch["id"]}/retry', headers=H)
+    assert retry.status_code == 409
+    assert retry.json == {'code': 'invalid_state', 'error': '这批照片已有整理结果', 'retry': 'never'}

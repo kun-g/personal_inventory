@@ -20,22 +20,23 @@ result = apply(ctx, UpdateItem(payload))
 | `Context` | 连接、actor 和应用启动时装配的照片/任务/展示图依赖；HTTP 在 `operation_http.context()` 集中装配，CLI 直接创建 |
 | `Result.value / replayed / status` | 原响应内容、是否重放、兼容状态码；暂时兼容 dict，HTTP 用 `operation_http.response` 输出重放头 |
 
-命令类型定义在 `items/service.py`、`batches/service.py`、`locations/service.py`、`showcase/service.py`。`commands.Command.fields` 是本步的固定字段 schema；完整 Pydantic/OpenAPI 契约属于后续迁移。新哈希只包含 schema 接受的字段，不包含 operation_id；存量未带 `v2:` 的哈希仍按原请求体匹配。回执命中先于当前资源、版本、照片校验，返回历史快照，不重新执行或通知。
+命令类型定义在 `items/service.py`、`batches/service.py`、`locations/service.py`、`showcase/service.py`。`commands.Command.fields` 是本步的固定字段 schema；完整 Pydantic/OpenAPI 契约属于后续迁移。新哈希只包含 schema 接受的字段，不包含 operation_id；存量未带 `v2:` 的哈希仍按原请求体匹配。回执命中先于当前资源、版本、照片校验，返回历史快照，不重新执行或通知。只有请求显式携带 operation_id 或命令要求 operation_id 时才保存回执；可选且无编号的草稿、识别等写入不会生成随机编号，仍有事务与提交后通知。
 
-调用方只调 `apply`；`_find_receipt`、`_save_receipt`、`_reason`、`_expect_version`、`_record_history` 是内核实现。同一命令的领域组合通过 service 的公开函数完成，例如批次用 `items.create_candidate` 写物品；事务一直由最外层 apply 持有。
+调用方只调 `apply`；私有实现集中在 `inventory/_operations_impl.py`，inventory 包外禁止导入或访问。`_find_receipt`、`_save_receipt`、`_reason`、`_expect_version`、`_record_history` 是内核实现。同一命令的领域组合通过 service 的公开函数完成，例如批次用 `items.create_candidate` 写物品；事务一直由最外层 apply 持有。
 
 新增写操作：
 
 1. 在对应 service 声明 Command 子类，列出固定 `fields`、kind、目标和需要保留的响应状态。存量 kind 保持原名，新 kind 用 `领域.动作`。
 2. 在 `_execute` 内调用领域校验；版本和历史用内核 helper，后台通知用 `ctx._notify(kind)` 登记。apply 成功提交后自动通知。
-3. HTTP 入口构造命令并调用 apply/response；CLI 设置 actor=`cli`。actor 支持 web/mcp/cli/worker，原因前缀统一在 `actors.py`，不要在路由拼接。
+3. HTTP 入口构造命令并调用 apply/response；CLI 设置 actor=`cli`。actor 支持 web/mcp/cli/worker；HTTP 由已通过登录校验的路由决定（网页 web，`/api/agent/` 为 mcp），不接受客户端 actor 请求头。原因前缀统一在 `actors.py`，不要在路由拼接。
 4. 新增直接调用 apply 的行为测试，跑 `tests/test_write_pipeline_layers.py`。已有入口只调用公开函数；跨领域只导入对方 service 的公开函数。
 
 ## 存量兼容与迁移边界
 
 - `migrations/audit.py` 仅追加 history/location_history/showcase_history 的 actor、operation_id，以及 operations 的 actor、reason。旧 history 根据原前缀回填 actor，撤销按 actor 判断；新记录保留可见 `[agent]` 前缀以兼容现有客户端。
-- `operations`、history 的写入格式只有内核一份。不依赖 Flask/werkzeug，不导入入口模块。`test_layers.py` 与 `test_write_pipeline_layers.py` 自动检查。
-- 保留现有 locations/showcase 建表与启动初始化行为；后台领取/运行/恢复仍在根目录 worker。依赖测试只对 `batches.install/run_one/run_feedback` 的旧任务状态 SQL 保留例外，HTTP 批次写操作均已迁入 apply。
+- audit migration 在各表启动初始化时执行；CLI normalize 在打开写连接后执行一次，不在 apply 内检查 schema。
+- `operations`、history 的写入格式只有私有管线模块一份。不依赖 Flask/werkzeug，不导入入口模块。`test_layers.py` 与 `test_write_pipeline_layers.py` 自动检查。
+- 保留现有 locations/showcase 建表与启动初始化行为；后台领取/运行/恢复仍在根目录 worker。依赖测试只对 `batches.install/run_one/run_feedback` 的旧任务状态 SQL 保留例外，HTTP 批次写操作均已迁入 apply。依赖测试覆盖 REPLACE、引号、schema 前缀和动态 SQL；动态 SQL 必须在调用前加 `# inventory-sql: allow-dynamic 表名列表 -- 固定输入说明`，注释不豁免表归属检查。命令不得读取 `ctx.notifications`，只能登记 `_notify`。
 - Obsidian 导入经过 apply 的锁与回滚，领域 SQL 已迁入内核；它保持原先按 source 去重、不增加逐件 history/回执的行为。新增导入审计属于后续行为变更。本次指定的 normalize 使用 `NormalizeCategory`，有版本、history、回执及 cli actor。
 - 测试只用临时数据；worktree 不连接 127.0.0.1:8765。
 
@@ -44,7 +45,7 @@ result = apply(ctx, UpdateItem(payload))
 | 转发 | 删除条件 |
 | --- | --- |
 | `app.transaction_item` | 在途分支与旧调用方迁到 CreateItem/UpdateItem 后删除；当前 HTTP 路由仍经它以保持既有拦截点 |
-| `items.transaction_item` | 原型调用方迁到命令后删除；仅此兼容入口仍接受预校验字段和 on_replay，不用于新的入口 |
+| `items.transaction_item` | 原型调用方迁到命令后删除；仅此兼容入口仍接受预校验字段和 on_replay，并把旧 `[agent]` 原因映射为 mcp actor；不用于新的入口 |
 | `app.item_dict/identifier/text/now/require_location`、`items.__init__` | 旧导入方迁到 inventory 后删除 |
 | `manage.transaction_item` | normalize 的旧拦截点迁完后删除；内部固定调用 NormalizeCategory，actor 为 cli |
 | 根 `quantities.py`、`batches` 候选归一函数导入 | 下游导入全部迁到 inventory 后删除；实现只有内核一份 |

@@ -17,6 +17,7 @@ ERRORS = {
     'id_taken': (409, 'never'),
     'already_linked': (409, 'never'),
     'busy': (409, 'wait'),
+    'invalid_state': (409, 'never'),
     'location_cycle': (409, 'refresh'),
     'location_parent_missing': (409, 'refresh'),
     'location_code_conflict': (409, 'refresh'),

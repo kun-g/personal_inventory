@@ -2,11 +2,11 @@
 import json
 import uuid
 
-from inventory import operations
+from inventory import _operations_impl as operations
 from inventory.commands import Command
 from inventory.errors import DomainError, NOT_FOUND_MESSAGE
 from inventory.items.service import ITEM_FIELDS, validate_candidate, create_candidate
-from inventory.values import now
+from inventory.values import now, photo_id as validate_photo_id
 from inventory.quantities import quantity_locked
 
 NOTE_LIMIT = 1000
@@ -49,7 +49,9 @@ def _collect(ctx, b):
     if not isinstance(photo_notes,dict) or any(p not in photos or not isinstance(v,str) or len(v)>NOTE_LIMIT for p,v in photo_notes.items()):raise DomainError('invalid','单张说明需对应本批次照片，每段最多 1000 字')
     if len(note)+sum(map(len,photo_notes.values()))>NOTES_TOTAL_LIMIT:raise DomainError('invalid','整批与单张说明合计最多 3000 字')
     if not conn.execute('SELECT 1 FROM locations WHERE id=?',(loc,)).fetchone():raise DomainError('invalid','请先选择存放位置')
-    if any(not isinstance(p,str) or len(p)!=76 or not p.endswith('.preview.jpg') or any(c not in '0123456789abcdef' for c in p[:64]) or not ctx.photo_exists(p) for p in photos):raise DomainError('invalid','照片尚未保存')
+    for p in photos:
+        validate_photo_id(p, message='照片尚未保存')
+        if not ctx.photo_exists(p):raise DomainError('invalid','照片尚未保存')
     for photo_id in photos:ctx.require_user_photo(photo_id)
     if source is not None:
         parent=conn.execute('SELECT * FROM items WHERE id=?',(source,)).fetchone() if isinstance(source,str) else None
@@ -140,7 +142,7 @@ class SaveDraft(Command):
         conn, payload, bid = ctx.conn, self.payload, self.target
         batch = public(conn, get(conn, bid))
         if batch['status'] != 'ready':
-            raise DomainError('busy', '请等待识别完成，或转为手动整理')
+            raise DomainError('busy' if batch['status'] in ('queued', 'running') else 'invalid_state', '请等待识别完成，或转为手动整理')
         operations._expect_version(batch['version'], payload.get('version'), '批次已更新，请重新打开；当前编辑内容仍保留在本机')
         if any(job['status'] in ('queued','running') for job in batch['feedback']):
             raise DomainError('busy', '这一组正在重新整理，请等待结果后再保存')
@@ -175,7 +177,7 @@ class CommitCandidates(Command):
             raise DomainError('invalid', '只能修改本次选择的候选')
         batch = public(conn, get(conn, bid))
         if batch['status'] != 'ready':
-            raise DomainError('busy', '请等待整理完成并重新读取批次版本')
+            raise DomainError('busy' if batch['status'] in ('queued', 'running') else 'invalid_state', '请等待整理完成并重新读取批次版本')
         operations._expect_version(batch['version'], payload.get('version'), '请等待整理完成并重新读取批次版本')
         if any(job['status'] in ('queued', 'running') for job in batch['feedback']):
             raise DomainError('busy', '这组物品正在重新整理，请稍后')
@@ -205,7 +207,7 @@ class RetryBatch(Command):
         conn, bid = ctx.conn, self.target
         batch = public(conn, get(conn, bid))
         if batch['status'] == 'ready':
-            raise DomainError('busy', '这批照片已有整理结果')
+            raise DomainError('invalid_state', '这批照片已有整理结果')
         if batch['status'] == 'failed':
             conn.execute("UPDATE batches SET status='queued',attempts=0,retry_at=NULL,error=NULL,version=version+1,updated_at=? WHERE id=?", (now(), bid))
         ctx._notify('batches')
@@ -250,7 +252,7 @@ class GiveFeedback(Command):
             return public(conn, get(conn, bid))
         batch = public(conn, get(conn, bid))
         if batch['status'] != 'ready':
-            raise DomainError('busy', '整理结果已更新，请关闭后重新打开')
+            raise DomainError('busy' if batch['status'] in ('queued', 'running') else 'invalid_state', '整理结果已更新，请关闭后重新打开')
         operations._expect_version(batch['version'], body.get('version'), '整理结果已更新，请关闭后重新打开')
         if any(job['status'] in ('queued', 'running') for job in batch['feedback']):
             raise DomainError('busy', '这组物品正在重新整理，请稍后')

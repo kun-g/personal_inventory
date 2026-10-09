@@ -142,7 +142,7 @@ def install(app):
         app.db().commit()
 
     def enqueue_in_transaction(conn, item_id, retry=False):
-        """Caller owns BEGIN/commit and notifies the worker after commit."""
+        """Participates in the caller transaction; operations.apply owns commit and worker notification."""
         item = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
         if not item:
             abort(404, '物品不存在')
