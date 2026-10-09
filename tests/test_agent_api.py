@@ -40,7 +40,8 @@ def test_revert_snapshot_and_agent_creation(app, client, location):
     assert response.json['version'] == 3
     assert client.post(path, json=revert, headers=H).json == response.json
     history = client.get(f"/api/items/{data['id']}/history").json
-    assert len(history) == 3 and history[0]['reason'].startswith('[agent] ')
+    assert len(history) == 3 and history[0]['actor'] == 'web'
+    assert history[0]['reason'] == f'恢复修改 (revert #{edit_history})'
     assert json.loads(history[0]['before_json']) == edited
     assert json.loads(history[0]['after_json']) == response.json
     other = {**payload(client, location), 'reason': '另一个物品'}

@@ -54,4 +54,4 @@
 
 - 用户的决定写进 Issue 评论；跨 Issue 的长期规则写进本文件。
 - 编排状态放在 `.orchestration/<run_id>/`（不进 Git），由 skill 自带的 `orch_state.py` 维护。
-- 阶段性进展同步到 workspace 的 `contexts/projects/personal_inventory/pm.md`，验证结果写进 `docs/validation.md`。
+- 阶段性进展同步到 workspace 的 `contexts/projects/personal_inventory/pm.md`，验证结果写进 `docs/validation/` 下该 issue 自己的文件（`<日期>-issue-<N>.md`），不再追加 `docs/validation.md`。
