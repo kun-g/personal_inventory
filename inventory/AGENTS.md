@@ -20,7 +20,7 @@ result = apply(ctx, UpdateItem(payload))
 | `Context` | 连接、actor 和应用启动时装配的照片/任务/展示图依赖；HTTP 在 `operation_http.context()` 集中装配，CLI 直接创建 |
 | `Result.value / replayed / status` | 原响应内容、是否重放、兼容状态码；暂时兼容 dict，HTTP 用 `operation_http.response` 输出重放头 |
 
-命令类型定义在 `items/service.py`、`batches/service.py`、`locations/service.py`、`showcase/service.py`、`projects/service.py`、`audits/service.py`。`commands.Command.fields` 是本步的固定字段 schema；完整 Pydantic/OpenAPI 契约属于后续迁移。新哈希只包含 schema 接受的字段，不包含 operation_id；存量未带 `v2:` 的哈希仍按原请求体匹配。回执命中先于当前资源、版本、照片校验，返回历史快照，不重新执行或通知。只有请求显式携带 operation_id 或命令要求 operation_id 时才保存回执；可选且无编号的草稿、识别等写入不会生成随机编号，仍有事务与提交后通知。
+命令类型定义在 `items/service.py`、`batches/service.py`、`locations/service.py`、`showcase/service.py`、`audits/service.py`。`commands.Command.fields` 是本步的固定字段 schema；完整 Pydantic/OpenAPI 契约属于后续迁移。新哈希只包含 schema 接受的字段，不包含 operation_id；存量未带 `v2:` 的哈希仍按原请求体匹配。回执命中先于当前资源、版本、照片校验，返回历史快照，不重新执行或通知。只有请求显式携带 operation_id 或命令要求 operation_id 时才保存回执；可选且无编号的草稿、识别等写入不会生成随机编号，仍有事务与提交后通知。
 
 调用方只调 `apply`；私有实现集中在 `inventory/_operations_impl.py`，inventory 包外禁止导入或访问。`_find_receipt`、`_save_receipt`、`_reason`、`_expect_version`、`_record_history` 是内核实现。同一命令的领域组合通过 service 的公开函数完成，例如批次用 `items.create_candidate` 写物品；事务一直由最外层 apply 持有。
 
@@ -52,4 +52,6 @@ result = apply(ctx, UpdateItem(payload))
 | `recognition.enqueue_in_transaction` 和 app 挂载依赖 | 统一 jobs runner 后删除；新入口用 RequestRecognition/QueueRecognition，提交与唤醒由 apply 完成 |
 | `operation_http.py` 与展示图只读 projection 回调 | 第 9 步拆路由/查询层时迁入正式 web adapter；本步只迁写管线 |
 
-`operation_receipts.py` 与项目临时 `project_operations.py` 已删除；没有仍需回执 helper 的入口。项目旧 raw 回执的 target 与审计补齐由一次性升级调用 `_operations_impl._upgrade_project_audit`，之后复用普通回执比较路径；项目边界见 [projects/AGENTS.md](projects/AGENTS.md)。
+`operation_receipts.py` 与项目域已删除。`MoveStock`、`stock_item_events`、`stock_transfers` 归物品域；快照撤销不能跨过移动或只撤销半次候选合并。
+
+`migrations/remove_projects.py` 在应用 schema 初始化前自动执行，先锁定写入并备份数据库，再事务删除五张项目专用表；独立预览用 `manage.py remove-projects --data <目录> --dry-run`。没有待删除表时不备份、不改 schema。版本迁移 runner 仍待实现；此迁移沿用现有幂等模块机制，详见 [份额移动与升级](../docs/features/stock-moves.md)。

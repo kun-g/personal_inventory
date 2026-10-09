@@ -79,6 +79,7 @@ with tempfile.TemporaryDirectory(prefix='issue52-') as temp:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ.get('CHROME_PATH',CHROME),headless=True)
             page = browser.new_page(viewport={'width':390,'height':844},is_mobile=True)
+            retired_requests=[];page.on('request',lambda request:retired_requests.append(request.url) if '/api/projects' in request.url or '/availability' in request.url else None)
             errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
             page.on('console',lambda msg: errors.append(msg.text) if msg.type=='error' and 'Content Security Policy' in msg.text else None)
             page.goto(f'http://127.0.0.1:{server.server_port}')
@@ -227,6 +228,7 @@ with tempfile.TemporaryDirectory(prefix='issue52-') as temp:
             page.locator('#review-one').click();page.locator('#review-confirm').click()
             expect(page.locator('#review-dialog')).not_to_be_visible()
             assert client.get(f'/api/items/{rowid}').status_code==200
+            assert not retired_requests,retired_requests
             assert not errors, errors
             browser.close()
             print('PASS: 390/1280 screenshots, navigation, badge/linked/partial, quantity lock, draft sync/reload, merge/split/delete, item save, ISBN/attributes/completion/consumables entries, location totals/filter/QR, JPEG draft/dedup, stop/retry, commit')

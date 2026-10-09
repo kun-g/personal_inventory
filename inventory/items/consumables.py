@@ -1,6 +1,6 @@
 """Consumable actions and read projection over the existing attribute documents.
 
-Remaining amounts are independent of stock counts/project balances. No ledger or
+Remaining amounts are independent of stock counts. No ledger or
 second profile is stored: attribute_history supplies the dated observations.
 """
 import copy

@@ -1,5 +1,7 @@
 # ADR-0002 统一写操作管线：回执、版本、history、actor、撤销
 
+> 2026-10-10 #58：项目域已下线；通用 MoveStock、stock_item_events 和 stock_transfers 保留在物品域。`inventory/migrations/remove_projects.py` 沿用现有幂等迁移模块，在启动改 schema 前自动备份并事务删表，提供独立 dry-run；完整版本迁移 runner 仍未实现。见 [迁移说明](../../features/stock-moves.md)。
+
 - 状态：已接受（2026-10-09，用户在 #13 批复）
 - 相关：[assessment.md](../assessment.md) 第 5 节；[target.md](../target.md) 迁移第 3、4、11 步
 

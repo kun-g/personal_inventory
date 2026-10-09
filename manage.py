@@ -203,8 +203,16 @@ def main(argv=None):
     norm.add_argument('--data', help='数据目录；--apply 必须显式指定')
     norm.add_argument('--confirmed', help='用户核对的 JSON 文件：{物品id: 分类}；需填二级或无二级的一级；未列出的映射明确改动仍会写入')
     norm.add_argument('--apply', action='store_true', help='写入用户已确认或映射明确的改动，其余跳过')
+    retire = sub.add_parser('remove-projects', help='备份后删除项目专用表；不启动应用或后台任务')
+    retire.add_argument('--data', required=True, help='显式指定数据目录')
+    mode = retire.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--dry-run', action='store_true', help='只读列出待删除表及行数')
+    mode.add_argument('--apply', action='store_true', help='自动备份数据库后事务删表')
     args = parser.parse_args(argv)
-    if args.command == 'import-obsidian':
+    if args.command == 'remove-projects':
+        from inventory.migrations.remove_projects import migrate as remove_projects
+        print(json.dumps(remove_projects(args.data, dry_run=args.dry_run), ensure_ascii=False, indent=2))
+    elif args.command == 'import-obsidian':
         print(json.dumps(import_notes(create_app(args.data), args.source, args.apply), ensure_ascii=False))
     elif args.command == 'backup':
         print(backup(args.data, args.target))
