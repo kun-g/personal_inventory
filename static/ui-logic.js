@@ -15,11 +15,20 @@ const InventoryUI = (() => {
  function pending(batch) { return (batch.candidates || []).filter(row => !row.saved && !inStock(batch, row)); }
  function badgeCount(batches) { return batches.reduce((sum, batch) => sum + pending(batch).length, 0); }
  function quantityState(row) {
-  return { locked: row.quantity_locked === true, disabled: row.quantity_locked === true || row.precision === 'unknown' };
+  return { locked: row.quantity_locked === true, disabled: row.precision === 'unknown' };
  }
  function withQuantity(row, input) {
-  if (quantityState(row).locked) return { precision: row.precision, quantity: row.quantity, unit: row.unit };
   return { precision: input.precision, quantity: input.precision === 'unknown' ? null : input.quantity, unit: input.unit };
+ }
+ function incompleteDraft(batch) {
+  return batch.candidates.some(row => !row.saved && row.precision !== 'unknown' &&
+   (row.quantity === null || row.quantity === '' || !Number.isFinite(Number(row.quantity))));
+ }
+ function rebasePhotos(base, local, remote) {
+  const removed = new Set(base.filter(id => !local.some(photo => photo.id === id)));
+  const photos = remote.filter(id => !removed.has(id)).map(id => local.find(photo => photo.id === id) || {id});
+  for (const photo of local) if ((!photo.id || !base.includes(photo.id)) && !photos.some(p => p.id && p.id === photo.id)) photos.push(photo);
+  return {photos, conflict: photos.length > 8};
  }
  function isWithin(locations, id, ancestor) {
   const index = new Map(locations.map(loc => [loc.id, loc])), seen = new Set();
@@ -53,6 +62,6 @@ const InventoryUI = (() => {
   locations.forEach(loc => visit(loc, 0)); // Defensive fallback for malformed legacy hierarchies.
   return result;
  }
- return { linkedItems, inStock, pending, badgeCount, quantityState, withQuantity, isWithin, totalCounts, locationTree };
+ return { linkedItems, inStock, pending, badgeCount, quantityState, withQuantity, incompleteDraft, rebasePhotos, isWithin, totalCounts, locationTree };
 })();
 if (typeof module !== 'undefined') module.exports = InventoryUI;

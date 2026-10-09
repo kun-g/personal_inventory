@@ -4,6 +4,7 @@ async function openItem(id){editItem=structuredClone(items.find(i=>i.id===id));i
 
 $('edit-form').onsubmit=async e=>{
  e.preventDefault();if(editPhotosBusy)return;
+ if(editPhotos.length>8)return editFeedback('照片合并后超过 8 张，请在照片管理中选择删除，再保存。','error');
  if(!$('edit-form').checkValidity()){
   const invalid=$('edit-form').querySelector(':invalid');
   editFeedback('尚未保存：'+(invalid?.closest('label')?.firstChild?.textContent?.trim()||'表单')+'需要检查。'+(invalid?.validationMessage||''),'error');
@@ -44,7 +45,7 @@ function itemChangeReason() {
 function refreshItemSave() {
  if (!editItem || editPhotosBusy) return;
  const reason = itemChangeReason();
- $('edit-save').disabled = !reason;
+ $('edit-save').disabled = !reason || editPhotos.length > 8;
  if ($('edit-save-status').dataset.state !== 'error') $('edit-save-status').textContent = reason || '没有改动';
  $('edit-reason').placeholder = reason || '没有改动';
  $('edit-save').textContent = $('edit-save-status').dataset.state === 'error' ? '重试保存' : '保存';
@@ -60,9 +61,11 @@ $('edit-rebase').onclick=async()=>{
   const before=editItem,latest=await api('/api/items/'+before.id);
   for(const field of fields)if($('edit-'+field).value===String(before[field]??''))$('edit-'+field).value=latest[field]??'';
   if($('edit-location').value===before.location_id)$('edit-location').value=latest.location_id;
-  editItem=latest;
-  if(!editPhotosDirty)resetEditPhotos();
+  const merged=InventoryUI.rebasePhotos(before.photos,editPhotos,latest.photos);
+  editItem=latest;editPhotos=merged.photos;
+  editPhotosDirty=JSON.stringify(editPhotos.map(p=>p.id))!==JSON.stringify(latest.photos);renderEditPhotos();
   $('edit-conflict').classList.add('hidden');setQuantity('edit-');enhanceLocationSelect('edit-location');renderItemHero();
-  editFeedback('已载入最新版本，请核对后保存');refreshItemSave();
+  editFeedback(merged.conflict?'照片合并后超过 8 张：双方新增照片均已保留，请在照片管理中选择删除，再保存。':'已载入最新版本，双方照片变更已合并，请核对后保存',merged.conflict?'error':'idle');refreshItemSave();
+  if(merged.conflict){$('detail-photos').closest('details').open=true;$('detail-photos').scrollIntoView({block:'center'});}
  }catch(error){editFeedback(error.message,'error');}finally{button.disabled=false;}
 };

@@ -28,11 +28,27 @@ test('picker orders carry and unlocated before nested storage locations',()=>{
  const locs=[{id:'box',count:0},{id:'slot',parent_id:'box'},{id:'unlocated',is_system:true,system_type:'unlocated'},{id:'carry',is_system:true,system_type:'carry'}];
  assert.deepEqual(ui.locationTree(locs).map(({loc,depth})=>[loc.id,depth]),[['carry',0],['unlocated',0],['box',0],['slot',1]]);
 });
-test('quantity lock preserves quantity, precision and unit even for programmatic changes',()=>{
+test('quantity lock permits manual edits while unknown precision disables numeric input',()=>{
  const row={quantity_locked:true,quantity:null,precision:'unknown',unit:'袋'};
  assert.deepEqual(ui.quantityState(row),{locked:true,disabled:true});
- assert.deepEqual(ui.withQuantity(row,{quantity:99,precision:'exact',unit:'件'}),{quantity:null,precision:'unknown',unit:'袋'});
+ assert.deepEqual(ui.withQuantity(row,{quantity:99,precision:'exact',unit:'件'}),{quantity:99,precision:'exact',unit:'件'});
+ assert.equal(ui.quantityState({quantity_locked:true,precision:'exact'}).disabled,false);
  assert.equal(ui.quantityState({precision:'unknown'}).disabled,true);
  assert.equal(ui.quantityState({precision:'exact'}).disabled,false);
  assert.deepEqual(ui.withQuantity({}, {quantity:99,precision:'unknown',unit:'件'}),{quantity:null,precision:'unknown',unit:'件'});
+});
+
+test('photo rebase applies local additions/removals to the remote set',()=>{
+ assert.deepEqual(ui.rebasePhotos(['a'],[{id:'a'},{id:'b'}],['a','c']),{photos:[{id:'a'},{id:'c'},{id:'b'}],conflict:false});
+ assert.deepEqual(ui.rebasePhotos(['a','d'],[{id:'d'},{id:'b'}],['a','c']).photos,[{id:'c'},{id:'b'}]);
+ assert.deepEqual(ui.rebasePhotos(['a'],[{id:'a'},{id:'c'}],['a','c']).photos,[{id:'a'},{id:'c'}]);
+ const local={bytes:new Uint8Array([1]),name:'new'};
+ assert.equal(ui.rebasePhotos([], [local], []).photos[0],local);
+ const nine=Array.from({length:9},(_,n)=>String(n));
+ const result=ui.rebasePhotos(['0'],[{id:'0'},{id:'8'}],nine.slice(0,8));
+ assert.equal(result.conflict,true);assert.equal(result.photos.length,9);
+});
+test('incomplete numeric drafts stay local; unknown and zero are valid',()=>{
+ for(const quantity of [null,'',NaN])assert.equal(ui.incompleteDraft({candidates:[{precision:'exact',quantity}]}),true);
+ assert.equal(ui.incompleteDraft({candidates:[{precision:'exact',quantity:0},{precision:'unknown',quantity:null},{precision:'exact',quantity:null,saved:true}]}),false);
 });

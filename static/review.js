@@ -9,8 +9,18 @@ function reviewSelected(){return reviewBatches.flatMap(b=>reviewPending(b).filte
 async function loadBatchList(){
  const rows=await api('/api/batches');
  const local=await Promise.all(rows.map(b=>store('draft','readonly',s=>s.get('batch-review:'+b.id))));
- const next=rows.map((b,i)=>local[i]?.version===b.version?{...b,...local[i],existing_links:b.existing_links,feedback:b.feedback}:b);
- if(JSON.stringify(next)!==JSON.stringify(reviewBatches)||!$('batch-list').children.length){for(const b of rows){const draft=local[rows.indexOf(b)];if(draft&&draft.version!==b.version){reviewDirty.delete(b.id);toast('批次已由其他操作更新，已载入最新内容。');}}reviewBatches=next;renderReviewList();}
+ const previous=JSON.stringify(reviewBatches),next=[];
+ for(const [i,b] of rows.entries()){
+  const current=reviewBatches.find(row=>row.id===b.id),draft=local[i];
+  if(current&&(reviewSyncing.has(b.id)||current.version>b.version||(reviewFocus?.b===current&&$('review-dialog').open))){next.push(current);continue;}
+  if(draft&&draft.version!==b.version){
+   reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));
+   toast('批次已由其他操作更新，已载入最新内容。');
+  }
+  next.push(draft?.version===b.version?Object.assign(current||{},b,draft,{existing_links:b.existing_links,feedback:b.feedback,dismissed_links:b.dismissed_links}):b);
+ }
+ if(JSON.stringify(next)!==previous||!$('batch-list').children.length){reviewBatches=next;renderReviewList();}
+ else reviewBatches=next;
  const feedback=next.flatMap(b=>b.feedback||[]).find(j=>j.id===reviewFeedbackNotice);
  if(feedback?.status==='ready'){batchMessage(`重新整理完成，${feedback.result?.length||0} 条新建议待核对。`);reviewFeedbackNotice=null;}
  else if(feedback?.status==='failed'){batchMessage(feedback.error||'重新整理未完成，原建议和意见已保留。');reviewFeedbackNotice=null;}
@@ -32,7 +42,7 @@ function processingCard(b){
 function reviewRow(b,r){
  const linked=linkedCandidate(b,r),links=InventoryUI.linkedItems(b,r);
  const action=linked?`data-existing-item="${escapeHTML(links[0].id)}"`:`data-review-open="${r.id}" data-batch="${b.id}"`;
- return `<article class="review-row ${linked?'review-linked':''}">${linked?'':`<label class="review-check-wrap"><input type="checkbox" data-review-select="${r.id}" data-batch="${b.id}" aria-label="选择 ${escapeHTML(r.name)}" ${r.selected?'checked':''} ${reviewEditable(b)?'':'disabled'}></label>`}<button class="review-open" ${action} aria-label="${linked?'打开原物品':'核对'} ${escapeHTML(r.name)}">${r.photos?.length?`<img class="review-thumb" src="/photos/${escapeHTML(r.photos[0])}" alt="" loading="lazy">`:''}<span class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>${escapeHTML(r.category||'待核对')} · ${escapeHTML(quantityText(r))}</p><small>${escapeHTML(pathName(r.location_id))} · ${r.photos.length} 张照片</small></span>${linked?'<span class="in-stock-tag">在库</span>':'<span class="review-chevron">›</span>'}</button>${linked&&links.length>1?`<button class="text-button" data-linked-choices="${r.id}" data-batch="${b.id}">另 ${links.length-1} 件</button>`:''}</article>`;
+ return `<article class="review-row ${linked?'review-linked':''}">${linked?'':`<label class="review-check-wrap"><input type="checkbox" data-review-select="${r.id}" data-batch="${b.id}" aria-label="选择 ${escapeHTML(r.name)}" ${r.selected?'checked':''} ${reviewEditable(b)?'':'disabled'}></label>`}<button class="review-open" ${action} aria-label="${linked?'打开原物品':'核对'} ${escapeHTML(r.name)}">${r.photos?.length?`<img class="review-thumb" src="/photos/${escapeHTML(r.photos[0])}" alt="" loading="lazy">`:''}<span class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>${escapeHTML(r.category||'待核对')} · ${escapeHTML(quantityText(r))}</p><small>${escapeHTML(pathName(r.location_id))} · ${r.photos.length} 张照片</small></span>${linked?'<span class="in-stock-tag">在库</span>':'<span class="review-chevron">›</span>'}</button>${linked?`<button class="text-button dismiss-linked" data-dismiss-candidate="${r.id}" data-batch="${b.id}">从批次移除</button>`:''}${linked&&links.length>1?`<button class="text-button" data-linked-choices="${r.id}" data-batch="${b.id}">另 ${links.length-1} 件</button>`:''}</article>`;
 }
 function renderReviewList(){
  let html='';
@@ -41,6 +51,7 @@ function renderReviewList(){
   const covered=new Set(rows.flatMap(r=>r.photos));
   const otherLinks=new Map();
   for(const [photo,links] of Object.entries(b.existing_links||{}))if(!covered.has(photo))for(const item of links){
+   if((b.dismissed_links||[]).some(link=>link.photo_id===photo&&link.item_id===item.id))continue;
    if(!otherLinks.has(item.id))otherLinks.set(item.id,{...item,photos:[]});otherLinks.get(item.id).photos.push(photo);
   }
   if(b.status==='ready'&&!rows.length&&!job&&!merged.length&&!otherLinks.size&&!(b.feedback||[]).some(j=>j.status==='failed')&&b.id!==reviewTargetBatch)continue;
@@ -51,7 +62,7 @@ function renderReviewList(){
   if(job)html+=`<div class="panel soft" role="status">正在根据修改意见重新整理…<p>${escapeHTML(job.opinion)}</p></div>`;
   for(const j of (b.feedback||[]).filter(j=>j.status==='failed'))html+=`<div class="panel soft"><strong>重新整理未完成</strong><p>${escapeHTML(j.error)}</p><p>你的意见：${escapeHTML(j.opinion)}</p><button data-feedback-retry="${j.id}" data-batch="${b.id}" class="secondary">重试</button></div>`;
   html+=rows.map(r=>reviewRow(b,r)).join('');
-  for(const item of otherLinks.values())html+=`<article class="review-row review-linked"><button class="review-open" data-existing-item="${escapeHTML(item.id)}"><img class="review-thumb" src="/photos/${escapeHTML(item.photos[0])}" alt=""><span class="review-row-info"><strong>${escapeHTML(item.name)}</strong><small>${item.photos.length} 张照片</small></span><span class="in-stock-tag">在库</span></button></article>`;
+  for(const item of otherLinks.values())html+=`<article class="review-row review-linked"><button class="review-open" data-existing-item="${escapeHTML(item.id)}"><img class="review-thumb" src="/photos/${escapeHTML(item.photos[0])}" alt=""><span class="review-row-info"><strong>${escapeHTML(item.name)}</strong><small>${item.photos.length} 张照片</small></span><span class="in-stock-tag">在库</span></button><button class="text-button dismiss-linked" data-dismiss-item="${escapeHTML(item.id)}" data-dismiss-photos="${escapeHTML(JSON.stringify(item.photos))}" data-batch="${b.id}">从批次移除</button></article>`;
   for(const row of merged)html+=`<div class="review-undo"><button class="text-button" data-existing-item="${escapeHTML(row.merged_into)}">${escapeHTML(row.name)} · 在库</button><span></span><button class="text-button" data-undo-merge="${row.merge_id}">撤销这次合并</button></div>`;
   html+='</section>';
  }
@@ -60,6 +71,7 @@ function renderReviewList(){
  for(const input of document.querySelectorAll('[data-review-select]'))input.onchange=async()=>{const b=reviewBatches.find(b=>b.id===input.dataset.batch);b.candidates.find(r=>r.id===input.dataset.reviewSelect).selected=input.checked;try{await persistReview(b);renderReviewActions();}catch{}};
  for(const button of document.querySelectorAll('[data-review-open]'))button.onclick=()=>openReview(button.dataset.batch,button.dataset.reviewOpen);
  for(const button of document.querySelectorAll('[data-existing-item]'))button.onclick=()=>openExistingItem(button.dataset.existingItem);
+ for(const button of document.querySelectorAll('[data-dismiss-candidate],[data-dismiss-item]'))button.onclick=()=>dismissLinkedReview(button);
  for(const button of document.querySelectorAll('[data-linked-choices]'))button.onclick=()=>{
   const b=reviewBatches.find(b=>b.id===button.dataset.batch),r=b.candidates.find(r=>r.id===button.dataset.linkedChoices);
   $('review-detail').innerHTML=InventoryUI.linkedItems(b,r).map(item=>`<button class="secondary full" data-linked-item="${escapeHTML(item.id)}">${escapeHTML(item.name)} · 在库</button>`).join('');
@@ -113,7 +125,7 @@ $('review-merge').onclick=()=>{const selected=reviewSelected();if(new Set(select
 $('review-collect').onclick=()=>{switchView('collect');initBatchView();};
 $('legacy-draft').onclick=()=>switchView('capture');
 for(const view of ['collect','batch'])document.querySelector(`nav [data-view=${view}]`).addEventListener('click',()=>initBatchView());
-setInterval(async()=>{if(document.hidden||$('shell').classList.contains('hidden')||$('review-dialog').open||batchBusy||reviewSaving||reviewPoll)return;reviewPoll=true;try{await syncDirtyReviews();await loadBatchList();}catch(e){batchMessage(e.message);}finally{reviewPoll=false;}},4000);
+setInterval(async()=>{if(document.hidden||$('shell').classList.contains('hidden')||$('review-dialog').open||batchBusy||reviewSaving||reviewPoll)return;reviewPoll=true;try{syncDirtyReviews().catch(e=>batchMessage(e.message));await loadBatchList();}catch(e){batchMessage(e.message);}finally{reviewPoll=false;}},4000);
 
 $('organize-existing').onclick=async()=>{
  if(!editItem?.photos.length)return toast('请先添加并保存照片');
@@ -121,38 +133,54 @@ $('organize-existing').onclick=async()=>{
  try{await api('/api/batches',{method:'POST',body:{id:uid(),photos:editItem.photos,location_id:editItem.location_id,source_item_id:editItem.id}});$('detail-dialog').close();switchView('batch');await loadBatchList();batchMessage('已开始整理照片中的独立物品，原库存记录继续保留。');}catch(e){toast(e.message);}finally{button.disabled=false;}
 };
 
-const reviewDirty=new Set();
+const reviewDirty=new Set(),reviewSyncing=new Set();
 let reviewSyncChain=Promise.resolve();
 function syncReview(b){
  const task=async()=>{
   if(!reviewDirty.has(b.id)||!reviewEditable(b))return b;
-  const signature=JSON.stringify(b.candidates),version=b.version;
+  const signature=JSON.stringify(b.candidates),version=b.version;reviewSyncing.add(b.id);
   try{
    const saved=await api('/api/batches/'+b.id,{method:'PUT',body:{version,candidates:JSON.parse(signature)}});
    const unchanged=signature===JSON.stringify(b.candidates);
-   if(unchanged){Object.assign(b,saved);reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));}
+   if(unchanged){saved.candidates=saved.candidates.map(row=>Object.assign(b.candidates.find(old=>old.id===row.id)||{},row));Object.assign(b,saved);reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));}
    else {b.version=saved.version;await persistReview(b);}
    return b;
   }catch(error){
    if(error.status===409){reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));}
    throw error;
-  }
+  }finally{reviewSyncing.delete(b.id);}
  };
  reviewSyncChain=reviewSyncChain.catch(()=>{}).then(task);return reviewSyncChain;
 }
-async function syncDirtyReviews(){for(const b of reviewBatches)if(reviewDirty.has(b.id))await syncReview(b);}
+function reportReviewSyncError(error){batchMessage(error.status===409?'批次已更新，请重新打开核对。':'修改已保留在本机：'+error.message);}
+async function syncDirtyReviews(){
+ for(const b of reviewBatches)if(reviewDirty.has(b.id)&&!reviewSyncing.has(b.id)&&!InventoryUI.incompleteDraft(b)){
+  try{await syncReview(b);}catch(error){reportReviewSyncError(error);}
+ }
+}
+async function regroupReview(b,action,ids){
+ await syncReview(b);
+ const payload={version:b.version,action,candidate_ids:ids},key='review-regroup:'+b.id,signature=JSON.stringify(payload);
+ const prior=await store('draft','readonly',s=>s.get(key)),op=prior?.signature===signature?prior:{signature,id:uid()};
+ await store('draft','readwrite',s=>s.put(op,key));
+ const saved=await api('/api/batches/'+b.id+'/regroup',{method:'POST',body:{...payload,operation_id:op.id}});
+ await store('draft','readwrite',s=>s.delete(key));return saved;
+}
 async function mergeReviewCandidates(selected){
  if(selected.length<2)return;
- const b=selected[0].b,photos=[...new Set(selected.flatMap(({r})=>r.photos))];
- if(photos.length>8)throw new Error('合并后最多 8 张照片，请减少选择');
- reviewSaving=true;
+ const b=selected[0].b,first=selected[0].r;reviewSaving=true;
  try{
-  await reviewSyncChain.catch(()=>{});
-  const ids=new Set(selected.map(({r})=>r.id)),first=selected[0].r;
-  const merged={...structuredClone(first),photos,quantity:null,precision:'unknown',quantity_locked:true,selected:false,notes:[...new Set(selected.map(({r})=>r.notes).filter(Boolean))].join('\n\n').slice(0,5000)};
-  const copy={...b,candidates:b.candidates.filter(r=>!ids.has(r.id))};copy.candidates.push(merged);
-  // Commit only after the authoritative draft accepts the grouped photos.
-  const saved=await api('/api/batches/'+b.id,{method:'PUT',body:{version:b.version,candidates:copy.candidates}});
+  const saved=await regroupReview(b,'merge',selected.map(({r})=>r.id));
   Object.assign(b,saved);reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));renderReviewList();openReview(b.id,first.id);
  }finally{reviewSaving=false;renderReviewActions();}
+}
+async function dismissLinkedReview(button){
+ if(reviewSaving)return;
+ const b=reviewBatches.find(row=>row.id===button.dataset.batch);reviewSaving=true;button.disabled=true;
+ try{
+  await syncReview(b);
+  const body={version:b.version,operation_id:uid(),...(button.dataset.dismissCandidate?{candidate_id:button.dataset.dismissCandidate}:{item_id:button.dataset.dismissItem,photos:JSON.parse(button.dataset.dismissPhotos)})};
+  const saved=await api('/api/batches/'+b.id+'/dismiss-linked',{method:'POST',body});
+  Object.assign(b,saved);reviewDirty.delete(b.id);await store('draft','readwrite',s=>s.delete('batch-review:'+b.id));renderReviewList();toast('已从批次移除，库存和原照片保留');
+ }catch(error){batchMessage(error.message);button.disabled=false;}finally{reviewSaving=false;renderReviewActions();}
 }

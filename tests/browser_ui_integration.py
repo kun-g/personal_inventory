@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix='issue52-') as temp:
         app.db().execute('UPDATE batches SET candidates=? WHERE id=?',(json.dumps(rows,ensure_ascii=False),batch['id']));app.db().commit()
     processing = client.post('/api/batches',headers=H,json=dict(id=uid(),photos=photos[8:10],location_id=box['id'])).json
     server = make_server('127.0.0.1', 0, app, threaded=True)
-    assert server.server_port != 8765
+    assert server.server_port not in (8765,8767)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     ARTIFACTS.mkdir(parents=True,exist_ok=True)
     try:
@@ -104,10 +104,13 @@ with tempfile.TemporaryDirectory(prefix='issue52-') as temp:
             page.locator('#close-detail').click()
             page.locator(f'[data-review-open="{locked["id"]}"]').click()
             expect(page.locator('#review-quantity')).to_be_disabled()
-            expect(page.locator('#review-unit')).to_be_disabled()
-            expect(page.locator('#review-one')).to_be_disabled()
-            for button in page.locator('#review-precision-segments button').all(): expect(button).to_be_disabled()
+            expect(page.locator('#review-unit')).to_be_enabled()
+            expect(page.locator('#review-one')).to_be_enabled()
+            for button in page.locator('#review-precision-segments button').all(): expect(button).to_be_enabled()
             shot('quantity-locked')
+            page.locator('#review-one').click()
+            page.locator('#review-quantity').fill('7')
+            page.locator('#review-unit').fill('个')
             page.locator('#review-close').click()
             expect(page.locator('#review-dialog')).not_to_be_visible()
             page.locator(f'[data-review-open="{normal["id"]}"]').click()
@@ -127,6 +130,7 @@ with tempfile.TemporaryDirectory(prefix='issue52-') as temp:
             expect(page.locator('#review-name')).to_have_value('ESP32-S3 开发板')
             page.locator('#review-close-footer').click()
             expect(page.locator('#review-dialog')).not_to_be_visible()
+            page.wait_for_function('() => !reviewDirty.size')
             assert client.get(f'/api/batches/{batch["id"]}').json['candidates'][0]['name']=='ESP32-S3 开发板'
             # Selection persists across a reload; badge remains the pending candidate count.
             page.locator(f'[data-review-select="{normal["id"]}"]').check()

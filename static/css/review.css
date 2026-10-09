@@ -1,3 +1,13 @@
+.review-row{display:flex;align-items:center;border-bottom:1px solid var(--line)}
+.review-row-info{flex:1;min-width:0}
+.review-actions{display:flex;gap:10px;align-items:center}
+.review-actions span{margin-right:auto;font-size:13px}
+.review-history{padding:10px 14px;background:#edf3e8;border-radius:8px;margin:15px 0}
+.review-history p{margin:5px 0}
+#review-dialog{width:min(650px,94vw)}
+#review-detail-status{color:var(--green);padding:8px}
+#review-form fieldset{border:0;padding:0;margin:0}
+.dismiss-linked{flex:none;max-width:70px;white-space:normal;line-height:1.5;padding:4px}
 #view-batch{max-width:850px;margin:auto;padding-bottom:70px}
 .review-toolbar{display:flex;justify-content:flex-end;gap:8px;margin-bottom:18px}
 #batch-feedback:empty{display:none}

@@ -56,7 +56,8 @@ def normalize_quantity(row, batch, photos, originals, used_quotes):
     else:
         unknown=locked or any(has_quantity_information(text) for _,text in note_sources(batch,photos))
         quantity=dict(quantity=None if unknown else 1,precision='unknown' if unknown else 'exact',unit='件' if unknown else default_unit(row))
-    return {**quantity,'quantity_locked':locked}
+    lineage=list(dict.fromkeys(i for source in contributors for i in source.get('source_candidate_ids',[source.get('id')]) if i))
+    return {**quantity,'quantity_locked':locked,**({'source_candidate_ids':lineage} if lineage else {})}
 
 
 def candidate_notes(model_notes, batch, photos, quantity_quote=''):
@@ -83,7 +84,7 @@ def recognized_candidate(row, batch, photos, location, *, share_note=False):
     entry['photos']=list(dict.fromkeys(photos))
     from inventory.items.service import bound_assessments
     entry['photo_assessments']=bound_assessments(row.get('photo_assessments'), entry['photos'])
-    entry.update({k:row[k] for k in ('quantity','precision','unit','quantity_locked','quantity_evidence') if k in row})
+    entry.update({k:row[k] for k in ('quantity','precision','unit','quantity_locked','quantity_evidence','source_candidate_ids') if k in row})
     entry['notes']=candidate_notes(entry['notes'],batch,entry['photos'],row.get('quantity_quote',''))
     raw=row.get('attributes') if isinstance(row.get('attributes'), dict) else None
     if isinstance(raw, dict):
