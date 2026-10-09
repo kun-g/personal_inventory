@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import io
 import json
-import math
 import os
 from pathlib import Path
 import secrets
@@ -17,6 +16,7 @@ from urllib.parse import urlsplit
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory, session
 from categories import category_table
 from operation_receipts import REPLAY_HEADER, replay
+from quantities import quantity_value
 from PIL import Image
 import qrcode
 from pillow_heif import register_heif_opener
@@ -303,11 +303,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         quantity = None
         if precision != 'unknown':
             try:
-                if isinstance(b.get('quantity'), bool):
-                    raise ValueError()
-                quantity = float(b['quantity'])
-                if not math.isfinite(quantity) or quantity < 0 or quantity > 1e9:
-                    raise ValueError()
+                quantity = quantity_value(b['quantity'])
             except (ValueError, TypeError, KeyError):
                 abort(400, '请填写有效的非负数量')
         location = identifier(b.get('location_id'))
