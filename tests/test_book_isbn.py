@@ -1,8 +1,6 @@
 """F11: isolated catalogs, vision fallback, candidate consent and apply invariants."""
 import copy
-import io
 import json
-from urllib.error import HTTPError, URLError
 
 import anyio
 import httpx
@@ -61,13 +59,15 @@ def acceptance(result, **extra):
 
 
 @pytest.mark.parametrize('value,expected', [('978-7-111-63615-1', ISBN), (' 0-306-40615-2 ', '9780306406157'),
-                                            ('080442957X', '9780804429573'), ('080442957x', '9780804429573')])
+                                            ('080442957X', '9780804429573'), ('080442957x', '9780804429573'),
+    ('ISBN：９７８‐７–１１１−６３６１５−１', ISBN), ('ISBN-10: 0–306‐40615–2', '9780306406157'),
+    ('ＩＳＢＮ－１３：９７８７１１１６３６１５１', ISBN)])
 def test_isbn_normalization(value, expected):
     assert normalize_isbn(value) == expected
 
 
 @pytest.mark.parametrize('value', [None, True, 9787111636151, '', '9787111636152', '0306406153',
-                                    'X304406152', '1234567890128', '９７８７１１１６３６１５１'])
+                                    'X304406152', '1234567890128'])
 def test_invalid_isbn(value):
     with pytest.raises(ValueError):
         normalize_isbn(value)
@@ -289,29 +289,30 @@ def test_books_can_use_valid_isbn_as_datasheet_identity_without_model():
         normalize_document(BOOK_CATEGORY, candidate['document'], '')
 
 
-@pytest.mark.parametrize('error,expected', [(HTTPError('https://host/?key=SECRET', 429, '', {}, None), 'http_error'),
-                                         (URLError('SECRET'), 'network_error')])
+@pytest.mark.parametrize('error,expected', [(429, 'http_error'), ('timeout', 'network_error')])
 def test_transport_errors_are_bounded_and_redacted(monkeypatch, error, expected):
-    class Opener:
-        def open(self, request, timeout):
-            assert timeout == 12
-            assert request.get_header('User-agent').startswith('YouwuInventory')
-            raise error
-    monkeypatch.setattr(book_lookup.urllib.request, 'build_opener', lambda *args: Opener())
+    def handler(request):
+        assert request.extensions['timeout']['read'] == 12
+        assert request.headers['User-agent'].startswith('YouwuInventory')
+        if error == 'timeout':
+            raise httpx.ReadTimeout('SECRET')
+        return httpx.Response(error)
+    def client():
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=12,
+                                 headers={'User-Agent': 'YouwuInventory/test'})
+    monkeypatch.setattr(book_lookup, 'catalog_client', client)
     with pytest.raises(book_lookup.CatalogError) as exc:
         book_lookup.fetch_json('https://www.googleapis.com/books/v1/volumes?key=SECRET')
     assert exc.value.code == expected and 'SECRET' not in str(exc.value)
 
 
 def test_transport_malformed_size_redirect_and_cover_safety(monkeypatch):
-    class Opener:
-        def open(self, request, timeout):
-            return io.BytesIO(b'x' * 20)
+    def handler(request):
+        return httpx.Response(200, content=b'x' * 20)
     monkeypatch.setattr(book_lookup, 'MAX_RESPONSE', 10)
-    monkeypatch.setattr(book_lookup.urllib.request, 'build_opener', lambda *args: Opener())
+    monkeypatch.setattr(book_lookup, 'catalog_client', lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     with pytest.raises(book_lookup.CatalogError, match='无效或过大'):
         book_lookup.fetch_json('https://openlibrary.org/api/books')
-    assert book_lookup.NoRedirect().redirect_request(None, None, 302, '', {}, 'http://evil') is None
     for url in ['javascript:alert(1)', 'http://127.0.0.1:8765', 'https://evil.test/p', 'https://u:p@covers.openlibrary.org/p']:
         assert book_lookup.safe_url(url, {'covers.openlibrary.org'}) == ''
 

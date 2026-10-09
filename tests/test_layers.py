@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN = {'flask', 'werkzeug', 'app', 'agent_api', 'batches', 'recognition', 'manage',
-             'inventory_mcp', 'operation_receipts', 'photo_processing'}
+             'inventory_mcp', 'operation_receipts', 'photo_processing', 'attributes'}
 
 
 def imported_roots(path):

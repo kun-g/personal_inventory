@@ -1,0 +1,297 @@
+"""Regression cases from PR #44's consolidated first review; no external network."""
+import copy
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import anyio
+import httpx
+import pytest
+
+import book_lookup
+from inventory.context import Context
+from inventory.errors import DomainError
+from inventory.items.books import ApplyBookCandidate, SaveBookLookup
+from inventory.operations import apply
+from test_app import app, client, location, H, uid
+from test_book_isbn import ISBN, acceptance, book, fact, gb_data, lookup, ol_data, photo_doc
+
+REAL_CATALOG_CLIENT = book_lookup.catalog_client
+
+
+def set_facts(client, item, parameters):
+    response = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '用户核对',
+        'document': {'capabilities': [], 'parameters': parameters}})
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize('actor', ['web', 'mcp'])
+def test_same_confirmed_facts_survive_lookup_acceptance(app, client, location, monkeypatch, actor):
+    item = book(client, location)
+    old = {'isbn': fact('ISBN 978-7-111-63615-1', 'user', 'confirmed'),
+           'author': fact('张在旺', 'user', 'confirmed')}
+    set_facts(client, item, old)
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: ol_data())
+    found = lookup(client, item).json
+    assert found['candidates'][0]['conflicts'] == []
+    with app.app_context():
+        result = apply(Context(app.db(), actor=actor), ApplyBookCandidate(acceptance(found), target=item['id']))
+    assert all(result['document']['parameters'][key] == value for key, value in old.items())
+
+
+@pytest.mark.parametrize('key,value', [('author', '另一位作者'), ('isbn', '9780306406157')])
+@pytest.mark.parametrize('source', ['user', 'datasheet', 'record'])
+def test_confirmed_conflicts_require_explicit_web_overwrite_and_deny_mcp(app, client, location, monkeypatch, key, value, source):
+    item = book(client, location, model='图书')
+    original = {key: fact(value, source, 'confirmed')}
+    set_facts(client, item, original)
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: ol_data())
+    found = lookup(client, item).json
+    assert found['candidates'][0]['conflicts'] == [key]
+    assert found['current_parameters'] == original
+    request = acceptance(found, fields=list(dict.fromkeys(['isbn', key])))
+    route = f'/api/items/{item["id"]}/book-lookup/apply'
+    denied = client.post(route, headers=H, json=request)
+    assert denied.status_code == 400 and denied.json['details']['field'] == key
+    denied = client.post(route.replace('/api/', '/api/agent/'), headers=H,
+                         json={**request, 'overwrite_fields': [key]})
+    assert denied.status_code == 403 and denied.json['details']['field'] == key
+    state = client.get(f'/api/items/{item["id"]}/attributes').json
+    assert state['version'] == 1 and state['document']['parameters'] == original
+    accepted = client.post(route, headers=H, json={**request, 'overwrite_fields': [key]})
+    assert accepted.status_code == 200
+    assert accepted.json['document']['parameters'][key]['confidence'] == 'unverified'
+    assert client.post(route, headers=H, json={**request, 'overwrite_fields': [key]}).headers['X-Inventory-Replayed'] == 'true'
+
+
+BAD_PHOTOS = [[], {'parameters': []}, {}, {'parameters': {'title': {
+    'value': 'secret', 'source': [], 'confidence': 'read', 'evidence': 'secret'}}},
+    {'parameters': {'title': []}}, {'parameters': {}, 'capabilities': {}},
+    {'parameters': {'title': {'value': {}, 'source': 'photo', 'confidence': 'read'}}}]
+
+
+def assert_no_apply(client, item, found):
+    assert found['candidates'] == [] and found['status'] == 'unavailable'
+    state = client.get(f'/api/items/{item["id"]}/attributes').json
+    assert state['version'] == 0
+    response = client.post(f'/api/items/{item["id"]}/book-lookup/apply', headers=H, json={
+        'operation_id': uid(), 'lookup_id': found['id'], 'candidate_index': 0, 'fields': ['isbn'], 'reason': 'bad'})
+    assert response.status_code == 400
+    assert client.get(f'/api/items/{item["id"]}/attributes').json['version'] == 0
+
+
+@pytest.mark.parametrize('raw', BAD_PHOTOS)
+def test_malformed_photo_is_explicit_and_cannot_be_applied(app, client, location, monkeypatch, raw):
+    calls = []
+    monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: calls.append(url) or {})
+    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: copy.deepcopy(raw)
+    item = book(client, location)
+    response = lookup(client, item)
+    assert response.status_code == 200
+    found = response.json
+    assert len(calls) == 2
+    assert [a['status'] for a in found['attempts']] == ['not_found', 'not_found', 'invalid_response']
+    assert 'secret' not in json.dumps(found)
+    assert_no_apply(client, item, found)
+
+
+@pytest.mark.parametrize('error', [TypeError('secret'), RecursionError('secret')])
+def test_photo_normalization_errors_are_redacted(app, client, location, monkeypatch, error):
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: {})
+    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: photo_doc()
+    def invalid(*args):
+        raise error
+    monkeypatch.setattr(book_lookup, 'accept_extraction', invalid)
+    item = book(client, location)
+    found = lookup(client, item).json
+    assert found['attempts'][-1]['status'] == 'invalid_response'
+    assert 'secret' not in json.dumps(found)
+    assert_no_apply(client, item, found)
+
+
+BAD_GOOGLE = [{'items': [{'id': 'valid_id'}]},
+    {'items': [{'id': 'valid_id', 'volumeInfo': {'title': 'x', 'industryIdentifiers': 42}}]},
+    {'items': [None]}, {'items': {}}, {'items': [{'id': 'valid_id', 'volumeInfo': {
+        'title': 'x', 'industryIdentifiers': [{'type': [], 'identifier': ISBN}]}}]}]
+
+
+@pytest.mark.parametrize('raw', BAD_GOOGLE)
+@pytest.mark.parametrize('photo_succeeds', [False, True])
+def test_google_malformed_preserves_error_and_continues_fallback(app, client, location, monkeypatch, raw, photo_succeeds):
+    calls = []
+    monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
+    def fetch(url):
+        calls.append(url)
+        return {} if 'openlibrary' in url else raw
+    monkeypatch.setattr(book_lookup, 'fetch_json', fetch)
+    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: photo_doc() if photo_succeeds else {'parameters': {}}
+    item = book(client, location)
+    found = lookup(client, item).json
+    assert len(calls) == 2
+    assert [a['status'] for a in found['attempts']] == ['not_found', 'invalid_response', 'found' if photo_succeeds else 'not_found']
+    if photo_succeeds:
+        assert found['status'] == 'ready' and found['candidates'][0]['provider'] == '照片识别'
+        assert client.get(f'/api/items/{item["id"]}/attributes').json['version'] == 0
+    else:
+        assert_no_apply(client, item, found)
+
+
+@pytest.mark.parametrize('response,status', [({}, 'not_found'), ({'items': []}, 'not_found'),
+    (gb_data('9780306406157'), 'isbn_mismatch')])
+def test_google_valid_nonmatching_and_zero_results_differ(app, client, location, monkeypatch, response, status):
+    monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: {} if 'openlibrary' in url else response)
+    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: {'parameters': {}}
+    found = lookup(client, book(client, location)).json
+    assert found['attempts'][1]['status'] == status
+    assert found['attempts'][2]['status'] == 'not_found'
+
+
+def test_google_partial_corruption_retains_valid_matches_and_error(app, client, location, monkeypatch):
+    monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
+    response = gb_data()
+    response['items'].append({'id': 'broken'})
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: {} if 'openlibrary' in url else response)
+    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: pytest.fail('valid Google result should stop fallback')
+    found = lookup(client, book(client, location)).json
+    assert found['status'] == 'ready' and len(found['candidates']) == 1
+    assert found['attempts'][1]['status'] == 'invalid_response'
+
+
+def mock_http(monkeypatch, handler):
+    monkeypatch.setattr(book_lookup, 'catalog_client', lambda: httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), trust_env=False, follow_redirects=False))
+
+
+@pytest.mark.parametrize('google_succeeds', [True, False])
+def test_deep_json_is_invalid_response_then_continues(app, client, location, monkeypatch, google_succeeds):
+    monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
+    calls = []
+    def handler(request):
+        calls.append(request.url.host)
+        if request.url.host == 'openlibrary.org':
+            return httpx.Response(200, content=b'{"nested":' + b'[' * 2000 + b'0' + b']' * 2000 + b'}')
+        return httpx.Response(200, json=gb_data() if google_succeeds else {})
+    mock_http(monkeypatch, handler)
+    original_loads = json.loads
+    def bounded_parser(raw, *args, **kwargs):
+        # Parser recursion thresholds differ by Python version; reproduce its failure deterministically.
+        if isinstance(raw, (bytes, bytearray)) and raw.startswith(b'{"nested":'):
+            raise RecursionError('provider secret')
+        return original_loads(raw, *args, **kwargs)
+    monkeypatch.setattr(book_lookup.json, 'loads', bounded_parser)
+    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: {'parameters': {}}
+    item = book(client, location)
+    found = lookup(client, item).json
+    assert calls == ['openlibrary.org', 'www.googleapis.com']
+    assert found['attempts'][0]['status'] == 'invalid_response'
+    if google_succeeds:
+        assert found['status'] == 'ready'
+    else:
+        assert_no_apply(client, item, found)
+
+
+def test_request_total_deadline_closes_trickling_response_and_falls_back(app, client, location, monkeypatch):
+    class SlowBody(httpx.AsyncByteStream):
+        closed = False
+        async def __aiter__(self):
+            for _ in range(1000):
+                await anyio.sleep(.005)  # Every chunk arrives well within a socket timeout.
+                yield b' '
+        async def aclose(self):
+            self.closed = True
+    body = SlowBody()
+    monkeypatch.setattr(book_lookup, 'CATALOG_DEADLINE', .03)
+    monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
+    calls = []
+    def handler(request):
+        calls.append(request.url.host)
+        return (httpx.Response(200, stream=body) if len(calls) == 1 else httpx.Response(200, json={}))
+    mock_http(monkeypatch, handler)
+    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: {'parameters': {}}
+    item = book(client, location)
+    found = lookup(client, item).json
+    assert body.closed
+    assert [a['status'] for a in found['attempts']] == ['deadline_exceeded', 'not_found', 'not_found']
+    assert calls == ['openlibrary.org', 'www.googleapis.com']
+    assert_no_apply(client, item, found)
+
+
+def test_total_deadline_also_covers_waiting_for_headers(monkeypatch):
+    async def handler(request):
+        await anyio.sleep(1)
+        return httpx.Response(200, json={})
+    mock_http(monkeypatch, handler)
+    monkeypatch.setattr(book_lookup, 'CATALOG_DEADLINE', .02)
+    with pytest.raises(book_lookup.CatalogError) as exc:
+        book_lookup.fetch_json('https://openlibrary.org/api/books')
+    assert exc.value.code == 'deadline_exceeded'
+
+
+def test_redirect_is_not_followed(monkeypatch):
+    calls = []
+    def handler(request):
+        calls.append(request.url.host)
+        return httpx.Response(302, headers={'location': 'http://127.0.0.1:8765'})
+    mock_http(monkeypatch, handler)
+    with pytest.raises(book_lookup.CatalogError) as exc:
+        book_lookup.fetch_json('https://openlibrary.org/api/books')
+    assert exc.value.code == 'http_error' and calls == ['openlibrary.org']
+
+
+def test_catalog_client_enables_environment_proxy(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: seen.update(kwargs))
+    REAL_CATALOG_CLIENT()
+    assert seen['trust_env'] is True and seen['follow_redirects'] is False
+
+
+def test_cached_lookup_does_not_wait_for_other_network_request(monkeypatch):
+    catalog = book_lookup.BookCatalog()
+    entered, release = threading.Event(), threading.Event()
+    def fetch(url):
+        if '9780306406157' in url:
+            entered.set()
+            assert release.wait(2)
+            return ol_data('9780306406157')
+        return ol_data()
+    monkeypatch.setattr(book_lookup, 'fetch_json', fetch)
+    expected = catalog.lookup(ISBN)
+    catalog.last_open_library = 0
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        slow = pool.submit(catalog.lookup, '9780306406157')
+        try:
+            assert entered.wait(1)
+            assert pool.submit(catalog.lookup, ISBN).result(timeout=.5) == expected
+        finally:
+            release.set()
+        assert slow.result()[0]
+
+
+def test_unicode_isbn_in_photo_matches_input(app, client, location, monkeypatch):
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: {})
+    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: photo_doc(isbn=fact('ＩＳＢＮ：９７８‐７–１１１‐６３６１５–１'))
+    found = lookup(client, book(client, location), 'ISBN-13: 9787111636151').json
+    assert found['status'] == 'ready' and found['candidates'][0]['document']['parameters']['isbn']['value'] == ISBN
+
+
+def test_lookup_retention_keeps_newest_twenty_without_altering_attributes(app, client, location):
+    from inventory.items.books import LOOKUPS_PER_BOOK
+    item = book(client, location)
+    results = []
+    with app.app_context():
+        ctx = Context(app.db())
+        for _ in range(LOOKUPS_PER_BOOK + 2):
+            results.append(apply(ctx, SaveBookLookup({'operation_id': uid(), 'isbn': ISBN,
+                'item_version': 1, 'attribute_version': 0,
+                'result': {'status': 'not_found', 'candidates': [], 'attempts': []}}, target=item['id'])))
+        command = SaveBookLookup({'operation_id': uid(), 'isbn': ISBN, 'item_version': 1, 'attribute_version': 0,
+            'result': {'status': 'not_found', 'candidates': [], 'attempts': []}}, target=item['id'])
+        apply(ctx, command)
+        assert apply(ctx, command).replayed
+        assert app.db().execute('SELECT COUNT(*) FROM book_lookups').fetchone()[0] == LOOKUPS_PER_BOOK
+        assert app.db().execute('SELECT COUNT(*) FROM item_attributes').fetchone()[0] == 0
+    assert client.get(f'/api/items/{item["id"]}/book-lookup/{results[0]["id"]}').status_code == 404
+    assert client.get(f'/api/items/{item["id"]}/book-lookup/{results[-1]["id"]}').status_code == 200

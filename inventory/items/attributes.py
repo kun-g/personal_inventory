@@ -41,7 +41,7 @@ def _record(conn, item_id, before, after, reason):
 
 
 def _present(item, document, version, history_id=None):
-    from attributes import gap_report, mask_document
+    from inventory.items.attribute_schema import gap_report, mask_document
     payload = {
         'item_id': item['id'],
         'name': item['name'],
@@ -87,7 +87,7 @@ class SetAttributes(Command):
     conflict = '操作编号已用于其他修改'
 
     def _execute(self, ctx):
-        from attributes import AttributesInvalid
+        from inventory.items.attribute_schema import AttributesInvalid
         version = self.payload.get('version')
         if type(version) is not int or version < 0:
             raise DomainError('invalid', '版本号无效')
@@ -96,7 +96,7 @@ class SetAttributes(Command):
         current, current_version = _stored(ctx.conn, self.target)
         operations._expect_version(current_version, version, '属性已被修改，请重新查看', strict=True)
         try:
-            from attributes import keep_masked_originals, normalize_document
+            from inventory.items.attribute_schema import keep_masked_originals, normalize_document
             document = keep_masked_originals(
                 normalize_document(item['category'], self.payload.get('document'), item['model']), current)
         except AttributesInvalid as exc:

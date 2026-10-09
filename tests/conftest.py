@@ -4,6 +4,7 @@ import http.client
 
 import pytest
 import recognition
+import book_lookup
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +20,7 @@ def isolated_vision_http(monkeypatch):
     monkeypatch.setattr(urllib.request, 'urlopen', blocked)
     original_open = recognition._open
     monkeypatch.setattr(recognition, '_open', blocked)
+    monkeypatch.setattr(book_lookup, 'catalog_client', blocked)
     monkeypatch.setattr(http.client.HTTPConnection, 'connect', blocked)
     monkeypatch.setattr(http.client.HTTPSConnection, 'connect', blocked)
     yield original_open

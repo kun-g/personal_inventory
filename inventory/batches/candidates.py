@@ -87,7 +87,7 @@ def recognized_candidate(row, batch, photos, location, *, share_note=False):
     if isinstance(raw, dict):
         # Ground only this candidate's photos. The batch note is shared, so it
         # counts only when the caller has already decided this is the sole item.
-        from attributes import accept_extraction
+        from inventory.items.service import accept_extraction
         document=accept_extraction(entry.get('category') or '', raw,
             note=batch.get('note', '') if share_note else '',
             photo_notes=batch.get('photo_notes'), photos=entry['photos'])

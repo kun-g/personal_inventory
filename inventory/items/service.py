@@ -4,6 +4,7 @@ transaction_item is a temporary compatibility shim for the original kernel API;
 HTTP uses CreateItem/UpdateItem and CLI uses NormalizeCategory through apply.
 """
 import json
+from inventory.items.attribute_schema import accept_extraction
 from decimal import Decimal
 
 from inventory import _operations_impl as operations

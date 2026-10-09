@@ -1,6 +1,6 @@
 # 按分类记录物品属性（F4 / Issue #32）
 
-2026-10-09。属性模式放在独立的 `attribute_schemas.json`。序列号和 ISBN 都是属性，不另加物品列。型号继续用物品上的 `model`，不在属性里再记一份。
+2026-10-09。属性模式放在独立的 `attribute_schemas.json`。纯校验、抽取和展示规则由 `inventory/items/attribute_schema.py` 提供，根 `attributes.py` 保留 HTTP 适配与兼容导出。序列号和 ISBN 都是属性，不另加物品列。型号继续用物品上的 `model`，不在属性里再记一份。
 
 ## 模式
 
