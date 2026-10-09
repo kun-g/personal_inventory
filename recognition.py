@@ -6,6 +6,7 @@ import threading
 import uuid
 import urllib.request
 from http.client import HTTPException
+from ssl import SSLCertVerificationError
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from datetime import datetime, timezone
@@ -27,8 +28,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _open(request, timeout):
-    # Never forward credentials to a redirected host or a downgraded connection.
-    return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
+    # Only use the configured API endpoint, without implicit system/environment proxies.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect()).open(request, timeout=timeout)
 
 def vision_model():
     return os.environ.get('INVENTORY_VISION_MODEL', '').strip() or MODEL
@@ -62,19 +63,22 @@ def vision_json(paths, prompt, max_tokens=1800):
             or 'https://api.concertcalendar.cloud').rstrip('/')
     try:
         url = urlsplit(base)
-        allowed = bool(url.hostname) and (url.scheme == 'https' or
-            (url.scheme == 'http' and url.hostname in ('localhost', '127.0.0.1', '::1')))
+        url.port  # Validate the port's syntax and range before reading photos.
+        allowed = (bool(url.hostname) and url.username is None and url.password is None
+            and '?' not in base and '#' not in base and not any(c.isspace() for c in base)
+            and (url.scheme == 'https' or
+                (url.scheme == 'http' and url.hostname in ('localhost', '127.0.0.1', '::1'))))
     except ValueError:
         allowed = False
     if not allowed:
-        raise ModelCallError('INVENTORY_ANTHROPIC_BASE_URL 必须使用 https（本机调试地址可使用 http）。', retryable=False)
+        raise ModelCallError('INVENTORY_ANTHROPIC_BASE_URL 无效：必须使用 https（本机调试地址可使用 http），且端口有效，不含用户信息、查询参数或片段。', retryable=False)
     content = [{'type': 'text', 'text': prompt}]
     image_bytes = 0
     for path in paths:
         encoded = base64.b64encode(path.read_bytes()).decode()
         image_bytes += len(encoded)
         if image_bytes > MAX_ENCODED_IMAGE_BYTES:
-            raise ModelCallError('照片总量过大，请减少本次照片数量后重试。', retryable=False)
+            raise ModelCallError('这批照片总量超过云端单次上限，请手动整理，或分成较小批次重新收集。', retryable=False)
         content.append({'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': encoded}})
     payload = {'model': vision_model(), 'messages': [{'role': 'user', 'content': content}],
                'max_tokens': max_tokens, 'temperature': 0.1, 'stream': False}
@@ -90,7 +94,9 @@ def vision_json(paths, prompt, max_tokens=1800):
             raise ModelCallError('云端识别地址发生重定向，已拒绝发送，请检查 INVENTORY_ANTHROPIC_BASE_URL。', retryable=False) from None
         retryable = not (400 <= exc.code < 500 and exc.code not in (408, 429))
         raise ModelCallError(f'云端识别请求失败（HTTP {exc.code}），请检查应用专用地址、密钥或稍后重试。', retryable=retryable) from None
-    except (OSError, HTTPException):
+    except (OSError, HTTPException) as exc:
+        if isinstance(getattr(exc, 'reason', exc), SSLCertVerificationError):
+            raise ModelCallError('云端识别证书校验失败，请检查服务证书和 INVENTORY_ANTHROPIC_BASE_URL 后重试。', retryable=False) from None
         raise ModelCallError('云端识别连接失败或超时，请检查网络和 INVENTORY_ANTHROPIC_BASE_URL 后重试。') from None
     except (ValueError, UnicodeError):
         raise ModelCallError('云端识别响应格式无效，请稍后重试。') from None

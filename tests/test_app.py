@@ -358,6 +358,25 @@ def test_batch_cloud_error_retry_policy_and_manual_recovery(app, client, locatio
     assert len(calls) == attempts+1
 
 
+def test_oversized_batch_can_switch_to_manual_review(app, client, location, monkeypatch):
+    import recognition
+
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    monkeypatch.setattr(recognition, 'MAX_ENCODED_IMAGE_BYTES', 1)
+    pid = photo(client)[0]
+    batch = client.post('/api/batches', json={'id': uid(), 'photos': [pid], 'location_id': location}, headers=H).json
+    assert app.run_batch_job()
+    failed = client.get('/api/batches/'+batch['id']).json
+    assert failed['status'] == 'failed' and failed['attempts'] == 1
+    assert '请手动整理，或分成较小批次重新收集' in failed['error']
+    assert not app.run_batch_job()
+    manual = client.post('/api/batches/'+batch['id']+'/manual', headers=H)
+    assert manual.status_code == 200 and manual.json['status'] == 'ready'
+    assert manual.json['photos'] == [pid]
+    assert manual.json['candidates'][0]['photos'] == [pid]
+    assert client.get('/api/items').json == []
+
+
 def test_photo_save_independent_of_processing_and_recoverable(app, client, location, tmp_path):
     # No decoding can run in the request, even when the processor is broken.
     def broken(raw):

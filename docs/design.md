@@ -81,9 +81,9 @@
 
 单件识别、批量整理和按修改意见重新整理共用 `recognition.vision_json`，通过 Anthropic Messages API（`POST /v1/messages`、`x-api-key`、`anthropic-version: 2023-06-01`）调用默认模型 `claude-sonnet-5-5`，可用 `INVENTORY_VISION_MODEL` 覆盖。地址与密钥只使用 `INVENTORY_ANTHROPIC_BASE_URL`（默认 `https://api.concertcalendar.cloud`）和 `INVENTORY_ANTHROPIC_API_KEY`，不读取 `ANTHROPIC_*` 或 opencode 配置。识别后的 JSON 结构、分类归一和长度校验保持不变。
 
-本地 `.inventory.secrets.env` 被 Git 忽略，只保存 `INVENTORY_ANTHROPIC_API_KEY="op://Shared with Grok Bot/CPA/credential"` 引用。启动器检测到该文件时使用 `op run --env-file` 注入；worktree setup 仅在目标已忽略该文件时复制并保留权限，不覆盖已有配置。远程 API 地址必须使用 HTTPS，HTTP 仅允许 localhost/127.0.0.1/::1 本机调试；拒绝所有重定向，避免转发密钥。图片 base64 合计超过 20 MiB 时在发送前失败。
+本地 `.inventory.secrets.env` 被 Git 忽略，只保存 `INVENTORY_ANTHROPIC_API_KEY="op://Shared with Grok Bot/CPA/credential"` 引用。启动器检测到该文件时使用 `op run --env-file` 注入；worktree setup 仅在目标已忽略该文件时复制，将新副本权限设为 0600，不覆盖已有配置。远程 API 地址必须使用 HTTPS，HTTP 仅允许 localhost/127.0.0.1/::1 本机调试；端口必须有效，不接受用户信息、查询参数或片段。不使用系统或环境中的 HTTP/HTTPS 代理，并拒绝所有重定向，避免转发密钥。图片 base64 合计超过 20 MiB 时在发送前失败，提示转为手动整理或分成较小批次重新收集；批次照片固定，直接重试不会减少发送量。
 
-缺少密钥、无效地址、重定向、超过大小上限及 HTTP 4xx（408/429 除外）标记为不可自动重试；临时错误沿用批量最多三次尝试，失败后可手动重试。错误提示不包含密钥和服务端原始响应，库存保存不受影响。单元测试使用假的 HTTP 响应；真实连通性验证单独通过 `op run` 使用合成图片。
+缺少密钥、无效地址、证书校验失败、重定向、超过大小上限及 HTTP 4xx（408/429 除外）标记为不可自动重试；DNS 等可能的临时错误沿用批量最多三次尝试，失败后可手动重试。错误提示不包含密钥和服务端原始响应，库存保存不受影响。单元测试使用假的 HTTP 响应；真实连通性验证单独通过 `op run` 使用合成图片。
 
 ## 查找与项目配料
 

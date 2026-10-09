@@ -2,6 +2,7 @@ import base64
 import io
 import json
 import ssl
+import socket
 from email.message import Message
 from http.client import IncompleteRead, RemoteDisconnected
 from urllib.error import HTTPError, URLError
@@ -139,7 +140,11 @@ def test_redirect_never_sends_a_second_request(monkeypatch, isolated_vision_http
 
 
 @pytest.mark.parametrize('base', ['http://remote.invalid', 'ftp://remote.invalid',
-    'file:///tmp/model', 'remote.invalid', 'https://', 'http://localhost.remote.invalid', 'https://[broken'])
+    'file:///tmp/model', 'remote.invalid', 'https://', 'http://localhost.remote.invalid', 'https://[broken',
+    'https://remote.invalid:abc', 'https://remote.invalid:65536', 'https://remote.invalid:-1',
+    'https://user:password@remote.invalid', 'https://user@remote.invalid', 'https://@remote.invalid',
+    'https://remote.invalid?key=private', 'https://remote.invalid?',
+    'https://remote.invalid#private', 'https://remote.invalid#', 'https://remote.invalid/bad path'])
 def test_insecure_or_invalid_base_fails_before_reading_photos(monkeypatch, tmp_path, base):
     monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
     monkeypatch.setenv('INVENTORY_ANTHROPIC_BASE_URL', base)
@@ -149,7 +154,7 @@ def test_insecure_or_invalid_base_fails_before_reading_photos(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize('base', ['https://remote.invalid', 'http://localhost:19876',
-    'http://127.0.0.1:19876', 'http://[::1]:19876'])
+    'http://127.0.0.1:19876', 'http://[::1]:19876', 'https://remote.invalid:8443/proxy'])
 def test_https_and_loopback_http_configuration_allowed(monkeypatch, base):
     monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
     monkeypatch.setenv('INVENTORY_ANTHROPIC_BASE_URL', base)
@@ -205,10 +210,69 @@ def test_image_size_limit_counts_base64_across_all_photos(monkeypatch, tmp_path)
     for path in paths:
         path.write_bytes(b'abc')  # Three raw bytes become four base64 bytes.
     monkeypatch.setattr(recognition, 'MAX_ENCODED_IMAGE_BYTES', 7)
-    with pytest.raises(recognition.ModelCallError, match='照片总量过大') as caught:
+    with pytest.raises(recognition.ModelCallError, match='请手动整理，或分成较小批次重新收集') as caught:
         recognition.vision_json(paths, 'prompt')
     assert caught.value.retryable is False
     monkeypatch.setattr(recognition, 'MAX_ENCODED_IMAGE_BYTES', 8)
     monkeypatch.setattr(recognition, '_open', lambda *a, **kw:
         response({'content': [{'type': 'text', 'text': '{}'}]}))
     assert recognition.vision_json(paths, 'prompt') == {}
+
+
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_certificate_verification_error_is_not_retryable(monkeypatch, wrapped):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    error = ssl.SSLCertVerificationError('private certificate details')
+
+    def fail(*args, **kwargs):
+        raise URLError(error) if wrapped else error
+
+    monkeypatch.setattr(recognition, '_open', fail)
+    with pytest.raises(recognition.ModelCallError, match='证书校验失败') as caught:
+        recognition.vision_json([], 'prompt')
+    assert caught.value.retryable is False
+    assert 'private' not in str(caught.value)
+
+
+def test_dns_failure_remains_retryable(monkeypatch):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+
+    def fail(*args, **kwargs):
+        raise URLError(socket.gaierror('private DNS details'))
+
+    monkeypatch.setattr(recognition, '_open', fail)
+    with pytest.raises(recognition.ModelCallError, match='连接失败或超时') as caught:
+        recognition.vision_json([], 'prompt')
+    assert caught.value.retryable is True
+    assert 'private' not in str(caught.value)
+
+
+@pytest.mark.parametrize('base', ['http://localhost:19876', 'https://remote.invalid'])
+def test_opener_ignores_environment_and_system_proxies(monkeypatch, isolated_vision_http, base):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_BASE_URL', base)
+    monkeypatch.setenv('HTTP_PROXY', 'http://proxy.invalid:8888')
+    monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.invalid:8888')
+    monkeypatch.setattr(recognition.urllib.request, 'getproxies', lambda:
+        {'http': 'http://proxy.invalid:8888', 'https': 'http://proxy.invalid:8888'})
+    monkeypatch.setattr(recognition.urllib.request, 'proxy_bypass', lambda host: False)
+    monkeypatch.setattr(recognition, '_open', isolated_vision_http)
+    calls = []
+
+    def fake(handler, request):
+        calls.append(request)
+        headers = Message(); headers['Content-Type'] = 'application/json'
+        reply = addinfourl(response({'content': [{'type': 'text', 'text': '{}'}]}),
+            headers, request.full_url, 200)
+        reply.msg = 'OK'
+        return reply
+
+    monkeypatch.setattr(recognition.urllib.request.HTTPHandler, 'http_open', fake)
+    monkeypatch.setattr(recognition.urllib.request.HTTPSHandler, 'https_open', fake)
+    assert recognition.vision_json([], 'prompt') == {}
+    assert len(calls) == 1
+    request = calls[0]
+    assert request.host == base.split('://')[1]
+    assert request.selector == '/v1/messages'
+    assert request.get_header('X-api-key') == 'test-key'
+    assert request._tunnel_host is None

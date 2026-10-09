@@ -16,6 +16,7 @@ fi
 if [[ -f "$root/.inventory.secrets.env" && ! -e "$tree/.inventory.secrets.env" ]]; then
   if git -C "$tree" check-ignore -q .inventory.secrets.env; then
     cp -p "$root/.inventory.secrets.env" "$tree/.inventory.secrets.env"
+    chmod 600 "$tree/.inventory.secrets.env"
   else
     print -u2 '目标 worktree 未忽略 .inventory.secrets.env，已跳过复制密钥引用文件。'
   fi
