@@ -325,6 +325,8 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 
 合入 `origin/main` 的 `ea2c810`（PR #10）。识别保留共享 `enqueue_in_transaction`，任务的模型字段改用 `vision_model()`；网页与 agent 入口仍在事务提交之后唤醒 worker，异常日志与下一轮继续执行的保护保留。单件、批次和反馈失败采用 #10 的云端文案与重试规则。README 同时保留云端配置、worktree 密钥引用说明和 MCP 文档；双方验证记录完整保留。
 
+收尾再次 fetch，合入最新 main `049e463`；相对 `ea2c810` 仅更新 `.gitignore` 中的本机编排状态忽略规则，应用和测试代码不变。
+
 - agent 识别回执回归补充配置模型断言，验证入队及完成后的任务都保留模型配置；既有测试继续覆盖提交后唤醒、回滚不唤醒、worker 锁错误后恢复，以及云端失败文案。
 - `.venv/bin/python -m pytest -q`：312 passed。
 - `node --test tests/`：28 passed。
