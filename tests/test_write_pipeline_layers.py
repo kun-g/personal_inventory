@@ -13,7 +13,7 @@ OWNERS = {
     'projects': 'inventory/projects/', 'stock_commitments': 'inventory/projects/',
     'stock_movements': 'inventory/projects/', 'stock_consumption': 'inventory/projects/',
     'project_schema': 'inventory/projects/', 'stock_item_events': 'inventory/items/',
-    'stock_transfers': 'inventory/items/',
+    'stock_transfers': 'inventory/items/', 'item_version_restorations': 'inventory/items/',
     'items': 'inventory/items/', 'item_attributes': 'inventory/items/',
     'attribute_history': 'inventory/items/', 'locations': 'inventory/locations/',
     'candidate_merges': 'inventory/batches/',

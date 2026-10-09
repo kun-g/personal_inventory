@@ -4,6 +4,7 @@ let reviewBatches=[],reviewFilter='pending',reviewFocus=null,reviewSaving=false,
 const linkedCandidate=(b,r)=>!r.saved&&r.photos.every(p=>b.existing_links?.[p]?.length);
 const activeFeedback=b=>(b.feedback||[]).find(j=>['queued','running'].includes(j.status));
 const reviewEditable=b=>b.status==='ready'&&!activeFeedback(b);
+// Linked-photo candidates intentionally stay reviewable: merge or explicitly declare another object.
 function reviewPending(b){return b.candidates.filter(r=>!r.saved);}
 function reviewSelected(){return reviewBatches.flatMap(b=>reviewPending(b).filter(r=>r.selected&&reviewEditable(b)).map(r=>({b,r})));}
 async function loadBatchList(){
@@ -25,10 +26,10 @@ async function openReviewBatch(bid){
  if(target){target.scrollIntoView({block:'center'});target.focus({preventScroll:true});}
 }
 function renderReviewList(){
- let count=0,existing=new Map(),html='';
+ let count=0,existing=new Map(),merged=[],html='';
  for(const b of reviewBatches){
   for(const entries of Object.values(b.existing_links||{}))for(const entry of entries)if(!existing.has(entry.id))existing.set(entry.id,entry);
-  for(const r of b.candidates.filter(r=>r.saved)){const id=r.merged_into||r.id;if(!existing.get(id)?.merge_id)existing.set(id,{id,name:r.name,merge_id:r.merge_id});}
+  for(const r of b.candidates.filter(r=>r.saved)){const id=r.merged_into||r.id;existing.set(id,{id,name:r.name});if(r.merge_id)merged.push({id:r.merge_id,name:r.name,candidate_id:r.id});}
   const rows=reviewPending(b);count+=rows.length;
   if(reviewFilter!=='pending')continue;
   const job=activeFeedback(b);
@@ -42,11 +43,12 @@ function renderReviewList(){
   }
   if(job)html+=`<div class="panel soft" role="status">正在根据修改意见重新整理…<p>${escapeHTML(job.opinion)}</p><span class="small">可以继续处理其他组，结果会自动更新。</span></div>`;
   for(const j of (b.feedback||[]).filter(j=>j.status==='failed'))html+=`<div class="panel soft"><strong>重新整理未完成</strong><p>${escapeHTML(j.error)}</p><p>你的意见：${escapeHTML(j.opinion)}</p><button data-feedback-retry="${j.id}" data-batch="${b.id}" class="secondary">重试</button></div>`;
-  html+=rows.map(r=>`<article class="review-row"><input type="checkbox" data-review-select="${r.id}" data-batch="${b.id}" aria-label="选择${escapeHTML(r.name)}" ${r.selected?'checked':''} ${reviewEditable(b)?'':'disabled'}><img src="/photos/${escapeHTML(r.photos[0])}" alt="${escapeHTML(r.name)}" loading="lazy"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>${r.photos.length} 张照片 · ${escapeHTML(pathName(r.location_id))}</p><small>${job?'重新整理中':r.feedback_history?.length?'新建议待核对':escapeHTML(r.category||'待核对')} · ${escapeHTML(quantityText(r))}</small></div><button class="text-button" data-review-open="${r.id}" data-batch="${b.id}">核对 ›</button></article>`).join('');
+  html+=rows.map(r=>`<article class="review-row"><input type="checkbox" data-review-select="${r.id}" data-batch="${b.id}" aria-label="选择${escapeHTML(r.name)}" ${r.selected?'checked':''} ${reviewEditable(b)?'':'disabled'}><img src="/photos/${escapeHTML(r.photos[0])}" alt="${escapeHTML(r.name)}" loading="lazy"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>${r.photos.length} 张照片 · ${escapeHTML(pathName(r.location_id))}${linkedCandidate(b,r)?' · 照片已关联，需核对关系':''}</p><small>${job?'重新整理中':r.feedback_history?.length?'新建议待核对':escapeHTML(r.category||'待核对')} · ${escapeHTML(quantityText(r))}</small></div><button class="text-button" data-review-open="${r.id}" data-batch="${b.id}">核对 ›</button></article>`).join('');
   html+='</section>';
  }
  $('review-summary').textContent=`${count} 件待核对 · ${existing.size} 件已关联库存`;
- if(reviewFilter==='existing')html=[...existing.values()].map(r=>`<div class="review-row"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>照片已关联已有记录</p></div><button class="secondary" data-existing-item="${r.id}">打开原记录</button>${r.merge_id?`<button class="text-button" data-undo-merge="${r.merge_id}">撤销合并</button>`:''}</div>`).join('');
+ if(reviewFilter==='existing')html=[...existing.values()].map(r=>`<div class="review-row"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>照片已关联已有记录</p></div><button class="secondary" data-existing-item="${r.id}">打开原记录</button></div>`).join('');
+ if(reviewFilter==='existing')html+=merged.map(m=>`<div class="review-row"><div class="review-row-info"><strong>${escapeHTML(m.name)}</strong><p>合并候选 ${escapeHTML(m.candidate_id.slice(0,8))}</p></div><button class="secondary" data-undo-merge="${m.id}">撤销这次合并</button></div>`).join('');
  $('batch-list').innerHTML=html||'<div class="panel empty">'+(reviewFilter==='existing'?'暂无已关联的库存':'没有待整理物品，照片可以从“收集”添加。')+'</div>';
  $('review-all').classList.toggle('active',reviewFilter==='pending');$('review-existing').classList.toggle('active',reviewFilter==='existing');
  for(const input of document.querySelectorAll('[data-review-select]'))input.onchange=async()=>{const b=reviewBatches.find(b=>b.id===input.dataset.batch);b.candidates.find(r=>r.id===input.dataset.reviewSelect).selected=input.checked;await persistReview(b);renderReviewActions();};

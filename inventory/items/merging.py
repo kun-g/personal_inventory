@@ -8,7 +8,8 @@ from inventory import _operations_impl as operations
 from inventory.errors import DomainError
 from inventory.items.attributes import _stored, set_attributes, revert_attributes
 from inventory.items.service import item_dict, validate_item, _write
-from inventory.quantities import quantity_value
+from inventory.quantities import quantity_value, exact_result
+from inventory.items.reversals import record as record_restoration, require_restored
 
 MERGE_FIELDS = ('name', 'model', 'category', 'notes')
 
@@ -20,7 +21,7 @@ def load(conn, item_id):
     return row
 
 
-def plan(conn, candidate, item_id):
+def plan(conn, candidate, item_id, photo_directory=None):
     item = item_dict(load(conn, item_id))
     document, version = _stored(conn, item_id)
     incoming = candidate.get('attributes') or {'capabilities': [], 'parameters': {}}
@@ -35,7 +36,15 @@ def plan(conn, candidate, item_id):
             conflicts.append({'field': 'attributes.' + key,
                               'existing': safe_current['parameters'][key]['value'],
                               'candidate': safe_incoming['parameters'][key]['value']})
+    from inventory.items.duplicates import compare
+    comparison = compare(candidate, item, document, photo_directory)
+    warnings = []
+    if candidate['location_id'] != item['location_id']:
+        warnings.append('候选位置与已有物品不同；同一件合并仍保留已有位置，请先确认实物所在处。')
     return {'item': item, 'attribute_version': version, 'conflicts': conflicts,
+            'comparison': comparison, 'warnings': warnings,
+            'suggested_action': comparison['suggested_action'],
+            'attribute_notice': '合并会将识别出的属性（包括序列号）按取舍写入已有物品；普通确认入库只保留在候选中。',
             'photos': list(dict.fromkeys(item['photos'] + candidate['photos'])),
             'candidate_quantity': {key: candidate[key] for key in ('quantity', 'precision', 'unit')},
             'candidate_location_id': candidate['location_id'],
@@ -80,6 +89,10 @@ def merge(ctx, candidate, payload, *, reason):
     if mode not in ('same_item', 'add_stock'):
         raise DomainError('invalid', '请选择同一件物品或追加散装数量')
     if mode == 'add_stock':
+        if candidate['condition'] in ('incoming', 'disposed'):
+            raise DomainError('not_on_hand', '待到货或已处理的候选不能追加现存数量，请先核对状态或另建份额')
+        if candidate['condition'] != before['condition']:
+            raise DomainError('invalid_state', '候选与目标实物状态不同，请先核对状态或另建库存份额')
         if before['unit'] != candidate['unit']:
             raise DomainError('unit_mismatch', '单位不同，请先核对；袋与件不能自动换算')
         if before['location_id'] != candidate['location_id']:
@@ -88,7 +101,7 @@ def merge(ctx, candidate, payload, *, reason):
             fields.update(quantity=None, precision='unknown')
         else:
             try:
-                quantity = quantity_value(Decimal(str(before['quantity'])) + Decimal(str(candidate['quantity'])))
+                quantity = quantity_value(exact_result(Decimal(str(before['quantity'])) + Decimal(str(candidate['quantity']))))
             except ValueError:
                 raise DomainError('invalid_quantity', '合并后的数量超出有效范围') from None
             fields.update(quantity=quantity, precision='estimate' if 'estimate' in (before['precision'], candidate['precision']) else 'exact')
@@ -115,10 +128,10 @@ def merge(ctx, candidate, payload, *, reason):
 
 def revert(ctx, record, *, reason):
     row = load(ctx.conn, record['item_id'])
-    # A later edit/stock operation cannot be overwritten by an older merge undo.
-    operations._expect_version(row['version'], record['item_version'], '合并后物品已有变动，不能覆盖撤销', strict=True)
+    # Follow explicit undo ancestry, never equal values or user-written reasons.
+    require_restored(ctx.conn, row['id'], 'item', row['version'], record['item_version'])
     _, version = _stored(ctx.conn, row['id'])
-    operations._expect_version(version, record['attribute_version'], '合并后属性已有变动，不能覆盖撤销', strict=True)
+    require_restored(ctx.conn, row['id'], 'attributes', version, record['attribute_version'])
     history = ctx.conn.execute('SELECT * FROM history WHERE id=? AND item_id=?',
                                (record['history_id'], row['id'])).fetchone()
     restored = json.loads(history['before_json'])
@@ -126,6 +139,7 @@ def revert(ctx, record, *, reason):
     history_id = ctx.conn.execute('SELECT MAX(id) FROM history WHERE item_id=?', (row['id'],)).fetchone()[0]
     ctx.conn.execute('INSERT INTO stock_item_events(item_id,version,history_id,operation_id,actor,kind) VALUES(?,?,?,?,?,?)',
                      (row['id'], after['version'], history_id, ctx._operation_id, ctx.actor, 'candidate_merge_revert'))
+    record_restoration(ctx, row['id'], 'item', after['version'], restored['version'])
     undo_attribute_history_id = None
     if record['attribute_history_id'] is not None:
         result = revert_attributes(ctx, row['id'], {'version': version, 'history_id': record['attribute_history_id']}, reason=reason)

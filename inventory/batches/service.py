@@ -292,10 +292,11 @@ def review_candidate(conn, batch_id, candidate_id):
 def candidate_duplicates(conn, batch_id, candidate_id, photo_directory=None, *, item_id=None):
     from inventory.items.service import candidate_duplicates as find, candidate_merge_plan
     batch, candidate = review_candidate(conn, batch_id, candidate_id)
-    result = {'batch_id': batch_id, 'candidate_id': candidate_id, 'version': batch['version'],
-              'matches': find(conn, candidate, photo_directory)}
+    result = {'batch_id': batch_id, 'candidate_id': candidate_id, 'version': batch['version']}
     if item_id is not None:
-        result['merge_plan'] = candidate_merge_plan(conn, candidate, item_id)
+        result['merge_plan'] = candidate_merge_plan(conn, candidate, item_id, photo_directory)
+    else:
+        result['matches'] = find(conn, candidate, photo_directory)
     return result
 
 
@@ -365,10 +366,7 @@ class RevertCandidateMerge(Command):
                 'candidate_id': candidate['id'], 'version': batch['version'] + 1, 'reverted': True}
 
 
-def assert_attribute_revert(conn, item_id, history_id):
-    """Attribute-only undo must not reverse half a composite candidate merge."""
-    if type(history_id) is not int:
-        return
-    latest = conn.execute('SELECT MAX(COALESCE(undo_attribute_history_id,attribute_history_id)) FROM candidate_merges WHERE item_id=?', (item_id,)).fetchone()[0]
-    if latest is not None and history_id <= latest:
-        raise DomainError('stock_committed', '这条属性历史跨过候选合并，请撤销整次合并')
+def merge_attribute_history(conn, item_id):
+    """Read-only merge boundaries for the item domain's snapshot-undo guard."""
+    rows = conn.execute('SELECT attribute_history_id,undo_attribute_history_id FROM candidate_merges WHERE item_id=?', (item_id,))
+    return [value for row in rows for value in row if value is not None]

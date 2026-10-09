@@ -16,6 +16,7 @@ class Context:
     showcase_candidate_view: Callable | None = None
     showcase_background: Callable | None = None
     photo_state: Callable | None = None
+    merge_attribute_history: Callable | None = None
     _pending: set = field(default_factory=set, init=False)
     _operation_id: str | None = field(default=None, init=False)
     _audit_reason: str | None = field(default=None, init=False)

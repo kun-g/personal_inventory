@@ -419,6 +419,8 @@ def present_document(document, *, reveal):
 
 def install(app, body, identifier, now=None):
     with app.app_context():
+        from inventory.migrations.item_restorations import migrate
+        migrate(app.db())
         app.db().executescript('''
         CREATE TABLE IF NOT EXISTS item_attributes(
           item_id TEXT PRIMARY KEY REFERENCES items(id),

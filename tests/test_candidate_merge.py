@@ -97,8 +97,8 @@ def test_duplicate_signals_threshold_and_private_serial(client, location):
     endpoint = f"/api/batches/{batch['id']}/candidates/{batch['candidates'][0]['id']}/duplicates"
     result = client.get(endpoint, query_string={'item_id': item['id']})
     assert result.status_code == 200
-    assert result.json['matches'][0]['same_identity'] is True
-    assert result.json['matches'][0]['score'] == 1
+    assert result.json['merge_plan']['comparison']['same_identity'] is True
+    assert result.json['merge_plan']['comparison']['score'] == 1
     assert 'PRIVATE' not in result.text
     assert '9876' in json.dumps(result.json['merge_plan'])
     assert result.json['merge_plan']['attribute_version'] == 1
@@ -258,13 +258,13 @@ def test_weighted_matching_rejects_weak_names_and_uses_photo_similarity(app, cli
     candidate = batch['candidates'][0]
     with app.app_context():
         # Without a serial, every available signal contributes to the weighted score.
-        monkeypatch.setattr(duplicates, 'photo_similarity', lambda *args: 0.0)
+        monkeypatch.setattr(duplicates, 'photo_similarity', lambda *args, **kwargs: 0.0)
         candidate.update(name='完全无关物品', model='XYZ999')
         assert candidate_duplicates(app.db(), candidate) == []
         candidate.update(name=item['name'], model=item['model'])
         result = candidate_duplicates(app.db(), candidate)[0]
         assert result['score'] == .75 and result['same_identity'] is False
-        monkeypatch.setattr(duplicates, 'photo_similarity', lambda *args: 1.0)
+        monkeypatch.setattr(duplicates, 'photo_similarity', lambda *args, **kwargs: 1.0)
         assert candidate_duplicates(app.db(), candidate)[0]['score'] == 1
 
 
