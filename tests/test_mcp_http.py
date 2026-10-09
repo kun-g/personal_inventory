@@ -152,7 +152,7 @@ def test_streamable_http_end_to_end(inventory, tmp_path, host):
                     for method in ('GET', 'POST', 'DELETE'):
                         assert (await unauthenticated.request(method, endpoint)).status_code == 401
                 locations = await session.call_tool('list_locations', {})
-                assert len(locations.content) == 2  # Rejected POSTs did not write.
+                assert len(locations.content) == 3  # Rejected POSTs did not write.
                 temporary = await call(session, 'create_location', name='HTTP 空位置', code='EMPTY')
                 loc_id = temporary['result']['id']
                 for tool_name, fields in [('update_location', {'changes': {'name': '拒绝修改'}}),
@@ -355,7 +355,7 @@ def test_http_photo_policy_and_request_body_limit(inventory, tmp_path):
                                                content=chunks() if chunked else oversized)
                     assert response.status_code == 413
                     assert '32 MiB' in response.json()['error'] and '分批' in response.json()['error']
-                assert len((await session.call_tool('list_locations', {})).content) == 2
+                assert len((await session.call_tool('list_locations', {})).content) == 3
                 assert len((await session.call_tool('search_items', {})).content) == 1
 
         # The explicit allowlist enables only paths whose resolved target is inside it.

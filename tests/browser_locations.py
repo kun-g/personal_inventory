@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as temp:
     parent = create('CABINET')
     box = create('BOX', parent['id'])
     system = next(l for l in client.get('/api/locations').json if l['id'] == CARRY)
-    unlocated = client.post('/api/locations', headers=H, json=dict(id=UNLOCATED, code='UNLOCATED', name='未定位')).json
+    unlocated = next(l for l in client.get('/api/locations').json if l['id'] == UNLOCATED)
     # A previous version could rename the system code; filtering must use identity even then.
     with app.app_context(), app.db() as conn:
         conn.execute('UPDATE locations SET code=? WHERE id=?', ('LEGACY-UNLOCATED', UNLOCATED))

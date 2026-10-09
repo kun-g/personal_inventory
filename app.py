@@ -239,7 +239,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
             abort(400, '需要 JSON 对象')
         return value
 
-    from locations import install as install_locations, is_system_location, SYSTEM_TYPES
+    from locations import install as install_locations, SYSTEM_TYPES
     install_locations(app, body, identifier, text, now)
 
     @app.get('/api/categories')
@@ -255,6 +255,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     def create_location():
         b = body()
         loc_id = identifier(b.get('id'))
+        if loc_id in SYSTEM_TYPES:
+            abort(400, '系统位置编号保留，不能用于新建位置')
         name = text(b.get('name', ''), 80)
         code = text(b.get('code', ''), 30).upper()
         parent = b.get('parent_id') or None
@@ -274,7 +276,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
             if db().execute('SELECT 1 FROM location_history WHERE location_id=?', (loc_id,)).fetchone():
                 abort(409, '该位置曾被删除，请通过变更历史恢复或使用新编号')
             db().execute('INSERT INTO locations(id,code,name,parent_id,created_at,is_system,system_type) VALUES(?,?,?,?,?,?,?)',
-                         (loc_id, code, name, parent, now(), int(is_system_location(dict(id=loc_id))), SYSTEM_TYPES.get(loc_id)))
+                         (loc_id, code, name, parent, now(), 0, None))
             created = dict(db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())
         return jsonify(created), 201
 

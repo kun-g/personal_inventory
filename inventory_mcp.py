@@ -46,7 +46,7 @@ READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 UPLOAD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
-LOCATION_RETRY = '位置编辑、归档、删除和撤销必须提供非空 request_key：同一次动作的重试复用该值；每次新动作都使用新值，即使原因相同。自动读取最新版本；409 后先重新查看。'
+LOCATION_RETRY = '位置编辑、归档、删除以及物品/位置撤销必须提供非空 request_key：同一次动作的重试复用该值；每次新动作都使用新值，即使原因相同。自动读取最新版本；409 后先重新查看。'
 
 
 class InventoryError(ValueError):
@@ -377,30 +377,37 @@ class InventoryClient:
         return response.json()['id']
 
     async def write_photos(self, tool, photos, fields, request_key, endpoint):
+        deadline = anyio.current_time() + PHOTO_TOOL_TIMEOUT
         try:
             # Bound the whole operation, including local fingerprints, inventory HTTP and all photos.
             with anyio.fail_after(PHOTO_TOOL_TIMEOUT):
                 sources = await anyio.to_thread.run_sync(photo_arguments, photos, self.checkout,
                                                         self.http_mode, abandon_on_cancel=True)
-                async def with_warning(result):
-                    location = await anyio.to_thread.run_sync(self.location, fields['location_id'], abandon_on_cancel=True)
-                    if location.get('archived'):
-                        return {**result, 'warnings': [dict(code='location_archived', location_id=location['id'],
-                            message='目标位置已归档；本次按指定位置保存，请核对是否需要改选位置或取消归档。')]}
-                    return result
                 op = self.operation_id(tool, {**fields, 'photos': sources}, request_key)
-                receipt = await anyio.to_thread.run_sync(self.receipt, op, abandon_on_cancel=True)
-                if receipt is not None:
-                    return await with_warning(receipt)
-                ids = [await self.upload(photo, source.get('sha256')) for photo, source in zip(photos, sources)]
-                payload = {**fields, 'id': op, 'photos': list(dict.fromkeys(ids))}
-                if 'photo_notes' in fields:
-                    # Hash the caller's original keys above; map against input order before deduplication.
-                    payload['photo_notes'] = resolve_photo_notes(fields['photo_notes'], ids)
-                result = await anyio.to_thread.run_sync(self.submit, op, 'POST', endpoint, payload, abandon_on_cancel=True)
-                return await with_warning(result)
+                result = await anyio.to_thread.run_sync(self.receipt, op, abandon_on_cancel=True)
+                if result is None:
+                    ids = [await self.upload(photo, source.get('sha256')) for photo, source in zip(photos, sources)]
+                    payload = {**fields, 'id': op, 'photos': list(dict.fromkeys(ids))}
+                    if 'photo_notes' in fields:
+                        # Hash the caller's original keys above; map against input order before deduplication.
+                        payload['photo_notes'] = resolve_photo_notes(fields['photo_notes'], ids)
+                    result = await anyio.to_thread.run_sync(self.submit, op, 'POST', endpoint, payload, abandon_on_cancel=True)
         except TimeoutError:
             raise InventoryError('照片操作超过总时限；相同参数可安全重试') from None
+        # This advisory read must never turn a confirmed commit/replay into a failed write.
+        # Give it only the remaining tool budget, with its own timeout outside the write scope.
+        try:
+            with anyio.fail_after(max(0, deadline - anyio.current_time())):
+                location = await anyio.to_thread.run_sync(self.location, fields['location_id'], abandon_on_cancel=True)
+            warning = (dict(code='location_archived', location_id=location['id'],
+                message='目标位置已归档；本次按指定位置保存，请核对是否需要改选位置或取消归档。')
+                if location.get('archived') else None)
+        except Exception:
+            warning = dict(code='location_status_unknown', location_id=fields['location_id'],
+                           message='已保存，但无法确认位置状态；请稍后查看位置是否已归档。')
+        if warning:
+            return {**result, 'warnings': [*result.get('warnings', []), warning]}
+        return result
 
 
 def photo_arguments(photos, checkout=ROOT, http_mode=False):
@@ -518,7 +525,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     @tool(annotations=READ)
     def list_locations() -> list[dict]:
-        """列出位置 id、名称、短编号、parent_id 及库存条数。"""
+        """列出位置 id、名称、短编号、parent_id、archived 归档标记、system_type 系统类型及库存条数。"""
         return client.json('GET', '/api/locations')
 
     @tool(annotations=READ)
@@ -693,7 +700,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 'version': batch['version']})
         return {'operation_id': operation_id, 'result': batch}
 
-    @tool(annotations=ADD, description='新建存放位置（可指定 parent_id）。相同参数使用同一位置编号；此操作不写入物品 history。' + RETRY)
+    @tool(annotations=ADD, description='新建存放位置（可指定 parent_id）。相同参数与 request_key 使用同一位置编号；重建已删除位置需新的 request_key，或先用 revert_change 撤销删除以保留原 ID。此操作不写入物品 history。' + RETRY)
     def create_location(name: str, code: str, parent_id: str | None = None, request_key: str = '') -> dict:
         fields = {'name': name.strip(), 'code': code.strip().upper(),
                   'parent_id': str(uuid.UUID(parent_id)) if parent_id else None}
@@ -720,7 +727,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
             raise InventoryError('仅可修改 name、code、parent_id')
         return location_write('update_location', location_id, changes, reason, request_key, 'PUT')
 
-    @tool(annotations=WRITE, description='仅删除没有物品、物品历史、子位置或批次引用的空位置；系统位置不可删除。返回 undo 参数，撤销会恢复相同 ID 的位置，另需提供原因和新的 request_key。' + LOCATION_RETRY)
+    @tool(annotations=WRITE, description='仅删除没有物品、物品历史、子位置、其他位置历史中的上级引用或批次引用的空位置；系统位置不可删除。返回 undo 参数，撤销会恢复相同 ID 的位置，另需提供原因和新的 request_key。' + LOCATION_RETRY)
     def delete_location(location_id: str, reason: str, request_key: str) -> dict:
         return location_write('delete_location', location_id, {}, reason, request_key, 'DELETE')
 
@@ -754,13 +761,13 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
 
-    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环，位置撤销必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
-    def revert_change(item_id: str, history_id: int, reason: str, request_key: str = '',
+    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。物品和位置撤销都必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
+    def revert_change(item_id: str, history_id: int, reason: str, request_key: str,
                       entity: Literal['item', 'location'] = 'item') -> dict:
+        require_request_key(request_key)
         item_id = str(uuid.UUID(item_id))
         reason = reason_text(reason)
         if entity == 'location':
-            require_request_key(request_key)
             def prepare_location(op):
                 history = client.json('GET', f'/api/locations/{item_id}/history')
                 if not history:

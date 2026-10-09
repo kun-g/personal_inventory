@@ -18,10 +18,21 @@ def is_system_location(location):
 
 
 def install(app, body, identifier, text, now):
+    def get(conn, loc_id):
+        row = conn.execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone()
+        return dict(row) if row else None
+
+    def record(conn, loc_id, kind, before, after, version, reason):
+        return conn.execute('''INSERT INTO location_history
+            (location_id,kind,before_json,after_json,version,reason,created_at) VALUES(?,?,?,?,?,?,?)''',
+            (loc_id, kind, json.dumps(before) if before else None,
+             json.dumps(after) if after else None, version, reason, now())).lastrowid
+
     with app.app_context():
         conn = app.db()
-        columns = {row['name'] for row in conn.execute('PRAGMA table_info(locations)')}
         with conn:
+            conn.execute('BEGIN IMMEDIATE')
+            columns = {row['name'] for row in conn.execute('PRAGMA table_info(locations)')}
             for name, definition in [('version', 'INTEGER NOT NULL DEFAULT 1'),
                                      ('archived', 'INTEGER NOT NULL DEFAULT 0'),
                                      ('is_system', 'INTEGER NOT NULL DEFAULT 0'),
@@ -36,23 +47,25 @@ def install(app, body, identifier, text, now):
             conn.execute('CREATE INDEX IF NOT EXISTS location_history_location ON location_history(location_id,id)')
             # Discard the old heuristic flags; identity comes only from these two fixed IDs.
             conn.execute('UPDATE locations SET is_system=0,system_type=NULL WHERE id NOT IN (?,?)', (UNLOCATED, CARRY))
-            for loc_id, system_type in SYSTEM_TYPES.items():
-                conn.execute('UPDATE locations SET is_system=1,system_type=?,archived=0 WHERE id=?', (system_type, loc_id))
-            if not conn.execute('SELECT 1 FROM locations WHERE id=?', (CARRY,)).fetchone():
-                if conn.execute("SELECT 1 FROM locations WHERE code='CARRY'").fetchone():
-                    app.logger.warning('未创建内置随身位置：短编号 CARRY 已被普通位置占用；请改编号后重启，不自动合并')
+            for loc_id, code, name in [(UNLOCATED, 'UNLOCATED', '未定位'), (CARRY, 'CARRY', '随身 / 在用')]:
+                system_type = SYSTEM_TYPES[loc_id]
+                conn.execute('UPDATE locations SET is_system=1,system_type=? WHERE id=?', (system_type, loc_id))
+                before = get(conn, loc_id)
+                if before:
+                    if before['archived']:
+                        conn.execute('UPDATE locations SET archived=0,version=version+1 WHERE id=?', (loc_id,))
+                        after = get(conn, loc_id)
+                        record(conn, loc_id, 'system_unarchive', before, after, after['version'], '启动时恢复系统位置可用状态')
+                elif conn.execute('SELECT 1 FROM locations WHERE code=?', (code,)).fetchone():
+                    app.logger.warning('未创建内置%s位置：短编号 %s 已被普通位置占用；请改编号后重启，不自动合并', name, code)
                 else:
                     conn.execute('''INSERT INTO locations(id,code,name,created_at,is_system,system_type)
-                        VALUES(?, 'CARRY', '随身 / 在用', ?, 1, 'carry')''', (CARRY, now()))
+                        VALUES(?,?,?,?,1,?)''', (loc_id, code, name, now(), system_type))
 
     def conflict(code, message, **details):
         response = jsonify(error=message, code=code, **details)
         response.status_code = 409
         abort(response)
-
-    def get(conn, loc_id):
-        row = conn.execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone()
-        return dict(row) if row else None
 
     def validate(conn, value):
         value = dict(value)
@@ -82,12 +95,6 @@ def install(app, body, identifier, text, now):
         value['system_type'] = SYSTEM_TYPES.get(value['id'])
         return value
 
-    def record(conn, loc_id, kind, before, after, version, reason):
-        return conn.execute('''INSERT INTO location_history
-            (location_id,kind,before_json,after_json,version,reason,created_at) VALUES(?,?,?,?,?,?,?)''',
-            (loc_id, kind, json.dumps(before) if before else None,
-             json.dumps(after) if after else None, version, reason, now())).lastrowid
-
     def legacy_rename(loc_id, name):
         conn = app.db()
         with conn:
@@ -116,7 +123,10 @@ def install(app, body, identifier, text, now):
                     batches=batches,
                     history=conn.execute('''SELECT COUNT(*) FROM history WHERE
                         json_extract(before_json,'$.location_id')=? OR json_extract(after_json,'$.location_id')=?''',
-                        (loc_id, loc_id)).fetchone()[0])
+                        (loc_id, loc_id)).fetchone()[0],
+                    location_history=conn.execute('''SELECT COUNT(*) FROM location_history WHERE location_id<>? AND
+                        (json_extract(before_json,'$.parent_id')=? OR json_extract(after_json,'$.parent_id')=?)''',
+                        (loc_id, loc_id, loc_id)).fetchone()[0])
 
     def mutate(loc_id, kind):
         loc_id = identifier(loc_id)
@@ -150,7 +160,8 @@ def install(app, body, identifier, text, now):
                     conflict('system_location', '系统位置不能删除')
                 counts = blockers(conn, loc_id)
                 if any(counts.values()):
-                    labels = {'items': '物品', 'children': '子位置', 'batches': '批次', 'history': '物品历史'}
+                    labels = {'items': '物品', 'children': '子位置', 'batches': '批次', 'history': '物品历史',
+                              'location_history': '位置历史'}
                     reasons = [dict(kind=k, count=v) for k, v in counts.items() if v]
                     conflict('location_not_empty', '位置不能删除：' + '、'.join(f'{labels[k]} {v}' for k, v in counts.items() if v) + '；可改用归档',
                              counts=counts, reasons=reasons)

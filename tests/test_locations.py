@@ -58,14 +58,14 @@ def test_nonempty_delete_reports_all_blockers_and_archive_preserves_content(clie
     blocked = change(client, box, 'delete')
     assert blocked.status_code == 409
     assert blocked.json['code'] == 'location_not_empty'
-    assert blocked.json['counts'] == dict(items=1, children=1, batches=1, history=1)
+    assert blocked.json['counts'] == dict(items=1, children=1, batches=1, history=1, location_history=0)
     assert len(blocked.json['reasons']) == 4
     archived = change(client, box, 'post', '/archive', archived=True).json
     assert archived['archived'] == 1
     assert client.get('/api/items').json[0]['location_id'] == box['id']
     assert client.get(f'/api/batches/{batch["id"]}').status_code == 200
     assert client.get(f'/api/locations/{box["id"]}/qr').status_code == 200
-    assert change(client, archived, 'delete').json['counts'] == dict(items=1, children=1, batches=1, history=1)
+    assert change(client, archived, 'delete').json['counts'] == dict(items=1, children=1, batches=1, history=1, location_history=0)
     assert change(client, archived, 'post', '/archive', archived=False).json['archived'] == 0
 
 
@@ -78,7 +78,7 @@ def test_candidate_reference_prevents_delete(app, client):
     batch['candidates'][0]['location_id'] = draft_box['id']
     assert client.put(f'/api/batches/{bid}', headers=H,
                       json=dict(version=batch['version'], candidates=batch['candidates'])).status_code == 200
-    assert change(client, draft_box, 'delete').json['counts'] == dict(items=0, children=0, batches=1, history=0)
+    assert change(client, draft_box, 'delete').json['counts'] == dict(items=0, children=0, batches=1, history=0, location_history=0)
 
 
 def test_feedback_snapshot_reference_prevents_delete(app, client):
@@ -89,7 +89,7 @@ def test_feedback_snapshot_reference_prevents_delete(app, client):
         conn.execute('''INSERT INTO batch_feedback VALUES(?,?,?,?,?,?,?,?,?,?)''',
                      (uid(), batch['id'], '[]', '整理', 'ready',
                       json.dumps([dict(location_id=previous['id'])]), '[]', None, 'now', 'now'))
-    assert change(client, previous, 'delete').json['counts'] == dict(items=0, children=0, batches=1, history=0)
+    assert change(client, previous, 'delete').json['counts'] == dict(items=0, children=0, batches=1, history=0, location_history=0)
 
 
 def test_import_cannot_reuse_deleted_location_id(app, client, tmp_path):
@@ -103,7 +103,7 @@ def test_import_cannot_reuse_deleted_location_id(app, client, tmp_path):
     (source / 'part.md').write_text('---\n存放位置: 旧盒子\n---\n测试条目')
     with pytest.raises(ValueError, match='已删除'):
         import_notes(app, source, apply=True)
-    assert [l['id'] for l in client.get('/api/locations').json] == [CARRY]
+    assert {l['id'] for l in client.get('/api/locations').json} == {CARRY, UNLOCATED}
 
 
 def test_concurrent_identical_writes_share_one_receipt(app, client):
@@ -123,8 +123,6 @@ def test_concurrent_identical_writes_share_one_receipt(app, client):
 
 @pytest.mark.parametrize('loc_id,code', [(UNLOCATED, 'UNLOCATED'), (CARRY, 'CARRY')])
 def test_system_identity_survives_rename_and_protects_code_archive(client, loc_id, code):
-    if loc_id == UNLOCATED:
-        client.post('/api/locations', headers=H, json=dict(id=loc_id, code=code, name='未定位'))
     system = next(l for l in client.get('/api/locations').json if l['id'] == loc_id)
     assert system['is_system'] == 1
     assert system['system_type'] == code.lower()
@@ -141,7 +139,7 @@ def test_delete_retry_restore_and_history_survive_restart(app, client):
     deleted = client.delete(url, headers=H, json=body)
     assert deleted.status_code == 200
     assert deleted.json['deleted'] is True
-    assert [l['id'] for l in client.get('/api/locations').json] == [CARRY]
+    assert {l['id'] for l in client.get('/api/locations').json} == {CARRY, UNLOCATED}
     assert client.get(url + '/qr').status_code == 404
     assert client.post('/api/locations', headers=H, json=box).status_code == 409
     restarted = create_app(app.config['DATA_DIR'], password='test-password', testing=True).test_client()
@@ -164,21 +162,24 @@ def test_delete_retry_restore_and_history_survive_restart(app, client):
     assert len(restarted.get(url + '/history').json) == 2
 
 
-def test_undo_rechecks_unique_codes_missing_parents_and_cycles(client):
+def test_undo_rechecks_unique_codes_missing_parents_and_cycles(app, client):
     root = create(client)
     child = create(client, 'CHILD', root['id'])
     moved = change(client, child, parent_id=None).json
     root = change(client, root, parent_id=child['id']).json
     assert change(client, moved, 'post', '/revert', history_id=moved['history_id']).json['code'] == 'location_cycle'
-    root = change(client, root, parent_id=None).json
-    deleted = change(client, moved, 'delete').json
-    duplicate = create(client, 'CHILD')
+    # A separate tree has no referring history, so its leaf can be deleted/restored.
+    root = create(client, 'RESTORE-ROOT')
+    child = create(client, 'RESTORE-CHILD', root['id'])
+    deleted = change(client, child, 'delete').json
+    duplicate = create(client, 'RESTORE-CHILD')
     assert change(client, deleted, 'post', '/revert', history_id=deleted['history_id']).json['code'] == 'location_code_conflict'
     change(client, duplicate, 'delete')
     restored = change(client, deleted, 'post', '/revert', history_id=deleted['history_id']).json
-    child = change(client, restored, parent_id=root['id']).json
-    deleted = change(client, child, 'delete').json
-    assert change(client, root, 'delete').status_code == 200
+    deleted = change(client, restored, 'delete').json
+    # Legacy databases may already have missing historical parents; restoration still checks.
+    with app.app_context(), app.db() as conn:
+        conn.execute('DELETE FROM locations WHERE id=?', (root['id'],))
     assert change(client, deleted, 'post', '/revert', history_id=deleted['history_id']).json['code'] == 'location_parent_missing'
 
 
@@ -213,7 +214,7 @@ def test_migrates_old_schema_and_keeps_system_identity(tmp_path):
         conn.execute('INSERT INTO locations VALUES(?,?,?,?,?)', (loc_id, 'CARRY', '随身 / 在用', None, 'old'))
     app = create_app(data, password='test-password', testing=True)
     with app.app_context():
-        row = dict(app.db().execute('SELECT * FROM locations').fetchone())
+        row = dict(app.db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())
         assert (row['version'], row['archived'], row['is_system'], row['created_at']) == (1, 0, 1, 'old')
 
 
@@ -224,7 +225,7 @@ def test_history_blocks_deleting_old_location_and_move_can_be_reverted(client):
                        'operation_id': uid(), 'reason': '移动'}).json
     blocked = change(client, source, 'delete')
     assert blocked.status_code == 409
-    assert blocked.json['counts'] == dict(items=0, children=0, batches=0, history=2)
+    assert blocked.json['counts'] == dict(items=0, children=0, batches=0, history=2, location_history=0)
     assert blocked.json['reasons'] == [dict(kind='history', count=2)]
     assert '归档' in blocked.json['error']
     history = client.get(f'/api/items/{item["id"]}/history').json
@@ -235,9 +236,67 @@ def test_history_blocks_deleting_old_location_and_move_can_be_reverted(client):
     assert len(client.get(f'/api/items/{item["id"]}/history').json[0]['reason']) == 250
 
 
+@pytest.mark.parametrize('start_as_child', [True, False])
+def test_location_history_protects_old_parent_and_child_move_can_be_reverted(client, start_as_child):
+    parent = create(client, 'PARENT')
+    child = create(client, 'CHILD', parent['id'] if start_as_child else None)
+    if not start_as_child:
+        child = change(client, child, parent_id=parent['id']).json
+    moved = change(client, child, parent_id=None).json
+    blocked = change(client, parent, 'delete')
+    assert blocked.status_code == 409
+    count = 1 if start_as_child else 2
+    assert blocked.json['counts'] == dict(items=0, children=0, batches=0, history=0, location_history=count)
+    assert blocked.json['reasons'] == [dict(kind='location_history', count=count)]
+    assert '归档' in blocked.json['error']
+    restored = change(client, moved, 'post', '/revert', history_id=moved['history_id'])
+    assert restored.status_code == 200
+    assert restored.json['parent_id'] == parent['id']
+    # Deleting the child itself preserves its history and still protects the historical parent.
+    assert change(client, restored.json, 'delete').status_code == 200
+    blocked = change(client, parent, 'delete')
+    assert blocked.json['counts']['children'] == 0
+    assert blocked.json['counts']['location_history'] == count + 2
+
+
+@pytest.mark.parametrize('loc_id', [CARRY, UNLOCATED])
+def test_system_ids_cannot_be_claimed_through_create(app, client, loc_id):
+    existing = next(l for l in client.get('/api/locations').json if l['id'] == loc_id)
+    assert client.post('/api/locations', headers=H, json=existing).status_code == 400
+    # Even when a legacy database is missing the built-in row, the public API cannot claim it.
+    with app.app_context(), app.db() as conn:
+        conn.execute('DELETE FROM locations WHERE id=?', (loc_id,))
+    response = client.post('/api/locations', headers=H, json=dict(id=loc_id, code='CUSTOM', name='自建位置'))
+    assert response.status_code == 400
+    assert '系统位置编号' in response.json['error']
+    assert loc_id not in {l['id'] for l in client.get('/api/locations').json}
+
+
+def test_startup_unarchives_system_locations_once_with_version_and_history(app, client):
+    with app.app_context(), app.db() as conn:
+        conn.execute('UPDATE locations SET archived=1,version=7,name=? WHERE id IN (?,?)',
+                     ('保留自定义名称', CARRY, UNLOCATED))
+    restarted = create_app(app.config['DATA_DIR'], password='test-password', testing=True)
+    with restarted.app_context():
+        rows = [dict(r) for r in restarted.db().execute('SELECT * FROM locations ORDER BY id')]
+        history = [dict(r) for r in restarted.db().execute('SELECT * FROM location_history ORDER BY id')]
+        assert {r['id'] for r in rows} == {CARRY, UNLOCATED}
+        assert all((r['version'], r['archived'], r['name']) == (8, 0, '保留自定义名称') for r in rows)
+        assert len(history) == 2
+        for entry in history:
+            before, after = json.loads(entry['before_json']), json.loads(entry['after_json'])
+            assert (before['archived'], before['version'], after['archived'], after['version']) == (1, 7, 0, 8)
+            assert entry['version'] == after['version']
+            assert entry['reason'] == '启动时恢复系统位置可用状态'
+    again = create_app(app.config['DATA_DIR'], password='test-password', testing=True)
+    with again.app_context():
+        assert [dict(r) for r in again.db().execute('SELECT * FROM locations ORDER BY id')] == rows
+        assert [dict(r) for r in again.db().execute('SELECT * FROM location_history ORDER BY id')] == history
+
+
 def test_name_code_and_old_history_flags_do_not_create_system_identity(app, client):
     box = create(client)
-    edited = change(client, box, name='随身 / 在用', code='UNLOCATED').json
+    edited = change(client, box, name='随身 / 在用', code='ORDINARY').json
     assert edited['is_system'] == 0 and edited['system_type'] is None
     client.patch(f'/api/locations/{box["id"]}', headers=H, json=dict(name='未定位'))
     edited = next(l for l in client.get('/api/locations').json if l['id'] == box['id'])
@@ -251,19 +310,20 @@ def test_name_code_and_old_history_flags_do_not_create_system_identity(app, clie
     assert change(client, restored, 'delete').status_code == 200
 
 
-def test_existing_ordinary_carry_is_not_merged_or_promoted(tmp_path, caplog):
+@pytest.mark.parametrize('code', ['CARRY', 'UNLOCATED'])
+def test_existing_ordinary_system_code_is_not_merged_or_promoted(tmp_path, caplog, code):
     data = tmp_path / 'legacy'
     data.mkdir()
     loc_id = uid()
     with sqlite3.connect(data / 'inventory.sqlite3') as conn:
         conn.execute('CREATE TABLE locations(id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, parent_id TEXT REFERENCES locations(id), created_at TEXT NOT NULL)')
-        conn.execute('INSERT INTO locations VALUES(?,?,?,?,?)', (loc_id, 'CARRY', '随身 / 在用', None, 'old'))
+        conn.execute('INSERT INTO locations VALUES(?,?,?,?,?)', (loc_id, code, '旧位置', None, 'old'))
     app = create_app(data, password='test-password', testing=True)
     with app.app_context():
-        rows = [dict(r) for r in app.db().execute('SELECT * FROM locations')]
-        assert len(rows) == 1 and rows[0]['id'] == loc_id
-        assert rows[0]['is_system'] == 0 and rows[0]['system_type'] is None
-    assert 'CARRY 已被普通位置占用' in caplog.text
+        row = dict(app.db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())
+        assert row['code'] == code and row['name'] == '旧位置'
+        assert row['is_system'] == 0 and row['system_type'] is None
+    assert f'{code} 已被普通位置占用' in caplog.text
 
 
 def test_long_revert_reason_is_truncated_with_suffix(client):

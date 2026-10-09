@@ -457,3 +457,14 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - 最终 `.venv/bin/python -m pytest -q`：**643 passed，1 skipped**；`node --test tests/`：**28 passed**。新增回归覆盖上述行为、普通位置名字/编号与旧历史标志不能晋升、迁移编号冲突、长原因、事务检查顺序与校验后并发删除；HTTP MCP IPv4/IPv6 流程均通过。
 - `tests/browser_locations.py`、`tests/browser_smoke.py`、`tests/browser_batch.py` 均退出 0；390px 位置回归覆盖系统按钮与编号保护、旧版本曾修改系统编号后仍正确筛选、普通同名位置不晋升、两种照片草稿的归档位置跨刷新恢复、队列归档标注与删除位置后改选成功，照片保持不变。
 - 已获取并合并最新 origin/main（90a00dd），结果 Already up to date；git diff --check 通过。测试全部使用临时数据、合成照片、受控响应和动态端口，无真实模型调用；只为确认既有系统身份只读查询了本 worktree 的两条位置元数据，未写 worktree 快照、未连接 127.0.0.1:8765。
+
+## 2026-10-09 PR #30 第三轮：位置历史引用、系统初始化与 MCP 回执
+
+- 删除检查增加其他位置 location_history 的 before/after 快照中的 parent_id 引用，返回 `counts.location_history` 与结构化原因并提示归档。每条历史计一次，已删除子位置的历史仍计入；回归验证子位置从父位置移到顶层后，父位置不可删除，子位置移动仍可撤销。
+- 启动时补建固定 uuid5 ID 的未定位位置，与内置随身位置采用相同策略；POST 创建接口拒绝两个保留 ID。普通位置占用 UNLOCATED/CARRY 时仅警告，不合并或晋升。迁移使用 BEGIN IMMEDIATE；恢复旧系统位置归档状态会递增版本并写 location_history，重复启动保持版本与历史不变。
+- MCP revert_change 的物品与位置分支统一要求非空 request_key，每次新撤销使用新键，同次重试复用原键。回归覆盖同一历史、同一原因的「修改→撤销→再次修改→再次撤销」，核对实际字段、版本与历史增长；原键仍重放持久回执。
+- MCP create_item / collect_photos 写入或回放成功后，位置状态查询失败、位置缺失或耗尽剩余总时限时，返回 `warnings/location_status_unknown`「无法确认位置状态」，保留成功结果及操作回执。两工具均覆盖 HTTP 错误、连接失败、缺失位置和超时，以及再次调用不重新上传、不重复创建；正常归档警告仍保留。
+- create_location 工具说明补充重建已删除位置需新 request_key 或先撤销删除，list_locations 说明列出 archived 与 system_type；README 和设计文档同步接口行为。
+- `.venv/bin/python -m pytest -q`：**658 passed，1 skipped**（既有可选真实 Vision 测试）；`node --test tests/`：**28 passed**。本轮新增 15 个回归用例，全部通过；全量包含 MCP stdio 及 IPv4/IPv6 HTTP 流程。
+- `tests/browser_locations.py`、`tests/browser_smoke.py`、`tests/browser_batch.py` 均退出 0，系统身份、位置筛选、草稿与队列恢复等原有浏览器回归保持通过。
+- 收尾获取并合并最新 origin/main（a356fe4，新增库存助手原型 skill 与提案文档），无冲突；合并后重新运行全量 Python 与 Node 测试，git diff --check 通过。全部验证使用临时数据、合成照片、受控响应与动态端口，未连接 127.0.0.1:8765，未读写 worktree 库存快照或调用真实模型。
