@@ -146,13 +146,15 @@ op run --env-file .inventory.secrets.env -- .venv/bin/python app.py --port "$INV
 
 setup 钩子还会复制主 checkout 的 `.inventory.secrets.env`（仅包含 `op://` 引用），新副本权限固定为 `0600`；只在目标 worktree 已将该文件加入 Git 忽略规则时复制，否则提示并跳过。目标已有文件时保留原配置，不复制或落盘解密后的密钥。自动测试使用临时数据目录和假的 HTTP 响应，不调用真实模型；云端连通性实测应单独通过 `op run` 发送合成图片，不使用库存照片。
 
-## MCP（M1：本机 stdio）
+## MCP（本机 stdio / Streamable HTTP）
 
-`inventory_mcp.py` 是独立的 Python 进程，使用[官方 MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)，只通过 HTTP 调用库存应用。先安装锁定依赖并用 `start.command` 启动对应 checkout 的应用，再让客户端启动 MCP。MCP 自身不启动 Flask，也不打开 SQLite。当前固定使用 SDK 1.x 维护线；远程 HTTP MCP、OAuth 和手机客户端属于 #4 的 M2。
+`inventory_mcp.py` 是独立的 Python 进程，使用[官方 MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)，只通过 HTTP 调用库存应用。先安装锁定依赖并用 `start.command` 启动对应 checkout 的应用，再启动 MCP。MCP 自身不启动 Flask，也不打开 SQLite。当前固定使用 SDK 1.x 维护线；M1 提供 stdio，M2 增加仅本机 Streamable HTTP。OAuth、隧道、公网访问和手机客户端接入暂不提供。
 
 地址按 `INVENTORY_URL` → 进程环境变量 `INVENTORY_PORT` → 脚本所在 checkout 的 `.inventory.env` 中 `INVENTORY_PORT` → `http://127.0.0.1:8765` 解析；`--checkout /绝对路径` 可指定配置归属。启动客户端的工作目录不影响选择。隐式回落到 8765 时会向 stderr 明确警告。显式 URL 必须是 HTTP(S) origin；明文 HTTP 仅允许 loopback 地址（含 localhost），其他主机必须使用 HTTPS。口令从同一 checkout 的 `data/access-code.txt` 读取；自定义数据目录用 `INVENTORY_DATA` 指定（环境变量优先于 `.inventory.env`，相对路径相对 checkout）。指定其他 URL 时也要把 `INVENTORY_DATA` 指向该实例的数据目录。服务端启用免口令模式时，通过 `/api/session` 自动识别，无需读取口令文件。请求附带 `X-Inventory-Client: web` 和与服务地址一致的 `Origin`。
 
 开发验证只用 worktree 端口或临时应用。8765 是真实库存，测试不得访问。不要把不同 worktree 的 MCP 注册为同一个名称；下面示例在目标 checkout 中运行，名称 `inventory-local` 可改成该 worktree 的专属名称。
+
+**stdio（默认）**：客户端自动启动 MCP 进程，原有注册方式保持不变。直接运行 `inventory_mcp.py` 与传 `--transport stdio` 等价。
 
 ```sh
 inventory_checkout="$(pwd -P)"
@@ -169,13 +171,43 @@ codex mcp add inventory-local -- \
 
 需要固定实例时，Claude Code 可在 `--transport` 前加 `--env INVENTORY_URL=http://127.0.0.1:8767 INVENTORY_DATA=/绝对路径/data`；Codex 可加 `--env INVENTORY_URL=http://127.0.0.1:8767 --env INVENTORY_DATA=/绝对路径/data`。端口请以目标 checkout 的 `.inventory.env` 为准。命令语法见 [Claude Code MCP](https://code.claude.com/docs/en/mcp) 和 [Codex MCP](https://developers.openai.com/codex/mcp)。
 
-Orca 中的 **Codex / Claude Code 终端会话**使用各自客户端的 MCP 配置。在对应 Orca worktree 终端执行上面的注册命令，然后开启新的对应客户端会话。例如，完成 Codex 注册后：
+**Streamable HTTP（仅本机）**：先在独立终端启动并保持运行，客户端通过 `/mcp` 连接。默认监听 `127.0.0.1:8760`，避开 worktree 从 8766 起分配的端口；`--port` 只设置 MCP 端口，禁止选 8765 或与库存后端相同的端口。库存后端仍由上面的 `INVENTORY_URL` / `INVENTORY_PORT` / `.inventory.env` 决定。多个 worktree 同时运行 HTTP MCP 时，分别选不同的空闲 MCP 端口，并使用不同注册名称。
+
+每次成功绑定监听地址后生成随机 bearer token，原子写入对应数据目录下的 `mcp-http-127.0.0.1-8760.token`（文件权限 `0600`，不进 Git）。其他地址/端口使用对应文件名，IPv6 的 `:` 替换为 `_`；启动终端只打印文件路径，不打印令牌。所有 HTTP 请求都必须带 `Authorization: Bearer <token>`，缺失、错误或上次启动的令牌返回 401。库存应用的访问口令仍由 MCP 独立读取并登录。
+
+```sh
+# 在目标 checkout 中运行；库存应用须已启动
+.venv/bin/python inventory_mcp.py --transport streamable-http --host 127.0.0.1 --port 8760
+
+# 另开终端，把路径改为启动日志显示的 token 文件
+inventory_token_file='/绝对路径/data/mcp-http-127.0.0.1-8760.token'
+
+# 注册到 Claude Code，header 保存于客户端的本机配置
+claude mcp add --transport http --scope local inventory-http http://127.0.0.1:8760/mcp \
+  --header "Authorization: Bearer $(cat "$inventory_token_file")"
+
+# 或注册到 Codex，通过环境变量发送 bearer header
+codex mcp add inventory-http --url http://127.0.0.1:8760/mcp \
+  --bearer-token-env-var INVENTORY_MCP_TOKEN
+export INVENTORY_MCP_TOKEN="$(cat "$inventory_token_file")"
+codex
+```
+
+重启 HTTP 服务会轮换令牌：Claude Code 需更新 header（例如 `claude mcp remove --scope local inventory-http` 后重新执行上面的注册命令）；Codex 需重新读取文件并从该终端启动新会话。重复启动同一监听地址失败时，不覆盖正在运行服务的令牌文件。不同监听地址/端口使用独立令牌文件。stdio 不生成或要求 token。
+
+也可用 `--host ::1 --port 8760` 启动 IPv6，两个客户端的 URL 相应改为 `http://[::1]:8760/mcp`，令牌文件为 `mcp-http-__1-8760.token`。监听地址只接受字面值 `127.0.0.1` 或 `::1`；`0.0.0.0`、`::`、局域网地址和主机名均会在启动前被拒绝。客户端须使用与监听地址、端口一致的 URL（不要替换成 `localhost`）；HTTP 请求的 Host 以及出现时的 Origin 必须匹配该地址，防止 DNS 重绑定和其他网站跨源访问。
+
+HTTP MCP 面向持有本机令牌的客户端，不提供 OAuth，也不对外共享。HTTP 注册不会自动启动服务，也不向服务传递后端的 `INVENTORY_URL` / `INVENTORY_DATA` 等配置；需要固定后端实例时，在启动 MCP 的终端设置这些环境变量。按 Ctrl+C 停止服务；两种传输共用工具、版本检查、history 与持久幂等回执。
+
+Orca 中的 **Codex / Claude Code 终端会话**使用各自客户端的 MCP 配置。在对应 Orca worktree 终端执行相应的 stdio 或 HTTP 注册命令，然后开启新的对应客户端会话；使用 HTTP 时保持服务终端运行。HTTP Codex 要在新终端中先执行上述 `export INVENTORY_MCP_TOKEN=...` 再启动 `codex`，Orca 新终端不会自动继承另一个终端 export 的变量；Claude Code 使用已注册的 header。例如，使用 stdio 时完成 Codex 注册后：
 
 ```sh
 orca terminal create --worktree current --command 'codex' --json
 ```
 
-这条 Orca 命令启动 Codex 会话；MCP 注册仍由 `codex mcp add` 完成。使用 Claude Code 时把命令中的 `codex` 换成 `claude`，并先执行 Claude Code 的注册命令。M1 不提供 Orca 独立 HTTP MCP 地址。
+这条 Orca 命令启动 Codex 会话；MCP 注册仍由 `codex mcp add` 完成。使用 Claude Code 时把命令中的 `codex` 换成 `claude`，并先执行 Claude Code 的注册命令。
+
+本机 HTTP 端到端测试：`.venv/bin/python -m pytest -q tests/test_mcp_http.py`。测试使用临时库存、动态本机端口和官方 MCP HTTP 客户端，验证令牌与文件权限、只读查询、写入回放、重启后的幂等与令牌轮换、Host/Origin 拒绝、照片路径限制和请求体上限；IPv6 不可用的环境会跳过 IPv6 场景。
 
 | 工具 | 用途 |
 | --- | --- |
@@ -187,9 +219,13 @@ orca terminal create --worktree current --command 'codex' --json
 | `collect_photos`、`request_reorganize` | 收集照片进入后台整理；提交候选修改意见 |
 | `create_location`、`start_recognition` | 创建位置；触发单件识别，复用已有排队、运行或完成任务 |
 
-`create_item` 的 `photos` 接受 `[{"path":"/绝对路径/照片.jpg"}]`、`[{"url":"https://…"}]`、`[{"base64":"…"}]` 或 `[{"photo_id":"<sha256>.preview.jpg"}]`，每张只提供一种来源；最多 8 张，单张 20 MB。`collect_photos` 用相同结构，最多 20 张。URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公网：检查主机及全部 DNS 地址，连接固定到已检查 IP，每次跳转重新检查（最多 5 跳）；包含 DNS、响应头与正文的总时限为 60 秒。回环、私网、链路本地、未指定、组播及保留地址均拒绝。
+stdio 下，`create_item` 的 `photos` 接受 `[{"path":"/绝对路径/照片.jpg"}]`、`[{"url":"https://…"}]`、`[{"base64":"…"}]` 或 `[{"photo_id":"<sha256>.preview.jpg"}]`，每张只提供一种来源；最多 8 张，单张 20 MiB。`collect_photos` 用相同结构，最多 20 张。HTTP 下默认仅接受 base64 和 URL 来源；只有显式设置非空 `INVENTORY_PHOTO_DIRS` 才接受白名单内的 path，不接受 photo_id 来源。
 
-本机输入只接受普通文件，拒绝设备、FIFO 与目录。`INVENTORY_PHOTO_DIRS` 可放在进程环境或 checkout 的 `.inventory.env`（环境优先），用系统路径分隔符分隔允许目录（macOS/Linux 为 `:`），例如 `/Users/me/Photos:/Users/me/Scans`；相对目录锚定注册 checkout，符号链接按最终目标判断。未设置时允许读取任意位置的普通文件；设置为空则不允许本机文件。base64 支持空白和 MIME 折行；是否带 data URL 前缀或换行不影响同一内容的重放。两个照片写工具从内容摘要、回执查询到全部上传和最终写入，共用 50 秒总时限；超时后可用相同参数重试。
+**HTTP 单次 JSON 请求体上限为 32 MiB**，计算 base64 编码后的字节及所有照片、其他参数的总量，并非每张照片 32 MiB；超过时返回 HTTP 413，错误明确给出上限并提示缩小照片或分批提交。有 Content-Length 和分块传输都执行同一上限。单张原始照片仍最多 20 MiB；多张大照片需要分次提交，单次可容纳的张数还取决于编码后的总大小。stdio 沿用原限制。两个照片工具的说明同时包含 HTTP 限制。
+
+URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公网：检查主机及全部 DNS 地址，连接固定到已检查 IP，每次跳转重新检查（最多 5 跳）；包含 DNS、响应头与正文的总时限为 60 秒。回环、私网、链路本地、未指定、组播及保留地址均拒绝。
+
+本机输入只接受普通文件，拒绝设备、FIFO 与目录。`INVENTORY_PHOTO_DIRS` 可放在进程环境或 checkout 的 `.inventory.env`（环境优先），用系统路径分隔符分隔允许目录（macOS/Linux 为 `:`），例如 `/Users/me/Photos:/Users/me/Scans`；相对目录锚定注册 checkout，符号链接按最终目标判断。stdio 未设置时允许读取任意位置的普通文件，设置为空则禁用本机文件；HTTP 未设置或设为空均禁用，白名单检查发生在文件读取与摘要计算之前。base64 支持空白和 MIME 折行；是否带 data URL 前缀或换行不影响同一内容的重放。两个照片写工具从内容摘要、回执查询到全部上传和最终写入，共用 50 秒总时限；超时后可用相同参数重试。
 
 `create_item.fields`、`update_item.changes` 和 `commit_candidates.changes[候选id]` 支持[需求文档第 9 节](docs/requirements.md#9-api-速查)的物品字段。数量默认 `quantity=null, precision=unknown`，身份默认 `identity=pending`；明确核实后才可传 `identity_verified=true` 并将身份设为 `confirmed`。分类规则、分类表、领域术语分别以 `inventory://classification`、`inventory://taxonomy`、`inventory://context` 提供。用户可授权 agent 直接核对入库，是否逐次确认交给客户端。
 
