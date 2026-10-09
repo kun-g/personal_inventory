@@ -12,7 +12,7 @@ async function api(path, options={}){
   try{response=await fetch(path,{...options,headers,signal:AbortSignal.timeout(60000)});serverReachable=true;network();}
   catch(e){serverReachable=false;network();throw new Error('连接中断，记录仍保留在本机，请重试');}
   const data=await response.json();
-  if(!response.ok){if(response.status===401 && path!='/api/login'){showLogin();}throw new Error(data.error||'请求失败');}
+  if(!response.ok){if(response.status===401 && path!='/api/login'){showLogin();}throw Object.assign(new Error(data.error||'请求失败'),{status:response.status,code:data.code,batch_id:data.batch_id});}
   return data;
 }
 function network(){const offline=!navigator.onLine||!serverReachable;$('network').textContent=offline?'等待连接':'已连接';$('network').classList.toggle('offline',offline);}

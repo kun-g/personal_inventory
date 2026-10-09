@@ -65,12 +65,21 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('nav [data-view=collect]').click()
         expect(page.locator('#batch-note')).to_have_value(note)
         expect(page.locator('#batch-photo-draft img')).to_have_count(2)
+        page.locator('#batch-note').fill('响应丢失后修改的说明')
+        with page.expect_response(lambda response: response.url.endswith('/api/batches') and response.request.method=='POST') as conflict:
+            page.locator('#batch-start').click()
+        assert conflict.value.status==409 and conflict.value.json()['code']=='batch_notes_conflict'
+        original_batch=conflict.value.json()['batch_id']
+        expect(page.locator('#batch-open-original')).to_be_visible()
+        expect(page.locator('#batch-upload-status')).not_to_contain_text('再次点击重试')
+        # Reverting to the original note still permits an idempotent retry.
+        page.locator('#batch-note').fill(note)
         with page.expect_response(lambda response: response.url.endswith('/api/batches') and response.request.method=='POST') as retried:
             page.locator('#batch-start').click()
         assert retried.value.status==200
         expect(page.locator('#view-batch')).to_be_visible()
         expect(page.locator('#batch-list')).to_contain_text('后台整理中')
-        assert len(submitted)==2 and submitted[0]==submitted[1] and submitted[0]['note']==note
+        assert len(submitted)==3 and submitted[0]==submitted[2] and submitted[0]['note']==note
         assert 'photo_notes' not in submitted[0]
         expect(page.locator('#batch-note')).to_have_value('')
         with app.app_context():assert app.db().execute('SELECT COUNT(*) FROM batches').fetchone()[0]==1
@@ -124,6 +133,51 @@ with tempfile.TemporaryDirectory() as temp:
         expect(page.locator('#edit-category')).to_have_value('自定义分类')
         assert len(category_requests)==2  # One failed request, one successful session cache.
         with app.app_context():assert app.db().execute('SELECT COUNT(*) FROM items').fetchone()[0]==1
+        page.locator('#close-detail').click()
+        page.locator('nav [data-view=collect]').click()
+        page.locator('#batch-files').set_input_files(paths)
+        expect(page.locator('#batch-photo-draft img')).to_have_count(2)
+        changed='未提交的新说明 <不要执行>\n保留首尾空格  '
+        page.locator('#batch-note').fill(changed)
+        page.locator('#batch-start').click()
+        expect(page.locator('#batch-open-original')).to_be_visible()
+        page.locator('#batch-open-original').click()
+        expect(page.locator('#view-batch')).to_be_visible()
+        expect(page.locator(f'[data-review-batch="{original_batch}"]')).to_contain_text('已定位原批次')
+        expect(page.locator('#batch-feedback')).to_contain_text(changed.strip())
+        assert page.evaluate('batchUpload.photos.length')==0 and page.evaluate('batchUpload.note')==''
+        assert page.evaluate('batchUpload.id')!=original_batch
+        page.reload();expect(page.locator('#view-batch')).to_be_visible()
+        page.locator('nav [data-view=collect]').click()
+        expect(page.locator('#batch-recovered-note')).to_have_value(changed)
+        expect(page.locator('#batch-note')).to_have_value('')
+        # A missing photo body must not let typing replace the durable manifest with an empty draft.
+        page.locator('#batch-files').set_input_files(paths[:1])
+        expect(page.locator('#batch-photo-draft img')).to_have_count(1)
+        page.locator('#batch-note').fill('待恢复草稿')
+        page.evaluate('batchLocalChain')
+        manifest=page.evaluate("""async()=>{
+            const m=await store('draft','readonly',s=>s.get('batch-upload'));
+            const body=await store('draft','readonly',s=>s.get(m.photos[0].draftKey));
+            await store('draft','readwrite',s=>{s.put(body,'test-body-backup');s.delete(m.photos[0].draftKey);});
+            return m;
+        }""")
+        page.reload();expect(page.locator('#view-batch')).to_be_visible()
+        page.locator('nav [data-view=collect]').click()
+        expect(page.locator('#batch-upload-status')).to_contain_text('照片草稿读取失败')
+        expect(page.locator('#batch-note')).to_be_disabled()
+        expect(page.locator('#batch-location')).to_be_disabled()
+        page.locator('#batch-note').evaluate("el=>{el.value='不得覆盖';el.dispatchEvent(new Event('input'));}")
+        assert page.evaluate("store('draft','readonly',s=>s.get('batch-upload'))")==manifest
+        page.evaluate("""async()=>{
+            const m=await store('draft','readonly',s=>s.get('batch-upload'));
+            const body=await store('draft','readonly',s=>s.get('test-body-backup'));
+            await store('draft','readwrite',s=>s.put(body,m.photos[0].draftKey));
+        }""")
+        page.locator('#batch-retry-draft').click()
+        expect(page.locator('#batch-note')).to_be_enabled()
+        expect(page.locator('#batch-note')).to_have_value('待恢复草稿')
+        expect(page.locator('#batch-photo-draft img')).to_have_count(1)
         assert not errors,errors
         browser.close()
     server.shutdown()
