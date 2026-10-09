@@ -91,6 +91,12 @@ class SetAttributes(Command):
                               reason=operations._reason(ctx, self.payload.get('reason')))
 
 
+def replace_document(ctx, item_id, document, version, reason):
+    """Compose a replacement using the shared attribute validation and persistence."""
+    return set_attributes(ctx, item_id, {'document': document, 'version': version},
+                          reason=operations._reason(ctx, reason))
+
+
 def set_attributes(ctx, item_id, payload, *, reason):
     from attributes import AttributesInvalid
     version = payload.get('version')
@@ -166,7 +172,7 @@ def revert_attributes(ctx, item_id, payload, *, reason, check_composite=False):
         raise DomainError('version_conflict', '属性已被修改，请重新查看', details={'current': current_version})
     from inventory.items.reversals import record
     record(ctx, item_id, 'attributes', version + 1, restored_version)
-    return _present(item, restored, version + 1, new_id)
+    return {**_present(item, restored, version + 1, new_id), 'reverted_history_id': history_id}
 
 
 def assert_attribute_revert(ctx, item_id, history_id, current_version, restored_version):
