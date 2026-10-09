@@ -110,17 +110,19 @@ def test_tool_catalog_rules_and_defaults(tmp_path):
     async def check():
         server = create_server(client)
         tools = await server.list_tools()
-        readonly = {'search_items', 'get_item', 'list_locations', 'list_review_queue', 'get_photo'}
+        readonly = {'search_items', 'get_item', 'list_locations', 'list_review_queue', 'get_photo',
+                    'get_showcase_candidates', 'get_showcase_image'}
         assert {t.name for t in tools} == readonly | {
             'update_item', 'commit_candidates', 'request_reorganize', 'create_location',
-            'start_recognition', 'create_item', 'collect_photos', 'revert_change'}
+            'start_recognition', 'create_item', 'collect_photos', 'revert_change',
+            'submit_showcase_candidate', 'set_item_showcase', 'request_item_cutout'}
         for tool in tools:
             assert tool.annotations.readOnlyHint == (tool.name in readonly)
             assert tool.annotations.idempotentHint is True
             assert tool.annotations.destructiveHint is not None
-            assert tool.annotations.openWorldHint == (tool.name in ('create_item', 'collect_photos'))
+            assert tool.annotations.openWorldHint == (tool.name in ('create_item', 'collect_photos', 'submit_showcase_candidate'))
         resources = await server.list_resources()
-        assert {str(r.uri) for r in resources} == {'inventory://classification', 'inventory://taxonomy', 'inventory://context'}
+        assert {str(r.uri) for r in resources} == {'inventory://classification', 'inventory://taxonomy', 'inventory://context', 'inventory://showcase'}
     anyio.run(check)
     client.close()
 
@@ -253,7 +255,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
 
     async def workflow():
         async with mcp_session(url, app.config['DATA_DIR']) as session:
-            assert len((await session.list_tools()).tools) == 13
+            assert len((await session.list_tools()).tools) == 18
             taxonomy = await session.read_resource('inventory://taxonomy')
             assert '开发板与模块' in taxonomy.contents[0].text
             location = await call(session, 'create_location', name='测试盒', code='M1')

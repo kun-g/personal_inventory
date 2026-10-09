@@ -94,7 +94,7 @@ def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次�
     return after
 
 
-def create_app(data_dir=None, password=None, testing=False):
+def create_app(data_dir=None, password=None, testing=False, *, start_workers=False):
     app = Flask(__name__, static_folder=str(ROOT / 'static'), static_url_path='/static')
     data = Path(data_dir or os.environ.get('INVENTORY_DATA', ROOT / 'data')).resolve()
     data.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -109,7 +109,7 @@ def create_app(data_dir=None, password=None, testing=False):
             password_file.write_text(secrets.token_urlsafe(12))
             password_file.chmod(0o600)
         password = password_file.read_text().strip()
-    app.config.update(SECRET_KEY=secret_file.read_text(), TESTING=testing,
+    app.config.update(SECRET_KEY=secret_file.read_text(), TESTING=testing, START_WORKERS=start_workers,
                       MAX_CONTENT_LENGTH=35 * 1024 * 1024, SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SAMESITE='Strict', SESSION_COOKIE_SECURE=os.environ.get('INVENTORY_HTTPS') == '1',
                       DATA_DIR=data, PASSWORD_HASH=generate_password_hash(password),
@@ -286,9 +286,15 @@ def create_app(data_dir=None, password=None, testing=False):
 
     @app.get('/photos/<name>')
     def photo(name):
+        requested = name
+        name = app.resolve_showcase_variant(name)
         if not (data / 'photos' / name).is_file():
-            return app.photo_placeholder(name)
-        return send_from_directory(data / 'photos', name)
+            response = app.photo_placeholder(name)
+        else:
+            response = send_from_directory(data / 'photos', name)
+        if requested != name:
+            response.headers['Cache-Control'] = 'no-store'
+        return response
 
     def validate_item(b):
         precision = b.get('precision', 'unknown')
@@ -309,6 +315,7 @@ def create_app(data_dir=None, password=None, testing=False):
         for photo_id in photos:
             if not isinstance(photo_id, str) or len(photo_id) != 76 or not photo_id.endswith('.preview.jpg') or any(c not in '0123456789abcdef' for c in photo_id[:64]) or not app.photo_exists(photo_id):
                 abort(400, '照片尚未上传完成')
+            app.require_user_photo(photo_id)
         condition = b.get('condition', 'untested')
         identity = b.get('identity', 'pending')
         if condition not in ('untested', 'usable', 'broken', 'disposed', 'incoming') or identity not in ('pending', 'confirmed'):
@@ -354,6 +361,10 @@ def create_app(data_dir=None, password=None, testing=False):
     install_batches(app, validate_item, item_dict, now)
     from agent_api import install as install_agent_api
     install_agent_api(app, transaction_item, validate_item, item_dict, body, now)
+    from showcase_processing import install as install_showcase_processing
+    install_showcase_processing(app)
+    from item_showcase import install as install_item_showcase
+    install_item_showcase(app, body, now)
     return app
 
 
@@ -369,7 +380,7 @@ if __name__ == '__main__':
         from dev_reload import supervise
         supervise([sys.executable, str(Path(__file__).resolve()), '--host', args.host, '--port', str(args.port)], Path(__file__).resolve().parent)
         raise SystemExit(0)
-    app = create_app()
+    app = create_app(start_workers=True)
     print(f'Inventory: http://{args.host}:{args.port}', flush=True)
     print(f'访问口令文件: {app.config["DATA_DIR"] / "access-code.txt"}', flush=True)
     serve(app, host=args.host, port=args.port, threads=6)

@@ -12,3 +12,5 @@ mcp-http-*.token
 
 # Local orchestration state
 .orchestration/
+# Compiled local Vision helper
+scripts/cutout/bin/

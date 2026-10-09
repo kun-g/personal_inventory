@@ -14,6 +14,7 @@ import socket
 import stat
 import sys
 import threading
+from typing import Literal
 from urllib.parse import urlsplit
 import uuid
 
@@ -21,7 +22,7 @@ import anyio
 import httpx
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, MCP_HOSTS, MCP_PORT,
@@ -338,7 +339,9 @@ class InventoryClient:
         return {'operation_id': operation_id, 'result': self.check(response).json(),
                 'replayed': response.headers.get('X-Inventory-Replayed') == 'true'}
 
-    async def upload(self, source, expected_hash=None):
+    async def upload(self, source, expected_hash=None, *, origin='user'):
+        if origin not in ('user', 'reference', 'generated'):
+            raise InventoryError('照片来源无效')
         if source.photo_id is not None:
             if self.http_mode:
                 raise InventoryError('HTTP 照片来源不接受 photo_id；请使用 base64 或 URL')
@@ -355,7 +358,8 @@ class InventoryClient:
         checked_photo(raw)
         if expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash:
             raise InventoryError('照片在读取后发生变化，请重新调用')
-        response = await anyio.to_thread.run_sync(lambda: self.request('POST', '/api/photos',
+        endpoint = '/api/photos' if origin == 'user' else '/api/showcase/photos/' + origin
+        response = await anyio.to_thread.run_sync(lambda: self.request('POST', endpoint,
             files={'photo': ('photo', raw, 'application/octet-stream')}), abandon_on_cancel=True)
         self.check(response)
         return response.json()['id']
@@ -417,7 +421,9 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         validate_http_port(port, client.url)
     authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
     mcp = FastMCP('inventory', instructions=RULES + RETRY +
-                 '用户已允许 agent 直接核对和写入；逐次确认由客户端权限决定。无物理删除工具。',
+                 '用户已允许 agent 直接核对和写入；逐次确认由客户端权限决定。'
+                 '展示图选择例外：必须先获得用户对具体候选的明确确认；生成图仅用户要求时生成，永久标注 AI 生成。'
+                 '展示图工作流先读 inventory://showcase。无物理删除工具。',
                  host=host, port=port, max_request_body_size=HTTP_MAX_BODY_BYTES,
                  transport_security=TransportSecuritySettings(
                      enable_dns_rebinding_protection=True,
@@ -437,6 +443,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     photo_rules = HTTP_PHOTO_RULES if client.http_mode else ''
 
+
     @mcp.resource('inventory://classification', mime_type='text/markdown')
     def classification() -> str:
         return ((ROOT / '.agents/skills/inventory-intake-classification/SKILL.md').read_text()
@@ -450,7 +457,12 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     def context() -> str:
         return (ROOT / 'CONTEXT.md').read_text()
 
+    @mcp.resource('inventory://showcase', mime_type='text/markdown')
+    def showcase_workflow() -> str:
+        return (ROOT / '.agents/skills/item-showcase/SKILL.md').read_text()
+
     @tool(annotations=READ)
+
     def search_items(query: str = '', name: str = '', model: str = '', category: str = '',
                      location_id: str | None = None, location: str = '',
                      condition: str | None = None, identity: str | None = None) -> list[dict]:
@@ -509,7 +521,92 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
             raise InventoryError(f'照片预览未就绪：{state or "无照片处理任务"}')
         return Image(data=response.content, format='jpeg')
 
+    def showcase_candidates(item_id):
+        return client.json('GET', f'/api/items/{uuid.UUID(item_id)}/showcase')
+
+    @tool(annotations=READ)
+    def get_showcase_candidates(item_id: str) -> dict:
+        """查看实拍、自动抠图、官方参考图及 AI 生成候选、来源、任务状态、当前选择和独立 version。"""
+        return showcase_candidates(item_id)
+
+    @tool(annotations=READ)
+    def get_showcase_image(item_id: str, kind: Literal['current', 'original', 'cutout', 'reference', 'generated'] = 'current',
+                           photo_id: str = '', candidate_id: str = '') -> CallToolResult:
+        """返回展示图图片及类型、标签、来源元数据；cutout 使用合成 JPEG，未就绪时回退实拍。展示 reference 时附官方来源，generated 永久标注「AI 生成」。"""
+        state = showcase_candidates(item_id)
+        if kind == 'current':
+            candidate = state['current']
+        else:
+            candidate = next((c for c in state['candidates'] if c['kind'] == kind
+                              and (c.get('id') == candidate_id if kind in ('reference', 'generated')
+                                   else c.get('photo_id') == photo_id)), None)
+        if not candidate:
+            raise InventoryError('请选择该物品的展示图候选')
+        url = candidate.get('showcase_url') or candidate.get('url')
+        if not url:
+            raise InventoryError('物品没有展示图')
+        response = client.check(client.request('GET', url))
+        if response.headers.get('content-type', '').split(';')[0] != 'image/jpeg':
+            raise InventoryError('预览尚未就绪，请稍后重试')
+        resolved = candidate.get('resolved_kind', candidate['kind'])
+        if resolved == 'cutout' and candidate.get('available') is False:
+            resolved = 'original'
+        metadata = {'kind': resolved, 'selected_kind': candidate['kind'],
+                    'label': '实拍' if resolved == 'original' else candidate['label'],
+                    'source_url': candidate.get('source_url') if resolved == 'reference' else None,
+                    'fallback': resolved != candidate['kind']}
+        return CallToolResult(content=[TextContent(type='text', text=json.dumps(metadata, ensure_ascii=False)),
+                                      Image(data=response.content, format='jpeg').to_image_content()],
+                              structuredContent=metadata)
+
+    @tool(annotations=UPLOAD, description=photo_rules + '提交展示图候选，通过专用入口保存 reference/generated 来源，不改变当前选择。实拍上传（含批次、历史和未关联照片）不能转成候选，候选不能用作实拍；stdio 复用 photo_id 也需类型匹配。reference 只用官方图：提供图片、图片 URL、官方页面 source_url 与来源名称 source，核对后 official_source=true。generated 仅用户明确要求生成后提交，generation_requested_by_user=true，永久标注「AI 生成」。来源下载沿用公网校验。' + RETRY)
+    async def submit_showcase_candidate(item_id: str, kind: Literal['reference', 'generated'], photo: PhotoSource,
+                                        reason: str, source_url: str = '', source: str = '', image_url: str = '',
+                                        note: str = '', official_source: bool = False,
+                                        generation_requested_by_user: bool = False, request_key: str = '') -> dict:
+        item_id = str(uuid.UUID(item_id))
+        if kind == 'reference' and (not official_source or not source_url or not source or not (image_url or photo.url)):
+            raise InventoryError('请核对官方来源，并提供 source_url、source 和 image_url（或图片 url）')
+        if kind == 'generated' and not generation_requested_by_user:
+            raise InventoryError('仅在用户明确要求生成时提交生成图候选')
+        fields = dict(kind=kind, reason=reason_text(reason), source_url=source_url, source=source,
+                      image_url=image_url or photo.url or '', note=note, official_source=official_source,
+                      generation_requested_by_user=generation_requested_by_user)
+        try:
+            with anyio.fail_after(PHOTO_TOOL_TIMEOUT):
+                sources = await anyio.to_thread.run_sync(photo_arguments, [photo], client.checkout,
+                                                        client.http_mode, abandon_on_cancel=True)
+                op = client.operation_id('submit_showcase_candidate', {'item_id': item_id, **fields, 'photo': sources[0]}, request_key)
+                receipt = await anyio.to_thread.run_sync(client.receipt, op, abandon_on_cancel=True)
+                if receipt is not None:
+                    return receipt
+                photo_id = await client.upload(photo, sources[0].get('sha256'), origin=kind)
+                return await anyio.to_thread.run_sync(lambda: client.submit(op, 'POST',
+                    f'/api/items/{item_id}/showcase/candidates', {**fields, 'photo_id': photo_id}), abandon_on_cancel=True)
+        except TimeoutError as error:
+            raise InventoryError('提交候选超时，可用相同参数重试') from error
+
+    @tool(annotations=WRITE, description='设置物品当前展示图。必须先展示候选及来源并取得用户明确确认，才可传 confirmed_by_user=true；不能把请求搜索、抠图或生成当作采用确认。传 get_showcase_candidates 返回的 current.version。reference/generated 使用 candidate_id，cutout/original 使用 photo_id；生成图永久标注「AI 生成」。相同参数与 request_key 幂等；409 时重新查看并确认。')
+    def set_item_showcase(item_id: str, kind: Literal['cutout', 'reference', 'generated', 'original'],
+                          version: int, reason: str, confirmed_by_user: bool = False,
+                          photo_id: str = '', candidate_id: str = '', request_key: str = '') -> dict:
+        if not confirmed_by_user:
+            raise InventoryError('请先取得用户对具体展示图的明确确认')
+        item_id = str(uuid.UUID(item_id))
+        payload = dict(kind=kind, version=version, reason=reason_text(reason), confirmed_by_user=True,
+                       photo_id=photo_id, candidate_id=candidate_id)
+        return client.write('set_item_showcase', {'item_id': item_id, **payload}, request_key,
+                            lambda op: ('PUT', f'/api/items/{item_id}/showcase', payload))
+
+    @tool(annotations=ADD, description='请求对物品的一张实拍重新抠图。后台失败不影响库存；不改变用户的当前选择。相同 request_key 重放原任务回执，要再次处理须换 request_key。用 get_showcase_candidates 查看最新状态。')
+    def request_item_cutout(item_id: str, photo_id: str, reason: str = '重新抠图', request_key: str = '') -> dict:
+        item_id = str(uuid.UUID(item_id))
+        payload = dict(photo_id=photo_id, reason=reason_text(reason))
+        return client.write('request_item_cutout', {'item_id': item_id, **payload}, request_key,
+                            lambda op: ('POST', f'/api/items/{item_id}/showcase/retry', payload))
+
     @tool(annotations=WRITE, description='只提供要修改的字段和原因；自动补齐其他字段与最新 version。' + RULES + RETRY)
+
     def update_item(item_id: str, changes: dict, reason: str,
                     identity_verified: bool = False, request_key: str = '') -> dict:
         item_id = str(uuid.UUID(item_id))

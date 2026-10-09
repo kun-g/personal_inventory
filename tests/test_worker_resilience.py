@@ -10,7 +10,7 @@ from app import create_app
 from test_app import H, payload, uid
 
 
-@pytest.mark.parametrize('worker_name', ['inventory-vision', 'inventory-batches'])
+@pytest.mark.parametrize('worker_name', ['inventory-vision', 'inventory-batches', 'inventory-showcases'])
 def test_worker_logs_database_failure_and_continues(tmp_path, monkeypatch, caplog, worker_name):
     targets = {}
     class CapturedThread:
@@ -34,7 +34,7 @@ def test_worker_logs_database_failure_and_continues(tmp_path, monkeypatch, caplo
         return value
     monkeypatch.setattr(threading, 'Thread', CapturedThread)
     monkeypatch.setattr(threading, 'Event', event)
-    app = create_app(tmp_path / 'data', testing=False)
+    app = create_app(tmp_path / 'data', testing=False, start_workers=True)
     original_db = app.db
     calls = 0
     def intermittent_db():
@@ -85,3 +85,33 @@ def test_enqueue_notifications_only_after_commit(tmp_path, monkeypatch):
         application.enqueue_recognition_in_transaction(conn, data['id'])
         conn.rollback()
     assert sum(value.set.call_count for value in events) == before
+
+
+def test_cli_factory_preserves_running_tasks_and_starts_no_workers(tmp_path, monkeypatch):
+    app = create_app(tmp_path / 'data', password='test', testing=True)
+    with app.app_context(), app.db() as conn:
+        conn.execute("INSERT INTO locations(id,code,name,created_at) VALUES('location','TEST','test','now')")
+        conn.execute("""INSERT INTO items(id,name,location_id,precision,unit,created_at,updated_at)
+            VALUES('item','test','location','unknown','件','now','now')""")
+        conn.execute("INSERT INTO photo_jobs(id,original,status) VALUES('photo','original','running')")
+        conn.execute("INSERT INTO recognition_jobs VALUES('job','item',1,'[]','running',NULL,NULL,'fake','now','now')")
+        conn.execute("INSERT INTO batches(id,photos,location_id,status,created_at,updated_at) VALUES('batch','[]','location','running','now','now')")
+        conn.execute("INSERT INTO batch_feedback VALUES('feedback','batch','[]','opinion','running','{}',NULL,NULL,'now','now')")
+        conn.execute("INSERT INTO showcase_jobs(photo_id,status,background,started_at) VALUES('photo','running','studio',0)")
+    started = []
+    class CapturedThread:
+        def __init__(self, *, name, **kwargs):
+            self.name = name
+        def start(self):
+            started.append(self.name)
+    monkeypatch.setattr(threading, 'Thread', CapturedThread)
+    cli = create_app(tmp_path / 'data', password='test')
+    assert started == []
+    with cli.app_context():
+        for table in ('photo_jobs', 'recognition_jobs', 'batches', 'batch_feedback', 'showcase_jobs'):
+            assert cli.db().execute(f'SELECT status FROM {table}').fetchone()[0] == 'running'
+    service = create_app(tmp_path / 'data', password='test', start_workers=True)
+    assert set(started) == {'inventory-previews', 'inventory-vision', 'inventory-batches', 'inventory-showcases'}
+    with service.app_context():
+        for table in ('photo_jobs', 'recognition_jobs', 'batches', 'batch_feedback', 'showcase_jobs'):
+            assert service.db().execute(f'SELECT status FROM {table}').fetchone()[0] == 'queued'
