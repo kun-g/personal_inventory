@@ -214,3 +214,10 @@ def test_recognition_shared_enqueue_wakes_and_keeps_transaction(monkeypatch, tmp
     browser.post('/api/items', json=legacy, headers=H)
     assert browser.post(f"/api/items/{legacy['id']}/recognition", headers=H).status_code == 202
     assert sum(value.set.call_count for value in events) == 1
+
+
+def test_missing_recognition_item_has_chinese_error(client):
+    for path in [f'/api/items/{uid()}/recognition', f'/api/agent/items/{uid()}/recognition']:
+        response = client.post(path, json={'operation_id': uid(), 'reason': '识别'}, headers=H)
+        assert response.status_code == 404
+        assert response.json['error'] == '物品不存在'

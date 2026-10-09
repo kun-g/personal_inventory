@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 ROOT = Path(__file__).resolve().parent
 MAX_PHOTO_BYTES = 20 * 1024 * 1024
 PHOTO_DOWNLOAD_TIMEOUT = 60
+PHOTO_TOOL_TIMEOUT = 50
 PHOTO_ID = re.compile(r'[0-9a-f]{64}\.preview\.jpg\Z')
 ITEM_FIELDS = {'name', 'location_id', 'quantity', 'precision', 'unit', 'category',
                'model', 'condition', 'identity', 'notes', 'photos'}
@@ -43,12 +44,9 @@ class InventoryError(ValueError):
     pass
 
 
-def configuration(checkout=ROOT, environ=None):
-    """Anchor config to the registered checkout, never the launching client's cwd."""
-    env = os.environ if environ is None else environ
-    checkout = Path(checkout).resolve()
+def checkout_environment(checkout):
     local = {}
-    env_file = checkout / '.inventory.env'
+    env_file = Path(checkout).resolve() / '.inventory.env'
     if env_file.exists():
         for line in env_file.read_text().splitlines():
             parts = shlex.split(line, comments=True)
@@ -57,12 +55,23 @@ def configuration(checkout=ROOT, environ=None):
             if len(parts) == 1 and '=' in parts[0]:
                 key, value = parts[0].split('=', 1)
                 local[key] = value
+    return local
+
+
+def configuration(checkout=ROOT, environ=None):
+    """Anchor config to the registered checkout, never the launching client's cwd."""
+    env = os.environ if environ is None else environ
+    checkout = Path(checkout).resolve()
+    local = checkout_environment(checkout)
     url = env.get('INVENTORY_URL')
     if not url:
         port_setting = env.get('INVENTORY_PORT') or local.get('INVENTORY_PORT')
         if not port_setting:
             print('警告：未配置 INVENTORY_URL / INVENTORY_PORT，隐式使用 127.0.0.1:8765；请确认这是否为预期库存。', file=sys.stderr)
-        port = int(port_setting or '8765')
+        try:
+            port = int(port_setting or '8765')
+        except ValueError:
+            raise InventoryError('INVENTORY_PORT 无效') from None
         if not 1 <= port <= 65535:
             raise InventoryError('INVENTORY_PORT 无效')
         url = f'http://127.0.0.1:{port}'
@@ -84,15 +93,17 @@ def configuration(checkout=ROOT, environ=None):
     return url.rstrip('/'), data.resolve()
 
 
-def local_photo(path):
+def local_photo(path, checkout=ROOT):
     path = Path(path).expanduser()
     if not path.is_absolute():
         raise InventoryError('照片路径必须为绝对路径')
     try:
         path = path.resolve()
-        allowed = os.environ.get('INVENTORY_PHOTO_DIRS')
+        allowed = (os.environ['INVENTORY_PHOTO_DIRS'] if 'INVENTORY_PHOTO_DIRS' in os.environ
+                   else checkout_environment(checkout).get('INVENTORY_PHOTO_DIRS'))
         if allowed is not None:
-            roots = [Path(p).expanduser().resolve() for p in allowed.split(os.pathsep) if p]
+            roots = [Path(p).expanduser() for p in allowed.split(os.pathsep) if p]
+            roots = [(p if p.is_absolute() else Path(checkout) / p).resolve() for p in roots]
             if not any(path.is_relative_to(root) for root in roots):
                 raise InventoryError('照片不在 INVENTORY_PHOTO_DIRS 允许目录内')
         if not stat.S_ISREG(os.stat(path).st_mode):
@@ -137,24 +148,29 @@ async def download_photo(source):
                 checked = [public_address(a[4][0]) for a in addresses]
                 if not checked:
                     raise InventoryError('图片 URL 没有公网地址')
-                # Pin DNS to a checked address. Keep original Host and TLS verification/SNI.
-                # A fresh session per hop prevents cookies or pooled TLS identities crossing hosts.
-                async with httpx.AsyncClient(timeout=30, trust_env=False, follow_redirects=False) as downloader:
-                    async with downloader.stream('GET', url.copy_with(host=checked[0]),
-                            headers={'Host': url.netloc.decode(), 'Accept-Encoding': 'identity'},
-                            extensions={'sni_hostname': url.host}) as response:
-                        if response.status_code in (301, 302, 303, 307, 308):
-                            if hop == 5 or 'location' not in response.headers:
-                                raise InventoryError('图片 URL 跳转超过 5 次或缺少地址')
-                            url = url.join(response.headers['location'])
-                            continue
-                        response.raise_for_status()
-                        raw = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            raw.extend(chunk)
-                            if len(raw) > MAX_PHOTO_BYTES:
-                                raise InventoryError('单张照片需小于 20 MB')
-                        return bytes(raw)
+                # Try all checked addresses (e.g. IPv6 without a local route, then IPv4).
+                for index, address in enumerate(checked):
+                    try:
+                        # Fresh sessions keep cookies and pooled TLS identities within this hop.
+                        async with httpx.AsyncClient(timeout=30, trust_env=False, follow_redirects=False) as downloader:
+                            async with downloader.stream('GET', url.copy_with(host=address),
+                                    headers={'Host': url.netloc.decode(), 'Accept-Encoding': 'identity'},
+                                    extensions={'sni_hostname': url.host}) as response:
+                                if response.status_code in (301, 302, 303, 307, 308):
+                                    if hop == 5 or 'location' not in response.headers:
+                                        raise InventoryError('图片 URL 跳转超过 5 次或缺少地址')
+                                    url = url.join(response.headers['location'])
+                                    break
+                                response.raise_for_status()
+                                raw = bytearray()
+                                async for chunk in response.aiter_bytes():
+                                    raw.extend(chunk)
+                                    if len(raw) > MAX_PHOTO_BYTES:
+                                        raise InventoryError('单张照片需小于 20 MB')
+                                return bytes(raw)
+                    except httpx.TransportError:
+                        if index == len(checked) - 1:
+                            raise
     except TimeoutError:
         raise InventoryError('图片 URL 下载超过总时限') from None
     except (httpx.HTTPError, httpx.InvalidURL, OSError):
@@ -194,9 +210,31 @@ def checked_fields(fields, identity_verified=False):
     return fields
 
 
+def decode_photo(encoded):
+    encoded = ''.join(encoded.split())
+    if encoded.startswith('data:'):
+        if ';base64,' not in encoded:
+            raise InventoryError('图片 data URL 必须为 base64')
+        encoded = encoded.split(';base64,', 1)[1]
+    if len(encoded) > ((MAX_PHOTO_BYTES + 2) // 3) * 4:
+        raise InventoryError('单张照片需小于 20 MB')
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise InventoryError('图片 base64 无效') from None
+    return checked_photo(raw)
+
+
+def checked_photo(raw):
+    if not raw or len(raw) > MAX_PHOTO_BYTES:
+        raise InventoryError('照片为空或超过 20 MB')
+    return raw
+
+
 class InventoryClient:
-    def __init__(self, url, data_dir, transport=None):
+    def __init__(self, url, data_dir, transport=None, checkout=ROOT):
         self.url = url.rstrip('/')
+        self.checkout = Path(checkout).resolve()
         self.data_dir = Path(data_dir)
         self.http = httpx.Client(base_url=self.url, timeout=45, trust_env=False,
                                  follow_redirects=False, transport=transport,
@@ -271,49 +309,62 @@ class InventoryClient:
         if receipt is not None:
             return receipt
         method, path, payload = prepare(operation_id)
+        return self.submit(operation_id, method, path, payload)
+
+    def submit(self, operation_id, method, path, payload):
         response = self.request(method, path, json={**payload, 'operation_id': operation_id})
         if response.status_code == 409:
             # Another identical call may have committed between our receipt read and write.
             receipt = self.receipt(operation_id)
             if receipt is not None:
                 return receipt
-        return {'operation_id': operation_id, 'result': self.check(response).json(), 'replayed': False}
+        return {'operation_id': operation_id, 'result': self.check(response).json(),
+                'replayed': response.headers.get('X-Inventory-Replayed') == 'true'}
 
-    async def upload(self, source):
+    async def upload(self, source, expected_hash=None):
         if source.photo_id is not None:
             if not PHOTO_ID.fullmatch(source.photo_id):
                 raise InventoryError('照片编号无效')
             return source.photo_id
         if source.path is not None:
-            raw = local_photo(source.path)
+            raw = await anyio.to_thread.run_sync(local_photo, source.path, self.checkout, abandon_on_cancel=True)
         elif source.url is not None:
             raw = await download_photo(source.url)
         else:
-            encoded = source.base64
-            if encoded.startswith('data:'):
-                if ';base64,' not in encoded:
-                    raise InventoryError('图片 data URL 必须为 base64')
-                encoded = encoded.split(';base64,', 1)[1]
-            encoded = ''.join(encoded.split())
-            if len(encoded) > ((MAX_PHOTO_BYTES + 2) // 3) * 4:
-                raise InventoryError('单张照片需小于 20 MB')
-            try:
-                raw = base64.b64decode(encoded, validate=True)
-            except ValueError:
-                raise InventoryError('图片 base64 无效') from None
-        if not raw or len(raw) > MAX_PHOTO_BYTES:
-            raise InventoryError('照片为空或超过 20 MB')
-        response = self.check(self.request('POST', '/api/photos',
-                                            files={'photo': ('photo', raw, 'application/octet-stream')}))
+            raw = decode_photo(source.base64)
+        checked_photo(raw)
+        if expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash:
+            raise InventoryError('照片在读取后发生变化，请重新调用')
+        response = await anyio.to_thread.run_sync(lambda: self.request('POST', '/api/photos',
+            files={'photo': ('photo', raw, 'application/octet-stream')}), abandon_on_cancel=True)
+        self.check(response)
         return response.json()['id']
 
+    async def write_photos(self, tool, photos, fields, request_key, endpoint):
+        try:
+            # Bound the whole operation, including local fingerprints, inventory HTTP and all photos.
+            with anyio.fail_after(PHOTO_TOOL_TIMEOUT):
+                sources = await anyio.to_thread.run_sync(photo_arguments, photos, self.checkout, abandon_on_cancel=True)
+                op = self.operation_id(tool, {**fields, 'photos': sources}, request_key)
+                receipt = await anyio.to_thread.run_sync(self.receipt, op, abandon_on_cancel=True)
+                if receipt is not None:
+                    return receipt
+                ids = [await self.upload(photo, source.get('sha256')) for photo, source in zip(photos, sources)]
+                payload = {**fields, 'id': op, 'photos': list(dict.fromkeys(ids))}
+                return await anyio.to_thread.run_sync(self.submit, op, 'POST', endpoint, payload, abandon_on_cancel=True)
+        except TimeoutError:
+            raise InventoryError('照片操作超过总时限；相同参数可安全重试') from None
 
-def photo_arguments(photos):
+
+def photo_arguments(photos, checkout=ROOT):
     values = []
     for photo in photos:
         value = photo.model_dump(exclude_none=True)
-        if photo.base64 is not None:
-            value = {'base64_sha256': hashlib.sha256(photo.base64.encode()).hexdigest()}
+        if photo.path is not None:
+            raw = checked_photo(local_photo(photo.path, checkout))
+            value['sha256'] = hashlib.sha256(raw).hexdigest()
+        elif photo.base64 is not None:
+            value = {'sha256': hashlib.sha256(decode_photo(photo.base64)).hexdigest()}
         values.append(value)
     return values
 
@@ -409,7 +460,7 @@ def create_server(client):
                                                    'version': item['version'], 'reason': reason}
         return client.write('update_item', [item_id, changes, reason], request_key, prepare)
 
-    @mcp.tool(annotations=UPLOAD, description='用 1–8 张本机路径、URL、base64 或已上传照片新建库存。' + RULES + RETRY)
+    @mcp.tool(annotations=UPLOAD, description='用 1–8 张本机路径、URL、base64 或已上传照片新建库存。路径按内容判定新操作；同一 URL 换内容需新 request_key。整次调用限时 50 秒。' + RULES + RETRY)
     async def create_item(photos: list[PhotoSource], location_id: str, reason: str,
                     fields: dict | None = None, identity_verified: bool = False,
                     request_key: str = '') -> dict:
@@ -420,13 +471,7 @@ def create_server(client):
             raise InventoryError('每条库存需要 1–8 张照片')
         payload = {'name': '待识别物品', 'quantity': None, 'precision': 'unknown', 'identity': 'pending',
                    **fields, 'location_id': str(uuid.UUID(location_id)), 'reason': reason_text(reason)}
-        arguments = {**payload, 'photos': photo_arguments(photos)}
-        receipt = client.receipt(client.operation_id('create_item', arguments, request_key))
-        if receipt is not None:
-            return receipt
-        payload['photos'] = list(dict.fromkeys([await client.upload(p) for p in photos]))
-        return client.write('create_item', arguments, request_key,
-                            lambda op: ('POST', '/api/agent/items', {**payload, 'id': op}))
+        return await client.write_photos('create_item', photos, payload, request_key, '/api/agent/items')
 
     @mcp.tool(annotations=ADD, description='核对指定候选入库；candidate_ids 只选本次要入库的条目；changes 可按候选 id 提供字段修正。' + RULES + RETRY)
     def commit_candidates(batch_id: str, candidate_ids: list[str], reason: str,
@@ -486,7 +531,7 @@ def create_server(client):
             result['current_job'] = client.json('GET', f'/api/items/{item_id}/recognition')
         return result
 
-    @mcp.tool(annotations=UPLOAD, description='将 1–20 张照片和统一存放位置收集成批次，由后台 AI 整理；轮询 list_review_queue 后核对候选入库。此操作不写入物品 history。可选 note 为整批说明，photo_notes 为 {照片id: 说明}，原样透传并返回 submitted_notes；需要 #6 才会生效，旧后端不会保存或用于识别。' + RULES + RETRY)
+    @mcp.tool(annotations=UPLOAD, description='将 1–20 张照片和统一存放位置收集成批次，由后台 AI 整理；路径按内容判定新操作，同一 URL 换内容需新 request_key，整次调用限时 50 秒；轮询 list_review_queue 后核对候选入库。此操作不写入物品 history。可选 note 为整批说明，photo_notes 为 {照片id: 说明}，原样透传并返回 submitted_notes；需要 #6 才会生效，旧后端不会保存或用于识别。' + RULES + RETRY)
     async def collect_photos(photos: list[PhotoSource], location_id: str, request_key: str = '',
                        note: str | None = None, photo_notes: dict[str, str] | None = None) -> dict:
         if not 1 <= len(photos) <= 20:
@@ -498,13 +543,7 @@ def create_server(client):
         if photo_notes is not None:
             submitted_notes['photo_notes'] = photo_notes
         payload.update(submitted_notes)
-        arguments = {**payload, 'photos': photo_arguments(photos)}
-        op = client.operation_id('collect_photos', arguments, request_key)
-        result = client.receipt(op)
-        if result is None:
-            payload['photos'] = list(dict.fromkeys([await client.upload(p) for p in photos]))
-            result = client.write('collect_photos', arguments, request_key,
-                                  lambda op: ('POST', '/api/agent/batches', {**payload, 'id': op}))
+        result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes,
                 'notes_support': 'note 和 photo_notes 需要 #6 才会生效；返回值保留提交原文'}
 
@@ -527,7 +566,7 @@ def main():
                         help='读取此 checkout 的 .inventory.env 和 data，默认脚本所在目录')
     args = parser.parse_args()
     url, data = configuration(args.checkout)
-    client = InventoryClient(url, data)
+    client = InventoryClient(url, data, checkout=args.checkout)
     try:
         create_server(client).run(transport='stdio')
     finally:

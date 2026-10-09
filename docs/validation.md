@@ -188,3 +188,14 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `.venv/bin/python -m pytest -q`：169 passed；`node --test tests/`：14 passed。真实 stdio 流程验证口令/免口令、新建、查看照片、分类、收集、候选核对、撤销与跨进程重放。新增回归还覆盖阻塞 DNS/响应头/慢速正文总时限、文件打开前替换为 FIFO、回执失败原子回滚。
 - `tests/browser_batch.py`、`tests/browser_smoke.py` 均通过。保留 main 的页面初始化等待；smoke 首次复现二维码元素已可见但图片未加载完成，增加等待图片完成后通过，原断言语义不变。仅使用桌面 Chromium 的手机视口、临时数据库和合成图片。
 - README 与工具说明明确位置创建、照片收集、启动识别不写物品 history；`note`/`photo_notes` 字段与原文透传不变，仍需 #6 才会用于识别。本轮不改表结构、不实现按组入口/视频或 M2，不修改 static/。
+
+## 2026-10-09 PR #7 第二轮修复：独立条目阶段
+
+按用户要求先完成清单第 1、3–11 项；第 2 项（PR #9 合并、说明字段合并与 photo_notes 序号映射）尚未开始，等待用户通知 #9 已合并后再同步 origin/main 并完成最终验收。本阶段没有输出结束标记。
+
+- 同一路径按路径与文件内容 SHA-256 判定操作；内容变化会新建，同一内容重放。上传前复查摘要，读取期间内容变化时报错。base64 按解码字节哈希，MIME 折行和 data URL 包装不再产生新操作。URL 保持原字符串，换内容需新 request_key；README 已明确。
+- 两个照片工具共用 50 秒整次调用时限，覆盖摘要、回执、所有照片和最后写入；仅查一次初始回执。下载按顺序尝试所有已检查的 IP，保留公网校验、逐跳检查及 60 秒下载总时限。
+- `INVENTORY_PHOTO_DIRS` 支持环境变量优先、其次 checkout `.inventory.env`，相对目录锚定 checkout，空值禁止所有本地文件。非法端口统一报 `INVENTORY_PORT 无效`。
+- 所有识别/建批通知均在事务提交后发出，事务内 helper 不唤醒。两个 worker 循环捕获异常、记录堆栈并继续轮询。测试注入数据库锁错误验证后续循环继续；监听通知验证不在事务内，回滚也不唤醒。
+- 共享物品、agent 与批次的持久回执比对；重放时通过 `X-Inventory-Replayed: true` 传递给 MCP，JSON/状态码不变，并发重叠 POST 也正确标记。候选校验只执行一次，入库消费同一事务内已验证字段；现有草稿、反馈与入库行为回归通过。识别不存在物品时返回中文错误。
+- `.venv/bin/python -m pytest -q`：185 passed；`node --test tests/`：14 passed；`tests/browser_smoke.py`、`tests/browser_batch.py` 均通过；`git diff --check` 通过。全程 mock 或临时库/随机端口，不访问真实 8765，不调用实时模型。

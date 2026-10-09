@@ -96,8 +96,11 @@ def test_local_special_files_never_open(photo_http, tmp_path, monkeypatch, kind)
     else:
         path.mkdir()
     # Catch the old blocking path without ever reading stdin or opening a FIFO.
-    def forbidden(*a, **kw):
-        raise AssertionError('special file must be rejected before opening')
+    original_open = Path.open
+    def forbidden(file, *a, **kw):
+        if file == path:
+            raise AssertionError('special file must be rejected before opening')
+        return original_open(file, *a, **kw)
     monkeypatch.setattr(Path, 'open', forbidden)
     with pytest.raises(InventoryError, match='普通文件'):
         upload(client, path=str(path))
@@ -198,3 +201,79 @@ def test_regular_file_replaced_by_fifo_before_open(photo_http, tmp_path, monkeyp
     monkeypatch.setattr(os, 'open', replace_then_open)
     with pytest.raises(InventoryError, match='普通文件'):
         upload(client, path=str(path))
+
+
+def test_invalid_port_has_inventory_error(tmp_path):
+    with pytest.raises(InventoryError, match='^INVENTORY_PORT 无效$'):
+        configuration(tmp_path, {'INVENTORY_PORT': 'not-a-number'})
+
+
+def test_photo_directories_anchor_to_checkout(photo_http, tmp_path, monkeypatch):
+    client, _, _ = photo_http
+    client.checkout = tmp_path
+    allowed = tmp_path / 'photos'
+    allowed.mkdir()
+    inside = allowed / 'one.png'
+    inside.write_bytes(b'photo')
+    outside = tmp_path / 'outside.png'
+    outside.write_bytes(b'photo')
+    (tmp_path / '.inventory.env').write_text('INVENTORY_PHOTO_DIRS=photos\n')
+    monkeypatch.chdir('/')
+    assert upload(client, path=str(inside)).endswith('.preview.jpg')
+    with pytest.raises(InventoryError, match='允许目录'):
+        upload(client, path=str(outside))
+    monkeypatch.setenv('INVENTORY_PHOTO_DIRS', '')
+    with pytest.raises(InventoryError, match='允许目录'):
+        upload(client, path=str(inside))
+
+
+def test_download_tries_all_checked_addresses(photo_http, monkeypatch):
+    client, _, _ = photo_http
+    monkeypatch.setattr(socket, 'getaddrinfo', lambda *a, **kw: [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2606:4700:4700::1111', 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 443))])
+    tried = []
+    def handler(request):
+        tried.append(request.url.host)
+        if ':' in request.url.host:
+            raise httpx.ConnectError('No IPv6 route')
+        return httpx.Response(200, content=b'photo')
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: ASYNC_HTTP_CLIENT(transport=httpx.MockTransport(handler), **kw))
+    assert upload(client, url='https://photos.example.test/photo.jpg').endswith('.preview.jpg')
+    assert tried == ['2606:4700:4700::1111', '93.184.216.34']
+
+
+@pytest.mark.parametrize('tool', ['create_item', 'collect_photos'])
+def test_photo_tool_has_one_deadline_for_all_photos(photo_http, monkeypatch, tool):
+    client, requests, _ = photo_http
+    monkeypatch.setattr('inventory_mcp.PHOTO_TOOL_TIMEOUT', 0.08)
+    monkeypatch.setattr(client, 'receipt', lambda op: None)
+    async def slow_download(url):
+        await anyio.sleep(0.05)
+        return b'photo'
+    monkeypatch.setattr('inventory_mcp.download_photo', slow_download)
+    submitted = []
+    monkeypatch.setattr(client, 'submit', lambda *a: submitted.append(a))
+    async def run():
+        with pytest.raises(InventoryError, match='照片操作超过总时限'):
+            await client.write_photos(tool, [PhotoSource(url=f'https://photos.test/{n}') for n in range(3)],
+                                      {}, '', '/api/agent/items')
+    anyio.run(run)
+    assert not submitted
+
+
+def test_changed_file_during_photo_preparation_does_not_write(photo_http, tmp_path, monkeypatch):
+    client, _, _ = photo_http
+    path = tmp_path / 'capture.jpg'
+    path.write_bytes(b'first')
+    def receipt(op):
+        path.write_bytes(b'changed')
+        return None
+    monkeypatch.setattr(client, 'receipt', receipt)
+    submitted = []
+    monkeypatch.setattr(client, 'submit', lambda *a: submitted.append(a))
+    async def run():
+        with pytest.raises(InventoryError, match='发生变化'):
+            await client.write_photos('create_item', [PhotoSource(path=str(path))], {}, '', '/api/agent/items')
+    anyio.run(run)
+    assert not submitted

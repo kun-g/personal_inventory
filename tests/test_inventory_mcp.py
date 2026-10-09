@@ -341,7 +341,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
 
 @pytest.mark.parametrize('tool_name', ['create_item', 'collect_photos'])
 @pytest.mark.parametrize('source_type', ['path', 'url', 'base64'])
-def test_photo_receipt_precedes_source_io(tmp_path, monkeypatch, tool_name, source_type):
+def test_photo_receipt_precedes_upload_and_remote_download(tmp_path, monkeypatch, tool_name, source_type):
     app = create_app(tmp_path / 'data', testing=True)
     backend = httpx.WSGITransport(app)
     requests = []
@@ -370,10 +370,12 @@ def test_photo_receipt_precedes_source_io(tmp_path, monkeypatch, tool_name, sour
     async def run():
         result = json.loads((await create_server(client).call_tool(tool_name, arguments))[0].text)
         assert result['replayed'] is False
+        assert sum(r.url.path.startswith('/api/agent/operations/') for r in requests) == 1
         before = sum(r.url.path == '/api/photos' for r in requests)
-        image_path.unlink()
-        async def forbidden(source):
-            raise AssertionError('Replay must precede local reads, URL downloads and uploads')
+        if source_type != 'path':
+            image_path.unlink()
+        async def forbidden(source, *args):
+            raise AssertionError('Replay must precede URL downloads and uploads')
         client.close()
         restarted = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler))
         monkeypatch.setattr(restarted, 'upload', forbidden)
@@ -387,3 +389,77 @@ def test_photo_receipt_precedes_source_io(tmp_path, monkeypatch, tool_name, sour
             assert len(restarted.json('GET', '/api/batches')) == 1
         restarted.close()
     anyio.run(run)
+
+
+@pytest.mark.parametrize('tool_name', ['create_item', 'collect_photos'])
+def test_same_path_new_contents_are_a_new_operation(tmp_path, tool_name):
+    app = create_app(tmp_path / 'data', testing=True)
+    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
+    loc = str(uuid.uuid4())
+    client.json('POST', '/api/locations', json={'id': loc, 'name': '测试', 'code': 'TEST'})
+    path = tmp_path / 'capture.jpg'
+    arguments = dict(photos=[{'path': str(path)}], location_id=loc)
+    if tool_name == 'create_item':
+        arguments['reason'] = '新照片'
+    async def run():
+        server = create_server(client)
+        path.write_bytes(photo_bytes('red'))
+        first = json.loads((await server.call_tool(tool_name, arguments))[0].text)
+        repeated = json.loads((await server.call_tool(tool_name, arguments))[0].text)
+        assert repeated == {**first, 'replayed': True}
+        path.write_bytes(photo_bytes('blue'))
+        second = json.loads((await server.call_tool(tool_name, arguments))[0].text)
+        assert second['replayed'] is False
+        assert second['operation_id'] != first['operation_id']
+        assert second['result']['id'] != first['result']['id']
+        assert len(client.json('GET', '/api/items' if tool_name == 'create_item' else '/api/batches')) == 2
+    try:
+        anyio.run(run)
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('tool_name', ['create_item', 'collect_photos'])
+def test_base64_wrapping_keeps_same_operation(tmp_path, tool_name):
+    app = create_app(tmp_path / 'data', testing=True)
+    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
+    loc = str(uuid.uuid4())
+    client.json('POST', '/api/locations', json={'id': loc, 'name': '测试', 'code': 'TEST'})
+    raw = photo_bytes()
+    arguments = dict(location_id=loc)
+    if tool_name == 'create_item':
+        arguments['reason'] = '新照片'
+    async def run():
+        server = create_server(client)
+        first = None
+        for encoded in [base64.b64encode(raw).decode(), base64.encodebytes(raw).decode(),
+                        'data:image/png;base64,' + base64.b64encode(raw).decode()]:
+            result = json.loads((await server.call_tool(tool_name, {**arguments, 'photos': [{'base64': encoded}]}))[0].text)
+            if first is None:
+                first = result
+            else:
+                assert result == {**first, 'replayed': True}
+    try:
+        anyio.run(run)
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('path', ['/api/agent/items', '/api/agent/batches'])
+def test_overlapping_post_replay_is_marked(tmp_path, path):
+    app = create_app(tmp_path / 'data', testing=True)
+    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
+    loc = str(uuid.uuid4())
+    client.json('POST', '/api/locations', json={'id': loc, 'name': '测试', 'code': 'TEST'})
+    photo = upload(client, PhotoSource(base64=base64.b64encode(photo_bytes()).decode()))
+    payload = dict(id=str(uuid.uuid4()), location_id=loc, photos=[photo], reason='核对')
+    def concurrent_prepare(op):
+        client.json('POST', path, json={**payload, 'operation_id': op})
+        return 'POST', path, payload
+    try:
+        result = client.write('overlapping', payload, '', concurrent_prepare)
+        assert result['replayed'] is True
+        records = client.json('GET', '/api/items' if path.endswith('items') else '/api/batches')
+        assert len(records) == 1
+    finally:
+        client.close()

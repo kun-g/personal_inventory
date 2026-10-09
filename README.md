@@ -160,15 +160,15 @@ orca terminal create --worktree current --command 'codex' --json
 
 `create_item` 的 `photos` 接受 `[{"path":"/绝对路径/照片.jpg"}]`、`[{"url":"https://…"}]`、`[{"base64":"…"}]` 或 `[{"photo_id":"<sha256>.preview.jpg"}]`，每张只提供一种来源；最多 8 张，单张 20 MB。`collect_photos` 用相同结构，最多 20 张。URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公网：检查主机及全部 DNS 地址，连接固定到已检查 IP，每次跳转重新检查（最多 5 跳）；包含 DNS、响应头与正文的总时限为 60 秒。回环、私网、链路本地、未指定、组播及保留地址均拒绝。
 
-本机输入只接受普通文件，拒绝设备、FIFO 与目录。可选环境变量 `INVENTORY_PHOTO_DIRS` 用系统路径分隔符分隔允许目录（macOS/Linux 为 `:`），例如 `/Users/me/Photos:/Users/me/Scans`；符号链接按最终目标判断。未设置时允许读取任意位置的普通文件；设置为空则不允许本机文件。base64 支持空白和 MIME 折行。
+本机输入只接受普通文件，拒绝设备、FIFO 与目录。`INVENTORY_PHOTO_DIRS` 可放在进程环境或 checkout 的 `.inventory.env`（环境优先），用系统路径分隔符分隔允许目录（macOS/Linux 为 `:`），例如 `/Users/me/Photos:/Users/me/Scans`；相对目录锚定注册 checkout，符号链接按最终目标判断。未设置时允许读取任意位置的普通文件；设置为空则不允许本机文件。base64 支持空白和 MIME 折行；是否带 data URL 前缀或换行不影响同一内容的重放。两个照片写工具从内容摘要、回执查询到全部上传和最终写入，共用 50 秒总时限；超时后可用相同参数重试。
 
 `create_item.fields`、`update_item.changes` 和 `commit_candidates.changes[候选id]` 支持[需求文档第 9 节](docs/requirements.md#9-api-速查)的物品字段。数量默认 `quantity=null, precision=unknown`，身份默认 `identity=pending`；明确核实后才可传 `identity_verified=true` 并将身份设为 `confirmed`。分类规则、分类表、领域术语分别以 `inventory://classification`、`inventory://taxonomy`、`inventory://context` 提供。用户可授权 agent 直接核对入库，是否逐次确认交给客户端。
 
 `collect_photos` 预留 `note`（整批说明）与 `photo_notes`（`{照片id: 说明}`）。两项原样透传，并原样返回在 `submitted_notes` 中；**需要 #6 才会生效**，当前后端不会保存说明或用于识别，客户端应保留工具返回值。说明中的数量先作为文字保留。已分组照片、每组讲解和视频来源的专用入口留待 #5/#6 的接口设计，本次不实现视频处理或按组建立候选。
 
-写工具自动读取所需的最新版本、生成稳定 `operation_id`，库存新建、修改、候选入库、撤销的 history 原因均带 `[agent]`。相同服务地址与调用参数默认视为同一操作：照片 URL、路径使用原始字符串，base64 使用输入文本的 SHA-256。`create_item` 和 `collect_photos` 在下载、读取或上传前查询持久回执，命中时完全跳过照片处理；即使 URL 内容或本地文件后来改变，也不会因同一请求重试而重复新建。收集回执也保留后端按照片去重到其他批次的结果。服务端回执支持丢失响应和 MCP 重启后的重试。若有意再次执行同样的修改，传新的 `request_key`；发生 409 版本冲突时先重新查看。
+写工具自动读取所需的最新版本、生成稳定 `operation_id`，库存新建、修改、候选入库、撤销的 history 原因均带 `[agent]`。相同服务地址与调用参数默认视为同一操作：本机路径使用路径字符串与文件内容 SHA-256，同一路径换了照片会生成新操作，同一内容重放；base64 使用解码后字节的 SHA-256。URL 使用原始字符串，**同一 URL 换了内容需要新的 `request_key`**。`create_item` 和 `collect_photos` 先读取本机内容摘要/解码 base64，再查询持久回执；命中时跳过 URL 下载和全部上传。收集回执也保留后端按照片去重到其他批次的结果。服务端回执支持丢失响应和 MCP 重启后的重试。若有意再次执行同样的修改，传新的 `request_key`；发生 409 版本冲突时先重新查看。
 
-使用持久操作回执的工具以 `replayed: true` 标记历史回执，不代表本次刚写入或仍然生效；正常写入返回 `replayed: false`。`start_recognition` 重放另附 `current_job`，表示物品最新识别任务（可能是后续任务）；其他当前状态用 `get_item` 或 `list_review_queue` 查询。位置复用稳定 id，重新整理复用反馈 id。`revert_change` 会覆盖目标历史之后的字段修改，并新增历史；撤销 agent 新建或候选入库时标记 `disposed`，不物理删除物品或照片。
+使用持久操作回执的工具以 `replayed: true` 标记历史回执（包括并发重叠后由服务端返回的回执），不代表本次刚写入或仍然生效；正常写入返回 `replayed: false`。`start_recognition` 重放另附 `current_job`，表示物品最新识别任务（可能是后续任务）；其他当前状态用 `get_item` 或 `list_review_queue` 查询。位置复用稳定 id，重新整理复用反馈 id。`revert_change` 会覆盖目标历史之后的字段修改，并新增历史；撤销 agent 新建或候选入库时标记 `disposed`，不物理删除物品或照片。
 
 `create_location`、`collect_photos`、`start_recognition` 不写入物品 history；请求中的 `[agent]` 原因不构成物品历史审计。持久化这几类操作的完整审计留待独立 issue，本轮不改表结构。`request_reorganize` 的意见保存在批次反馈中。
 

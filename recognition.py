@@ -70,10 +70,10 @@ def install(app):
         app.db().commit()
 
     def enqueue_in_transaction(conn, item_id, retry=False):
-        """Caller owns BEGIN/commit; worker waits for that transaction before reading."""
+        """Caller owns BEGIN/commit and notifies the worker after commit."""
         item = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
         if not item:
-            abort(404)
+            abort(404, '物品不存在')
         if not json.loads(item['photos']):
             abort(400, '请先添加物品照片')
         existing = conn.execute("SELECT * FROM recognition_jobs WHERE item_id=? AND version=? AND status IN ('queued','running','ready') ORDER BY rowid DESC LIMIT 1", (item_id,item['version'])).fetchone()
@@ -81,14 +81,15 @@ def install(app):
             return dict(existing)
         job = dict(id=str(uuid.uuid4()),item_id=item_id,version=item['version'],photos=item['photos'],status='queued',candidate=None,error=None,model=MODEL,created_at=stamp(),updated_at=stamp())
         conn.execute('INSERT INTO recognition_jobs VALUES(:id,:item_id,:version,:photos,:status,:candidate,:error,:model,:created_at,:updated_at)', job)
-        wake.set()
         return job
 
     def enqueue(item_id, retry=False):
         conn = app.db()
         with conn:
             conn.execute('BEGIN IMMEDIATE')
-            return enqueue_in_transaction(conn, item_id, retry)
+            job = enqueue_in_transaction(conn, item_id, retry)
+        wake.set()
+        return job
 
     def public(job):
         value = dict(job)
@@ -135,10 +136,15 @@ def install(app):
 
     def worker():
         while True:
-            if not run_one():
-                wake.wait(5)
-                wake.clear()
+            try:
+                if run_one():
+                    continue
+            except Exception:
+                app.logger.exception('识别 worker 执行失败，将在下一轮重试')
+            wake.wait(5)
+            wake.clear()
 
+    app.wake_recognition = wake.set
     app.enqueue_recognition = enqueue
     app.enqueue_recognition_in_transaction = enqueue_in_transaction
     app.run_recognition_job = run_one

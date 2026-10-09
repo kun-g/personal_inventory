@@ -217,6 +217,8 @@ AI 识别：可手动触发 `POST /api/items/<id>/recognition`，轮询 GET 获�
 
 MCP M1 增量接口（沿用登录与同源校验，原接口行为不变）：
 
+POST/PUT 命中持久操作回执时附加响应头 `X-Inventory-Replayed: true`，JSON 和状态码保持原样；MCP 据此标记并发重叠的重放结果。
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | /api/agent/operations/:operation_id | 返回 `{kind, result}` 写入回执；不存在返回 404，供丢失响应后的幂等重试 |

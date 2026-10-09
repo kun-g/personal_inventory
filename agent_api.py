@@ -5,6 +5,7 @@ import json
 from flask import abort, jsonify
 
 from app import identifier, text
+from operation_receipts import replay
 
 
 def agent_reason(value):
@@ -12,15 +13,6 @@ def agent_reason(value):
     if not reason:
         abort(400, '请填写修改原因')
     return text(reason if reason.startswith('[agent] ') else '[agent] ' + reason, 250)
-
-
-def replay(conn, operation_id, kind, item_id, digest):
-    previous = conn.execute('SELECT * FROM operations WHERE id=?', (operation_id,)).fetchone()
-    if previous is None:
-        return None
-    if (previous['kind'], previous['item_id'], previous['payload_hash']) != (kind, item_id, digest):
-        abort(409, '操作编号已用于其他修改')
-    return json.loads(previous['result'])
 
 
 def install(app, transaction_item, validate_item, item_dict, body, now):
@@ -58,6 +50,8 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
             result, created = app.create_batch_in_transaction(conn, payload)
             conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
                          (operation_id, 'agent_collect', batch_id, digest, json.dumps(result), now()))
+        if created:
+            app.wake_batches()
         return jsonify(result), 201 if created else 200
 
     @app.post('/api/agent/batches/<batch_id>/commit')
@@ -91,18 +85,18 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                 abort(400, '候选不存在或已经入库')
             allowed = {'name', 'location_id', 'quantity', 'precision', 'unit', 'category',
                        'model', 'condition', 'identity', 'notes', 'photos'}
+            fields_by_id = {}
             for row in rows:
                 if row['id'] not in ids:
                     continue
                 patch = changes.get(row['id'], {})
                 if not isinstance(patch, dict) or set(patch) - allowed:
                     abort(400, '候选字段无效')
-                fields = validate_item({**row, **patch})
+                fields = app.validate_batch_candidate(conn, {**row, **patch}, batch['photos'])
+                fields_by_id[row['id']] = fields
                 photos = json.loads(fields['photos'])
-                if not photos or not set(photos).issubset(batch['photos']):
-                    abort(400, '候选需关联本批次照片')
                 row.update(fields, photos=photos, selected=True)
-            app.commit_batch_rows(conn, [row for row in rows if row['id'] in ids], batch['existing_links'], reason)
+            app.commit_batch_rows(conn, [row for row in rows if row['id'] in ids], batch['existing_links'], fields_by_id, reason)
             conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
                          (json.dumps(rows), now(), batch_id))
             result = app.view_functions['detail'](batch_id).get_json()
@@ -172,4 +166,5 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
             job['candidate'] = json.loads(job['candidate']) if job['candidate'] else None
             conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
                          (operation_id, 'recognition', item_id, digest, json.dumps(job), now()))
+        app.wake_recognition()
         return jsonify(job), 202
