@@ -232,7 +232,7 @@ POST/PUT 命中持久操作回执时附加响应头 `X-Inventory-Replayed: true`
 | POST | /api/agent/items/:id/recognition | `{operation_id, reason}`；复用现有排队、运行或完成识别任务，保存操作回执；重放是原快照，当前任务用 GET recognition 查询，不写物品 history |
 | POST | /api/items/:id/revert | `{version, history_id, operation_id, reason}`；恢复同一物品目标历史的 before 字段快照，版本递增并新增 history；agent 新建记录的 before 为空时仅标记 disposed |
 
-MCP `collect_photos` 原样透传可选 `note` 和 `photo_notes`，并在返回值 `submitted_notes` 保留原文；后端保存与识别消费需 #6 实现后才生效。
+MCP `collect_photos` 支持可选 `note` 和 `photo_notes`，在 `submitted_notes` 保留原始键与文字。单张说明的键接受 `photos` 输入数组从 1 开始的字符串序号或本批已知 photo_id；上传后映射到实际照片 id，operation_id 仍使用调用方原始参数。重复照片的说明必须一致。两种建批入口共用说明校验、持久化和冲突规则，说明作为数据用于识别，数量仍默认未知。
 
 ## 10. 分支实验规则
 

@@ -222,3 +222,35 @@ def test_missing_recognition_item_has_chinese_error(client):
         response = client.post(path, json={'operation_id': uid(), 'reason': '识别'}, headers=H)
         assert response.status_code == 404
         assert response.json['error'] == '物品不存在'
+
+
+def test_agent_collect_note_conflicts_preserve_data_and_have_no_receipt(client, location):
+    data = payload(client, location)
+    original = dict(id=uid(), photos=data['photos'], location_id=location, note='原说明',
+                    photo_notes={data['photos'][0]: '正面'})
+    batch = client.post('/api/batches', json=original, headers=H).json
+    another_location = uid()
+    client.post('/api/locations', json={'id': another_location, 'name': '另一个位置', 'code': 'OTHER'}, headers=H)
+    for changes in [{'note': '新说明'}, {'id': uid(), 'note': '新说明'},
+                    {'photo_notes': {data['photos'][0]: '不同说明'}}, {'location_id': another_location}]:
+        args = {**original, **changes, 'operation_id': uid(), 'reason': '收集'}
+        response = client.post('/api/agent/batches', json=args, headers=H)
+        assert response.status_code == 409
+        assert response.json['code'] == 'batch_notes_conflict'
+        assert response.json['batch_id'] == batch['id']
+        assert client.get('/api/agent/operations/' + args['operation_id']).status_code == 404
+        assert client.get('/api/batches').json == [batch]
+
+
+def test_agent_collect_uses_same_note_validation(client, location):
+    data = payload(client, location)
+    photo = data['photos'][0]
+    for invalid, message in [({'note': None}, '整批说明'), ({'note': '字' * 1001}, '整批说明'),
+                             ({'photo_notes': {photo: 3}}, '单张说明'),
+                             ({'photo_notes': {'outside': '说明'}}, '单张说明'),
+                             ({'photo_notes': {photo: '字' * 1001}}, '单张说明')]:
+        args = dict(id=uid(), operation_id=uid(), photos=[photo], location_id=location, reason='收集', **invalid)
+        response = client.post('/api/agent/batches', json=args, headers=H)
+        assert response.status_code == 400 and message in response.json['error']
+        assert client.get('/api/agent/operations/' + args['operation_id']).status_code == 404
+    assert client.get('/api/batches').json == []

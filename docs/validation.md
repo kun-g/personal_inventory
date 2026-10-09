@@ -261,3 +261,14 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `git diff --check`、`git merge-tree --write-tree origin/main HEAD`：通过。
 
 继续使用临时数据目录、合成照片、假识别器和随机本机端口，未连接 `127.0.0.1:8765`。提示词及模型调用方式本轮未改。
+
+## 2026-10-09 PR #7 第二轮修复完成：合入 #9
+
+收到用户通知后，合入 `origin/main` 的 `99add0f`（PR #9），合并提交 `b0c3d43`。`docs/validation.md` 的双方记录完整保留；建批事务保留 #9 的说明类型/长度/总长校验、说明字段 INSERT、相同 id 的照片/位置/来源冲突、说明冲突，以及扫描所有历史批次优先匹配相同说明的规则。网页和 agent 建批均调用 `create_in_transaction`；结构化 409 保留 `code: batch_notes_conflict` 和原 `batch_id`，发生冲突时回滚且不记成功回执。唤醒仍在提交后。
+
+- `collect_photos.photo_notes` 支持 `photos` 输入数组的 `"1"`…`"n"` 序号和本批已知 photo_id。先按原始调用参数计算 operation_id，上传后按未去重的输入顺序映射 id，再提交去重照片。重复照片的相同说明合并，不同说明报错；原始键和文字仍在 `submitted_notes` 返回。删除工具、README 和 API 文档里的未生效说明，记录实际保存、识别参考及冲突行为。
+- 真正的 stdio 流程在口令与免口令模式下验证：按序号传整批/单张说明、持久保存为 photo_id、重复调用重放、后台重新整理、候选核对入库后保留全部原文且数量未知。新增回归覆盖已知 id、重复照片输入顺序、无效序号、说明别名冲突、agent 说明校验和 409 后无回执/原批次不变。
+- `.venv/bin/python -m pytest -q`：215 passed，包含 #9 全部说明、注入文本、长度/总长、幂等、草稿及历史记录回归；`node --test tests/`：25 passed。
+- `.venv/bin/python tests/browser_batch.py`、`.venv/bin/python tests/browser_smoke.py` 均通过；前者沿用 #9 的说明冲突恢复与新增照片保护测试。`git diff --check` 通过。测试仅使用 mock、合成照片、临时数据与随机端口，不连接真实 8765，不调用实时模型。
+
+第二轮清单 11 项均已完成，无跳过项。按组入口、视频与 #4 M2 仍未实现，PR #7 保持未合并。
