@@ -200,9 +200,13 @@ codex
 
 重启 HTTP 服务会轮换令牌：Claude Code 需更新 header（例如 `claude mcp remove --scope local inventory-http` 后重新执行上面的注册命令）；Codex 需重新读取文件并从该终端启动新会话。重复启动同一监听地址失败时，不覆盖正在运行服务的令牌文件。不同监听地址/端口使用独立令牌文件。stdio 不生成或要求 token。
 
+正常停止（含 Ctrl+C / SIGTERM）和启动失败会清理本次生成的令牌文件；已被其他启动替换的文件会保留。发布和清理共用跨进程文件锁，避免旧实例退出时误删新实例的令牌；同目录下保留对应的空 `.lock` 文件，不含令牌，运行或重启期间请勿删除。强制终止（如 SIGKILL）可能留下旧令牌文件，下次成功启动仍会轮换令牌。macOS 监听不启用 `SO_REUSEADDR`，已有通配地址监听占用该端口时会拒绝启动；停止后若系统尚未释放端口，请稍候重试或另选端口。端口占用或重复启动会提示停止已有服务或选择其他 `--port`，不打印异常堆栈。无效的后端 URL（包括端口和 IPv6 格式错误）会作为启动参数错误显示。
+
 也可用 `--host ::1 --port 8760` 启动 IPv6，两个客户端的 URL 相应改为 `http://[::1]:8760/mcp`，令牌文件为 `mcp-http-__1-8760.token`。监听地址只接受字面值 `127.0.0.1` 或 `::1`；`0.0.0.0`、`::`、局域网地址和主机名均会在启动前被拒绝。客户端须使用与监听地址、端口一致的 URL（不要替换成 `localhost`）；HTTP 请求的 Host 以及出现时的 Origin 必须匹配该地址，防止 DNS 重绑定和其他网站跨源访问。
 
 HTTP MCP 面向持有本机令牌的客户端，不提供 OAuth，也不对外共享。HTTP 注册不会自动启动服务，也不向服务传递后端的 `INVENTORY_URL` / `INVENTORY_DATA` 等配置；需要固定后端实例时，在启动 MCP 的终端设置这些环境变量。按 Ctrl+C 停止服务；两种传输共用工具、版本检查、history 与持久幂等回执。
+
+两种传输提供相同的 34 个工具。同步工具在线程中执行，共享的库存 HTTP 客户端串行处理请求、登录重试和关闭，避免并发修改登录会话；等待后端时不会阻塞 MCP 事件循环。工具超时结束等待，不会中止已启动的后端请求；持锁线程结束前，后续请求仍排队，已超时的排队请求也可能稍后执行，请用相同参数和 `request_key` 重试。客户端关闭最多等待锁 5 秒，超时会提示并跳过关闭，避免卡住退出；不会强行关闭线程仍在使用的连接，由进程退出回收，嵌入调用方也可稍后再次调用 `close()`。
 
 Orca 中的 **Codex / Claude Code 终端会话**使用各自客户端的 MCP 配置。在对应 Orca worktree 终端执行相应的 stdio 或 HTTP 注册命令，然后开启新的对应客户端会话；使用 HTTP 时保持服务终端运行。HTTP Codex 要在新终端中先执行上述 `export INVENTORY_MCP_TOKEN=...` 再启动 `codex`，Orca 新终端不会自动继承另一个终端 export 的变量；Claude Code 使用已注册的 header。例如，使用 stdio 时完成 Codex 注册后：
 
@@ -240,6 +244,8 @@ orca terminal create --worktree current --command 'codex' --json
 属性按分类模式写在独立的 `item_attributes` 文档里，不进入物品原有字段。写入走统一写操作管线。模式、来源、置信度和试跑见 [docs/features/attributes.md](docs/features/attributes.md)。`search_items` 额外接受 `capability`，以及成对的 `parameter` 和 `value`。
 
 stdio 下，`create_item` 的 `photos` 接受 `[{"path":"/绝对路径/照片.jpg"}]`、`[{"url":"https://…"}]`、`[{"base64":"…"}]` 或 `[{"photo_id":"<sha256>.preview.jpg"}]`，每张只提供一种来源；最多 8 张，单张 20 MiB。`collect_photos` 用相同结构，最多 20 张。HTTP 下默认仅接受 base64 和 URL 来源；只有显式设置非空 `INVENTORY_PHOTO_DIRS` 才接受白名单内的 path，不接受 photo_id 来源。
+
+HTTP 未配置有效白名单时，在解析照片路径和符号链接之前就拒绝 path；配置后仍校验解析后的目标必须位于白名单内。HTTP 的 photo_id 来源限制对入库、收集和展示图候选统一生效，并先于回执查询。base64 在工作线程中每次调用只解码一次，摘要和上传复用这些字节，上传前的摘要复核也在工作线程执行，幂等指纹保持不变；命中回执时仍跳过上传。
 
 **HTTP 单次 JSON 请求体上限为 32 MiB**，计算 base64 编码后的字节及所有照片、其他参数的总量，并非每张照片 32 MiB；超过时返回 HTTP 413，错误明确给出上限并提示缩小照片或分批提交。有 Content-Length 和分块传输都执行同一上限。单张原始照片仍最多 20 MiB；多张大照片需要分次提交，单次可容纳的张数还取决于编码后的总大小。stdio 沿用原限制。两个照片工具的说明同时包含 HTTP 限制。
 

@@ -1,9 +1,13 @@
 """Local HTTP transport: private startup credential and a bounded SDK request body."""
+from contextlib import asynccontextmanager, contextmanager
+import errno
+import fcntl
 import hmac
 import os
 from pathlib import Path
 import secrets
 import socket
+import stat
 import sys
 import tempfile
 from urllib.parse import urlsplit
@@ -21,10 +25,38 @@ HTTP_PHOTO_RULES = (HTTP_BODY_LIMIT_MESSAGE + '。HTTP 照片来源支持 base64
 
 
 def validate_http_port(port, backend_url):
-    backend = urlsplit(backend_url)
-    backend_port = backend.port or (443 if backend.scheme == 'https' else 80)
+    try:
+        backend = urlsplit(backend_url)
+        backend_port = backend.port
+        if (backend.scheme not in ('http', 'https') or not backend.hostname
+                or backend_port == 0):
+            raise ValueError
+        backend_port = backend_port or (443 if backend.scheme == 'https' else 80)
+    except (TypeError, ValueError):
+        raise ValueError('库存后端 URL 无效；请使用带有效端口的 HTTP(S) 地址') from None
     if port == 8765 or port == backend_port:
         raise ValueError('MCP HTTP 监听端口不能为 8765，也不能与库存后端端口相同')
+
+
+def validate_http_listener(host, port, backend_url=None):
+    if host not in MCP_HOSTS:
+        raise ValueError('MCP 只允许监听 127.0.0.1 或 ::1')
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError('MCP 监听端口必须在 1–65535 之间')
+    if backend_url is not None:
+        validate_http_port(port, backend_url)
+
+
+@contextmanager
+def _token_lock(target):
+    # Keep this empty lock file: unlinking it could split waiters across inodes.
+    fd = os.open(target.with_suffix('.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'r+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def write_token(data_dir, host, port):
@@ -38,10 +70,33 @@ def write_token(data_dir, host, port):
         with os.fdopen(fd, 'w') as stream:
             os.fchmod(stream.fileno(), 0o600)
             stream.write(token + '\n')
-        os.replace(temporary, target)
+        with _token_lock(target):
+            os.replace(temporary, target)
     finally:
         Path(temporary).unlink(missing_ok=True)
     return token, target
+
+
+def remove_token(path, token):
+    """Check ownership and unlink under the same interprocess lock as publication."""
+    with _token_lock(path):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:  # A replacement symlink is not ours.
+                return
+            raise
+        with os.fdopen(fd, 'rb') as stream:
+            expected = (token + '\n').encode('ascii')
+            if (stat.S_ISREG(os.fstat(stream.fileno()).st_mode)
+                    and hmac.compare_digest(stream.read(len(expected) + 1), expected)):
+                path.unlink()
+
+
+class HTTPListenError(RuntimeError):
+    pass
 
 
 class LocalHTTP:
@@ -77,19 +132,48 @@ class LocalHTTP:
 
 def run_http(mcp, data_dir):
     host, port = mcp.settings.host, mcp.settings.port
-    if host not in MCP_HOSTS:
-        raise ValueError('MCP 只允许监听 127.0.0.1 或 ::1')
+    validate_http_listener(host, port)
     family = socket.AF_INET6 if host == '::1' else socket.AF_INET
     # Bind before rotating the token: a duplicate start must not invalidate the
     # credential file used by a server already listening on this address.
     with socket.socket(family) as listener:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Darwin permits a specific bind over an existing wildcard listener when
+        # SO_REUSEADDR is set. Require an exclusive bind there before publishing a token.
+        if sys.platform != 'darwin':
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if family == socket.AF_INET6:
             listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-        listener.bind((host, port))
-        listener.listen()
+        try:
+            listener.bind((host, port))
+            listener.listen()
+        except OSError as exc:
+            authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+            detail = ('端口已被占用；请停止已有服务或选择其他 --port' if exc.errno == errno.EADDRINUSE
+                      else f'监听失败（{exc.strerror or "系统拒绝绑定"}）；请检查地址和端口')
+            raise HTTPListenError(f'MCP HTTP 无法监听 {authority}：{detail}') from None
         token, path = write_token(data_dir, host, port)
-        print(f'MCP HTTP bearer token 文件（0600，每次启动更新）：{path}', file=sys.stderr)
-        app = LocalHTTP(mcp.streamable_http_app(), token)
-        server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, proxy_headers=False))
-        server.run(sockets=[listener])
+
+        def cleanup_token():
+            remove_token(path, token)
+
+        try:
+            print(f'MCP HTTP bearer token 文件（0600，每次启动更新）：{path}', file=sys.stderr)
+            sdk_app = mcp.streamable_http_app()
+            sdk_lifespan = sdk_app.router.lifespan_context
+
+            @asynccontextmanager
+            async def lifespan(app):
+                try:
+                    async with sdk_lifespan(app) as state:
+                        yield state
+                finally:
+                    # Uvicorn re-raises SIGTERM after shutdown; clean up before
+                    # that signal can terminate the process without Python finally.
+                    cleanup_token()
+
+            sdk_app.router.lifespan_context = lifespan
+            app = LocalHTTP(sdk_app, token)
+            server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, proxy_headers=False))
+            server.run(sockets=[listener])
+        finally:
+            cleanup_token()
