@@ -1,6 +1,6 @@
 ---
 name: inventory-assistant
-description: "有物个人库存的日常助理：通过 inventory MCP 做位置补全（体检清单、口述归位）、对话式找东西和买前查重、项目点子与配料草案。用户说「X 在哪」「家里有没有 Y」「买 Z 之前查一下」「这个柜子里有……」「帮我补位置」「我有什么能做什么」「我想做 X，缺什么」时使用。原型阶段，对应 Issue #14 的 F1–F3。"
+description: "有物个人库存的日常助理：通过 inventory MCP 做位置补全（体检清单、口述归位）、对话式找东西和买前查重、项目点子与配料草案、候选重复核对与合并。用户说「X 在哪」「家里有没有 Y」「买 Z 之前查一下」「这个柜子里有……」「帮我补位置」「我有什么能做什么」「我想做 X，缺什么」「这条候选已经有了，合并」时使用。原型阶段，对应 Issue #14 的 F1–F3。"
 ---
 
 # 库存助理
@@ -30,6 +30,14 @@ description: "有物个人库存的日常助理：通过 inventory MCP 做位置
 - 409 冲突时重新 `get_item` 再判断，不盲目覆盖。
 - `condition=disposed` 的物品（送人、处理）不参与归位和配料；找东西时如果命中，说明它已处理。`incoming` 表示待到货，不问位置。
 - 身份、数量规则沿用分类 skill：不把 `identity` 改成 `confirmed`，不推断数量。
+
+## 候选重复核对与合并
+
+1. 用 `get_candidate_duplicates(batch_id, candidate_id)` 读疑似重复和依据；再带目标 `item_id` 取得 `merge_plan`。分数是核对提示，不能替用户认定同一件；序列号只采用服务端比对结果，保持打码。
+2. **写合并前，向用户复述具体方案并得到确认**：候选与目标名称、已有位置、是同一件数量不变还是散装追加、合并后的数量与精度、保留与剔除的照片、字段和属性冲突的取舍。已有会话中对这份具体方案的确认可以复用；一般性的入库授权不能代替这次合并确认。
+3. 用户确认后调用 `merge_candidate`，使用预览里的批次 `version`、物品 `item.version`、`attribute_version`，以及确认的 `photos`、`quantity_mode`、`choices`。散装追加到原位置；要放在新位置时，走新建库存份额。相同请求重试复用 `request_key`；409 后重新核对变化，不自动换版本提交。
+4. 保存结果的 `merge_id`。用户要撤销时，用 `revert_change(entity="candidate_merge", item_id=merge_id, history_id=0, reason=..., request_key=...)` 撤销整次合并，物品、属性和候选一起恢复；如果后续修改或项目占用阻止撤销，说明具体冲突。
+5. 用户确认是另一件同款实物时，照常 `commit_candidates` 新建；同框或复用已关联照片时，在 `separate_candidate_ids` 明确列出已确认的候选。
 
 ## F1 位置补全
 

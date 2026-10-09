@@ -153,6 +153,11 @@ def install(app, validate_item, item_dict, now):
             app.db().execute("UPDATE batch_feedback SET status='queued' WHERE status='running'")
         app.db().commit()
 
+    with app.app_context():
+        from inventory.migrations.candidate_merges import migrate
+        migrate(app.db())
+        app.db().commit()
+
     def public(row):
         return batch_service.public(app.db(), row)
 
@@ -198,6 +203,23 @@ def install(app, validate_item, item_dict, now):
     @app.post('/api/batches/<bid>/commit')
     def commit(bid):
         return operation_response(apply(operation_context(), batch_service.CommitBatch(request.get_json() or {}, target=bid)))
+
+    @app.get('/api/batches/<bid>/candidates/<cid>/duplicates')
+    def duplicates(bid, cid):
+        return jsonify(batch_service.candidate_duplicates(app.db(), bid, cid,
+                       app.config['DATA_DIR'] / 'photos', item_id=request.args.get('item_id')))
+
+    @app.post('/api/batches/<bid>/merge')
+    def merge_candidate(bid):
+        return operation_response(apply(operation_context(), batch_service.MergeCandidate(request.get_json() or {}, target=bid)))
+
+    @app.get('/api/candidate-merges/<merge_id>')
+    def candidate_merge(merge_id):
+        return jsonify(batch_service.merge_record(app.db(), merge_id))
+
+    @app.post('/api/candidate-merges/<merge_id>/revert')
+    def revert_candidate_merge(merge_id):
+        return operation_response(apply(operation_context(), batch_service.RevertCandidateMerge(request.get_json() or {}, target=merge_id)))
 
     @app.post('/api/batches/<bid>/feedback')
     def feedback(bid):

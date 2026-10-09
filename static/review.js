@@ -4,7 +4,7 @@ let reviewBatches=[],reviewFilter='pending',reviewFocus=null,reviewSaving=false,
 const linkedCandidate=(b,r)=>!r.saved&&r.photos.every(p=>b.existing_links?.[p]?.length);
 const activeFeedback=b=>(b.feedback||[]).find(j=>['queued','running'].includes(j.status));
 const reviewEditable=b=>b.status==='ready'&&!activeFeedback(b);
-function reviewPending(b){return b.candidates.filter(r=>!r.saved&&!linkedCandidate(b,r));}
+function reviewPending(b){return b.candidates.filter(r=>!r.saved);}
 function reviewSelected(){return reviewBatches.flatMap(b=>reviewPending(b).filter(r=>r.selected&&reviewEditable(b)).map(r=>({b,r})));}
 async function loadBatchList(){
  const rows=await api('/api/batches');
@@ -27,8 +27,8 @@ async function openReviewBatch(bid){
 function renderReviewList(){
  let count=0,existing=new Map(),html='';
  for(const b of reviewBatches){
-  for(const entries of Object.values(b.existing_links||{}))for(const entry of entries)existing.set(entry.id,entry);
-  for(const r of b.candidates.filter(r=>r.saved))existing.set(r.id,{id:r.id,name:r.name});
+  for(const entries of Object.values(b.existing_links||{}))for(const entry of entries)if(!existing.has(entry.id))existing.set(entry.id,entry);
+  for(const r of b.candidates.filter(r=>r.saved)){const id=r.merged_into||r.id;if(!existing.get(id)?.merge_id)existing.set(id,{id,name:r.name,merge_id:r.merge_id});}
   const rows=reviewPending(b);count+=rows.length;
   if(reviewFilter!=='pending')continue;
   const job=activeFeedback(b);
@@ -46,7 +46,7 @@ function renderReviewList(){
   html+='</section>';
  }
  $('review-summary').textContent=`${count} 件待核对 · ${existing.size} 件已关联库存`;
- if(reviewFilter==='existing')html=[...existing.values()].map(r=>`<div class="review-row"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>照片已关联已有记录</p></div><button class="secondary" data-existing-item="${r.id}">打开原记录</button></div>`).join('');
+ if(reviewFilter==='existing')html=[...existing.values()].map(r=>`<div class="review-row"><div class="review-row-info"><strong>${escapeHTML(r.name)}</strong><p>照片已关联已有记录</p></div><button class="secondary" data-existing-item="${r.id}">打开原记录</button>${r.merge_id?`<button class="text-button" data-undo-merge="${r.merge_id}">撤销合并</button>`:''}</div>`).join('');
  $('batch-list').innerHTML=html||'<div class="panel empty">'+(reviewFilter==='existing'?'暂无已关联的库存':'没有待整理物品，照片可以从“收集”添加。')+'</div>';
  $('review-all').classList.toggle('active',reviewFilter==='pending');$('review-existing').classList.toggle('active',reviewFilter==='existing');
  for(const input of document.querySelectorAll('[data-review-select]'))input.onchange=async()=>{const b=reviewBatches.find(b=>b.id===input.dataset.batch);b.candidates.find(r=>r.id===input.dataset.reviewSelect).selected=input.checked;await persistReview(b);renderReviewActions();};
@@ -55,6 +55,7 @@ function renderReviewList(){
  for(const button of document.querySelectorAll('[data-manual]'))button.onclick=async()=>{try{await api('/api/batches/'+button.dataset.manual+'/manual',{method:'POST'});await loadBatchList();}catch(e){batchMessage(e.message);}};
  for(const button of document.querySelectorAll('[data-batch-retry]'))button.onclick=async()=>{button.disabled=true;try{await api('/api/batches/'+button.dataset.batchRetry+'/retry',{method:'POST'});await loadBatchList();}catch(e){button.disabled=false;batchMessage(e.message);}};
  for(const button of document.querySelectorAll('[data-feedback-retry]'))button.onclick=()=>{const b=reviewBatches.find(b=>b.id===button.dataset.batch),j=b.feedback.find(j=>j.id===button.dataset.feedbackRetry);openFeedback(b,j.candidate_ids,j.opinion);};
+ for(const button of document.querySelectorAll('[data-undo-merge]'))button.onclick=()=>undoCandidateMerge(button.dataset.undoMerge);
  renderReviewActions();
 }
 function renderReviewActions(){const n=reviewSelected().length;$('review-selected').textContent=`已选 ${n} 件`;$('review-commit').disabled=!n||reviewSaving;$('review-merge').disabled=n<2||reviewSaving;$('review-actions').classList.toggle('hidden',reviewFilter!=='pending');}
@@ -64,13 +65,14 @@ function openReview(bid,rid){
  const b=reviewBatches.find(b=>b.id===bid),r=b?.candidates.find(r=>r.id===rid);if(!r)return;
  reviewFocus={b,r};reviewStatus('');
  const history=(r.feedback_history||[]).map(h=>`<div class="review-history"><strong>你的修改意见</strong><p>${escapeHTML(h.opinion)}</p><p class="small">原建议：${escapeHTML((h.before||[]).join('、'))}</p></div>`).join('');
- $('review-detail').innerHTML=`<div class="photo-preview">${r.photos.map(p=>`<a href="/photos/${escapeHTML(p)}" target="_blank" rel="noopener"><img src="/photos/${escapeHTML(p)}" alt="物品来源照片"></a>`).join('')}</div>${typeof attributeCandidateLine==='function'?attributeCandidateLine(r.attributes):''}${history}<form id="review-form"><fieldset ${reviewEditable(b)?'':'disabled'}><label>名称<input id="review-name" required maxlength="150" value="${escapeHTML(r.name)}"></label><label>存放位置<select id="review-location">${locationOptions()}</select></label><details><summary>型号、分类、数量与状态</summary><label>型号<input id="review-model" maxlength="150" value="${escapeHTML(r.model)}"></label><label>分类<input id="review-category" maxlength="80" list="review-categories" value="${escapeHTML(r.category)}"><datalist id="review-categories"></datalist></label><div class="form-grid"><label>数量精度<select id="review-precision"><option value="unknown">未知</option><option value="exact">精确</option><option value="estimate">估计</option></select></label><label>数量<input id="review-quantity" type="number" min="0" step="any" value="${r.quantity??''}"></label><label>单位<input id="review-unit" required maxlength="20" value="${escapeHTML(r.unit)}"></label></div><label>实物状态<select id="review-condition"><option value="untested">待测试</option><option value="usable">可用</option><option value="broken">损坏</option><option value="disposed">已处理</option><option value="incoming">待发货</option></select></label></details><label>识别依据 / 备注<textarea id="review-notes" maxlength="5000">${escapeHTML(r.notes)}</textarea></label><button id="review-feedback-button" class="secondary" type="button">识别有误，重新整理</button><div class="edit-actions"><button class="primary full" type="submit">确认入库</button></div></fieldset></form>`;
+ $('review-detail').innerHTML=`<div class="photo-preview">${r.photos.map(p=>`<a href="/photos/${escapeHTML(p)}" target="_blank" rel="noopener"><img src="/photos/${escapeHTML(p)}" alt="物品来源照片"></a>`).join('')}</div>${typeof attributeCandidateLine==='function'?attributeCandidateLine(r.attributes):''}${history}<div id="review-duplicates"></div><form id="review-form"><fieldset ${reviewEditable(b)?'':'disabled'}><label>名称<input id="review-name" required maxlength="150" value="${escapeHTML(r.name)}"></label><label>存放位置<select id="review-location">${locationOptions()}</select></label><details><summary>型号、分类、数量与状态</summary><label>型号<input id="review-model" maxlength="150" value="${escapeHTML(r.model)}"></label><label>分类<input id="review-category" maxlength="80" list="review-categories" value="${escapeHTML(r.category)}"><datalist id="review-categories"></datalist></label><div class="form-grid"><label>数量精度<select id="review-precision"><option value="unknown">未知</option><option value="exact">精确</option><option value="estimate">估计</option></select></label><label>数量<input id="review-quantity" type="number" min="0" step="any" value="${r.quantity??''}"></label><label>单位<input id="review-unit" required maxlength="20" value="${escapeHTML(r.unit)}"></label></div><label>实物状态<select id="review-condition"><option value="untested">待测试</option><option value="usable">可用</option><option value="broken">损坏</option><option value="disposed">已处理</option><option value="incoming">待发货</option></select></label></details><label>识别依据 / 备注<textarea id="review-notes" maxlength="5000">${escapeHTML(r.notes)}</textarea></label><button id="review-feedback-button" class="secondary" type="button">识别有误，重新整理</button><div class="edit-actions"><button class="primary full" type="submit">确认入库</button></div></fieldset></form>`;
  for(const f of ['location','precision','condition'])$('review-'+f).value=r[f==='location'?'location_id':f];
  $('review-quantity').disabled=r.precision==='unknown';$('review-precision').onchange=()=>{$('review-quantity').disabled=$('review-precision').value==='unknown';if($('review-quantity').disabled)$('review-quantity').value='';};
  $('review-feedback-button').onclick=()=>openFeedback(b,[r.id]);
  $('review-form').onsubmit=async e=>{e.preventDefault();if(reviewSaving)return;const copy=structuredClone(b);const row=copy.candidates.find(x=>x.id===r.id);for(const f of ['name','model','category','notes','unit','condition','precision'])row[f]=$('review-'+f).value;row.location_id=$('review-location').value;row.quantity=row.precision==='unknown'?null:Number($('review-quantity').value);if(row.precision!=='unknown'&&$('review-quantity').value==='')return reviewStatus('请填写数量或选择未知');row.identity='confirmed';try{await commitReviews([{b:copy,r:row}]);$('review-dialog').close();}catch(e){reviewStatus(e.message);}};
  if(!reviewEditable(b))reviewStatus('正在后台整理，原照片和建议已保留。关闭后可以处理其他物品。');
  if(!$('review-dialog').open)$('review-dialog').showModal();loadCategorySuggestions();
+ if(reviewEditable(b))loadReviewDuplicates(b,r);
 }
 async function commitReviews(entries){
  if(reviewSaving)return;reviewSaving=true;renderReviewActions();let completed=0;
@@ -79,7 +81,7 @@ async function commitReviews(entries){
   const grouped=new Map();for(const {b,r} of entries){if(!grouped.has(b.id))grouped.set(b.id,{b,ids:[]});grouped.get(b.id).ids.push(r.id);}
   for(const {b,ids} of grouped.values()){
    const copy=structuredClone(b);copy.candidates.forEach(r=>{r.selected=ids.includes(r.id);if(r.selected)r.identity='confirmed';});
-   const payload={version:copy.version,candidates:copy.candidates};const signature=JSON.stringify(payload);
+   const payload={version:copy.version,candidates:copy.candidates};const separate=copy.candidates.filter(r=>r.selected&&r.separate_item).map(r=>r.id);if(separate.length)payload.separate_candidate_ids=separate;const signature=JSON.stringify(payload);
    const key='review-operation:'+b.id,old=await store('draft','readonly',s=>s.get(key));const op=old?.signature===signature?old:{signature,id:uid()};await store('draft','readwrite',s=>s.put(op,key));payload.operation_id=op.id;
    reviewStatus('正在保存到库存…');batchMessage(`正在确认入库，已完成 ${completed} 件…`);
    await api('/api/batches/'+b.id+'/commit',{method:'POST',body:payload});completed+=ids.length;

@@ -352,3 +352,23 @@ def backfill_stock_events(conn):
                 history_id=COALESCE(stock_item_events.history_id,excluded.history_id),actor=excluded.actor''',
                 (movement['item_id'], after['version'], history['id'] if history else None,
                  movement['operation_id'], movement['actor'], 'project_stock'))
+
+
+def candidate_duplicates(conn, candidate, photo_directory=None):
+    from inventory.items.duplicates import matches
+    return matches(conn, candidate, photo_directory)
+
+
+def candidate_merge_plan(conn, candidate, item_id):
+    from inventory.items.merging import plan
+    return plan(conn, candidate, item_id)
+
+
+def merge_candidate(ctx, candidate, payload, *, reason):
+    from inventory.items.merging import merge
+    return merge(ctx, candidate, payload, reason=reason)
+
+
+def revert_candidate_merge(ctx, record, *, reason):
+    from inventory.items.merging import revert
+    return revert(ctx, record, reason=reason)

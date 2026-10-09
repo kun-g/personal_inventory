@@ -612,6 +612,28 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         return [_mask_queue(row) for row in rows]
 
     @tool(annotations=READ)
+    def get_candidate_duplicates(batch_id: str, candidate_id: str, item_id: str | None = None) -> dict:
+        """读取候选的疑似重复、得分和依据；指定 item_id 获取合并取舍和三个版本。序列号原值只在服务端比较。"""
+        path = f'/api/batches/{uuid.UUID(batch_id)}/candidates/{uuid.UUID(candidate_id)}/duplicates'
+        params = {'item_id': str(uuid.UUID(item_id))} if item_id else {}
+        return client.json('GET', path, params=params)
+
+    @tool(annotations=WRITE, description='将候选合并到已有库存。写入前先向用户复述目标、数量处理、照片取舍和属性冲突并得到确认。'
+          '从 get_candidate_duplicates 的 merge_plan 取版本；quantity_mode 为 same_item 或 add_stock；photos 是保留照片 ID；'
+          'choices 按冲突 field 选择 existing 或 candidate，默认保留已有值。返回 merge_id 供整次撤销。' + RETRY)
+    def merge_candidate(batch_id: str, candidate_id: str, item_id: str, version: int,
+                        item_version: int, attribute_version: int, quantity_mode: Literal['same_item', 'add_stock'],
+                        photos: list[str], reason: str, request_key: str, choices: dict[str, str] | None = None) -> dict:
+        require_request_key(request_key)
+        batch_id, candidate_id, item_id = (str(uuid.UUID(value)) for value in (batch_id, candidate_id, item_id))
+        payload = dict(candidate_id=candidate_id, item_id=item_id, version=version,
+                       item_version=item_version, attribute_version=attribute_version,
+                       quantity_mode=quantity_mode, photos=photos, choices=choices or {}, reason=reason_text(reason))
+        def prepare(op):
+            return 'POST', f'/api/agent/batches/{batch_id}/merge', payload
+        return client.write('merge_candidate', [batch_id, payload], request_key, prepare)
+
+    @tool(annotations=READ)
     def get_photo(photo_id: str) -> Image:
         """返回预览图的 MCP 图片内容。预览处理中或失败时明确报错，稍后重试。"""
         if not PHOTO_ID.fullmatch(photo_id):
@@ -736,10 +758,10 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                    **fields, 'location_id': str(uuid.UUID(location_id)), 'reason': reason_text(reason)}
         return await client.write_photos('create_item', photos, payload, request_key, '/api/agent/items')
 
-    @tool(annotations=ADD, description='核对指定候选入库；candidate_ids 只选本次要入库的条目；changes 可按候选 id 提供字段修正。' + RULES + RETRY)
+    @tool(annotations=ADD, description='核对指定候选入库；candidate_ids 只选本次要入库的条目；changes 可按候选 id 提供字段修正；用户明确确认同款另一件时，可用 separate_candidate_ids 允许复用已关联照片。' + RULES + RETRY)
     def commit_candidates(batch_id: str, candidate_ids: list[str], reason: str,
                           changes: dict[str, dict] | None = None, identity_verified: bool = False,
-                          request_key: str = '') -> dict:
+                          request_key: str = '', separate_candidate_ids: list[str] | None = None) -> dict:
         batch_id = str(uuid.UUID(batch_id))
         if not candidate_ids or len(set(candidate_ids)) != len(candidate_ids):
             raise InventoryError('请选择不重复的候选编号')
@@ -759,8 +781,10 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 if row['selected']:
                     checked_fields({k: row[k] for k in ITEM_FIELDS}, identity_verified)
             return 'POST', f'/api/agent/batches/{batch_id}/commit', {
-                'version': batch['version'], 'candidate_ids': candidate_ids, 'changes': changes, 'reason': reason}
-        return client.write('commit_candidates', [batch_id, candidate_ids, changes, reason], request_key, prepare)
+                'version': batch['version'], 'candidate_ids': candidate_ids, 'changes': changes, 'reason': reason,
+                **({'separate_candidate_ids': separate_candidate_ids} if separate_candidate_ids else {})}
+        return client.write('commit_candidates', [batch_id, candidate_ids, changes, reason] +
+                            ([separate_candidate_ids] if separate_candidate_ids else []), request_key, prepare)
 
     @tool(annotations=WRITE, description='提交候选修改意见，由后台 AI 重新整理；数量与身份规则保持不变。' + RETRY)
     def request_reorganize(batch_id: str, candidate_ids: list[str], opinion: str, request_key: str = '') -> dict:
@@ -867,12 +891,18 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
         return client.write('set_item_attributes', [item_id, document, reason], request_key, prepare)
 
-    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。entity=attributes 时 history_id 取自属性历史，只恢复属性文档，不修改物品字段。物品、位置和属性撤销都必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
+    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。entity=attributes 时 history_id 取自属性历史，只恢复属性文档，不修改物品字段。entity=candidate_merge 时 item_id 填 merge_id，history_id 填 0，原子恢复物品、属性和候选。撤销必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
     def revert_change(item_id: str, history_id: int, reason: str, request_key: str,
-                      entity: Literal['item', 'location', 'attributes'] = 'item') -> dict:
+                      entity: Literal['item', 'location', 'attributes', 'candidate_merge'] = 'item') -> dict:
         require_request_key(request_key)
         item_id = str(uuid.UUID(item_id))
         reason = reason_text(reason)
+        if entity == 'candidate_merge':
+            def prepare_merge(op):
+                record = client.json('GET', f'/api/candidate-merges/{item_id}')
+                return 'POST', f'/api/agent/candidate-merges/{item_id}/revert', {
+                    'version': record['version'], 'reason': reason}
+            return client.write('revert_candidate_merge', [item_id, reason], request_key, prepare_merge)
         if entity == 'attributes':
             def prepare_attributes(op):
                 current = client.json('GET', f'/api/items/{item_id}/attributes')
