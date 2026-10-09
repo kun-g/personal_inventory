@@ -179,6 +179,42 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `.venv/bin/python -m pytest -q`：112 项通过；`node --test tests/*.test.cjs`：14 项通过；`tests/browser_batch.py`、`tests/browser_smoke.py` 均通过。模型单元测试使用假识别器；写入和浏览器测试只用临时数据库、合成照片。本轮未执行真实照片识别。
 - worktree 快照重新运行不带/带确认文件的只读预览：43 条；自动建议改值 38 条、需确认 25 条；带文件后建议改值 40 条，其中 39 条可写、1 条待定，用户确认 25 条，实际写入 0，失败 0。预览前后数据库逻辑摘要一致。未对 worktree 快照或主 checkout 执行 `--apply`，确认文件和预览仍仅在忽略目录；完整清单更新在 PR 描述。“待识别物品”仍待用户决定，既有批次草稿不处理。
 
+
+
+## 2026-10-09 Issue #3 云端照片识别
+
+- `vision_json` 已切换 Anthropic Messages API，经 `https://api.concertcalendar.cloud` 调用 `claude-sonnet-5-5`；支持 `INVENTORY_VISION_MODEL`。地址和密钥仅读取应用专用变量，不再读取 opencode 配置或 `ANTHROPIC_*`。单件、批量、反馈三条路径保留原提示词、JSON 结构与长度校验，只发送预览图。
+- `.venv/bin/python -m pytest -q`：133 项通过；`node --test tests/*.test.cjs`：14 项通过。新增假 HTTP 测试覆盖认证头、默认/覆盖配置、通用变量隔离、多文本块及代码围栏解析、缺少密钥、HTTP 401/429/503、超时、无效响应。pytest 默认阻止未替换的 HTTP 请求，并清除应用专用模型变量。
+- 三条任务路径使用带 EXIF 方向的合成图验证：2400×1200 原图变为 800×1600 JPEG 预览，发出的 base64 解码后与预览字节完全一致。缺少密钥时单件和反馈任务失败、批量沿用三次重试后失败；库存、照片、原候选与修改意见保留。
+- `tests/browser_smoke.py` 和 `tests/browser_batch.py` 均通过，使用临时数据库、合成照片和假识别器。日志为本地忽略文件 `artifacts/issue3-browser-smoke.log`、`artifacts/issue3-browser-batch.log`。
+- `zsh -n start.command scripts/worktree_setup.sh` 通过。在临时目录用假 `op` 和假 Python 检查无引用文件时直接启动、有文件时 `op run --env-file` 注入、worktree 端口及 `--reload` 传递、缺少 `op` 时明确失败；setup 验证引用文件复制、已有配置不覆盖及带空格路径。
+- 真实 API 仅调用一次：2026-10-09 02:18:48（Asia/Singapore），通过 `op run --env-file .inventory.secrets.env` 执行 `vision_json`。输入为 Pillow 合成的 640×480 白底蓝色正方形，经 `render_preview` 转为 JPEG；模型 `claude-sonnet-5-5` 用时 1.52 秒，返回 `{"background_color":"white","shape":"square","shape_color":"blue"}`，JSON 校验成功。结果仅验证调用链路，不评估库存识别效果；记录在本地忽略文件 `artifacts/issue3-live-result.json`。
+- 未读取或发送库存照片，未连接 `127.0.0.1:8765`，未改动真实库存。`.inventory.secrets.env` 仅含指定 `op://` 引用且已确认被 Git 忽略；解密后的密钥没有写入文件、日志或提交。
+
+
+## 2026-10-09 PR #10 评审修订
+
+以下更新上一节中的批量错误重试规则和发送内容说明；原合成图片实测记录保留，本轮没有再次调用真实 API。
+
+- 清单 1–3：识别等待态、旧录入侧栏和详情固定说明均改为云端预览识别；新增前端断言，禁止 `static/` 出现旧的本机模型文案。通过禁用重定向的 urllib opener 拒绝所有 3xx，不把密钥带到第二个地址；README、设计和交互决策文档写明可配置的默认代理，以及重新整理会发送修改意见、完整候选 JSON（名称、型号、类别、备注、位置/照片标识、反馈历史等）。候选裁剪按评审约定留到后续，不改提示词或接口。
+- 清单 4–7：远程地址只接受 HTTPS，HTTP 仅限 localhost/127.0.0.1/::1；读取照片前完成地址校验。关闭 HTTPError 响应，统一处理 OSError/HTTPException（包括连接重置、SSL 和不完整读取）。图片 base64 合计限制为 20 MiB。配置、重定向、体积和永久 HTTP 4xx 错误不可自动重试；408/429/5xx 与连接错误保持最多三次尝试。`batches.py` 本轮只改一行重试判断。
+- 清单 8–9：缺少 `op` 时先报错并等待回车，不先打印访问地址；复制引用文件前检查目标 Git 忽略规则，不忽略则警告跳过，复制使用 `cp -p`。临时目录的假 `op`/Python 验证了未忽略时不复制、忽略后复制且保留 0600、保留既有文件、缺少 CLI 的输出顺序与回车退出、直接启动和注入路径的端口/参数。
+- `.venv/bin/python -m pytest -q`：188 项通过；`node --test tests/`：15 项通过。新增测试在真实 urllib 重定向处理链下替换底层响应，覆盖跨主机、HTTPS→HTTP 和同主机的 3xx，均只有一次请求且关闭响应；还覆盖协议、base64 总量边界、读取失败、HTTP 重试分类和批量手动恢复。pytest 拦截 `_open` 及底层 HTTP 连接，意外外连会使测试失败。
+- 两个浏览器脚本均通过（隔离临时库、假识别器）。旧版 smoke 首次在二维码图片可见但尚未完成加载时失败，补充等待 `img.complete` 后重跑通过，仍保留 naturalWidth 验证；未改产品二维码逻辑。日志保留在 `artifacts/fix10-browser-smoke.log`、`artifacts/fix10-browser-smoke-retry.log` 与 `artifacts/fix10-browser-batch.log`。
+- 已合并最新 `origin/main`（b983815）；shell 语法检查、`git diff --check` 通过。9 项清单均已处理，没有因 PR #9 跳过的项目。本轮没有使用真实库存照片、修改真实库存或连接 127.0.0.1:8765。
+
+
+## 2026-10-09 PR #10 第二轮先行修复（等待 #9）
+
+按用户要求，本次仅处理 `artifacts/fix10-r2.md` 第 2、3、4、6 项。第 1 项（收集/重新整理云端提示与说明字段披露）和第 5 项（批量预览缺失处理）等待用户通知 #9 已合并后，再合并 origin/main 补做；本次没有合并 main，未改 `batches.py` 或相关前端文件，第二轮尚未完成。
+
+- 第 2 项采用文案修复：20 MiB 超限后提示手动整理或分成较小批次重新收集，不再让用户直接重试固定照片集。新增集成测试验证超限后只尝试一次，照片保留且可转手动核对。建批阶段的体积预估会涉及 #9/#7 的 create 段，本次不增加该可选行为。
+- 第 3 项读取并校验 URL 端口，拒绝 userinfo、query、fragment（包括空的 `?` / `#`）及内部空白；非法配置在读图前失败且不可自动重试。直接抛出或由 URLError 包装的证书校验失败均不可重试，DNS 失败保持可重试，错误不包含原始证书或地址细节。
+- 第 4 项给 urllib opener 显式配置 `ProxyHandler({})`，不采用环境/系统 HTTP 代理。测试替换底层响应并强制配置代理，验证 loopback HTTP 和远程 HTTPS 仍连接原地址；既有拒绝重定向测试继续通过。
+- 第 6 项在复制密钥引用文件后强制 chmod 600。临时 Git 仓库验证源权限为 0644 或 0600 时新副本均为 0600，源文件权限不变，目标已有配置不覆盖。
+- `.venv/bin/python -m pytest -q`：206 项通过；`node --test tests/`：15 项通过；shell 语法检查及 `git diff --check` 通过。本次没有前端改动，沿用上一轮浏览器验证，未重复运行浏览器脚本。
+- 所有 HTTP 验证均使用假响应，未调用真实 API，未连接 127.0.0.1:8765，未读取或修改真实库存。
+
 ## #6 收集照片附加说明（2026-10-09）
 
 `POST /api/batches` 保存可选 `note` 和 `photo_notes` 原文，旧批次自动补空字段。每段最多 1,000 字，整批说明与所有单张说明合计最多 3,000 字，确保每条候选的模型备注（最多 1,000 字）加原文及标签仍在库存备注 5,000 字上限内。批次编号或同一组照片重试时校验说明：相同返回已有批次，不同返回 409，避免吞掉新说明。未传说明时沿用原识别提示词和候选行为。
@@ -240,3 +276,15 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `git diff --check`、`git merge-tree --write-tree origin/main HEAD`：通过。
 
 继续使用临时数据目录、合成照片、假识别器和随机本机端口，未连接 `127.0.0.1:8765`。提示词及模型调用方式本轮未改。
+
+
+## 2026-10-09 PR #10 第二轮完成（合并 #9 后）
+
+收到用户通知后，合并包含 PR #9 的 `origin/main`（99add0f），合并提交为 e92eb3f。唯一冲突是 `docs/validation.md` 两边追加记录，已全部保留。合并后先验证基线：232 项 Python、26 项 JavaScript 测试通过；以下补齐先前等待的第 1、5 项，第二轮 6 项现已全部处理。
+
+- 第 1 项：收集页明确“保存后会把照片预览和填写的说明发送到云端识别”；重新整理表单明确“修改意见和所选建议会发送到云端模型”。README 与设计文档补充整批说明、单张说明的外发披露，并按 #9 的当前行为描述候选信息（候选备注中的重复说明原文块会由 #9 的既有逻辑移除）。前端单测和实际浏览器分别检查两个入口的提示。
+- 第 5 项：批量遇到 FileNotFoundError/预览缺失时立即失败，不再自动重试三次；单件、批量及反馈路径共用“原照片已保存，但预览生成失败。请先重试生成预览或补选照片，再识别。”提示。保留原文件、库存、候选、意见和说明，仍可转手动整理。
+- 本次 `batches.py` 只扩展既有一行重试条件；#9 的说明提示词、说明清洗/保留逻辑和建批接口原样保留，调用仍为 `vision_json(paths, prompt, 5000)`。原三路径假 HTTP 集成测试补入整批/单张说明，验证批量与反馈两次请求都只附加一次说明，并保持照片序号映射、JPEG 预览字节和 token 参数。
+- `.venv/bin/python -m pytest -q`：235 passed；`node --test tests/`：28 passed。新增测试覆盖预览任务失败、已生成预览被移除、预览处理中继续等待、单件/批量错误一致且批量只尝试一次、原文件/说明/库存保留、手动核对、反馈失败保留候选与意见。
+- `tests/browser_batch.py`、`tests/browser_smoke.py` 均通过，前者同时覆盖 #9 的草稿/说明冲突恢复和新增云端告知。日志在 `artifacts/fix10-r2-browser-batch.log` 与 `artifacts/fix10-r2-browser-smoke.log`；均使用临时数据库、合成图片、假识别器及随机本机端口。
+- shell 语法检查、`git diff --check` 通过。完成前再次获取 origin/main，仍为 99add0f。第二轮没有调用真实 API、未连接 127.0.0.1:8765、未使用或修改真实库存；首轮的单张合成图片真实调用记录仍作为历史链路验证。

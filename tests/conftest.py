@@ -1,0 +1,25 @@
+"""Unit tests must never send inventory images or credentials to a real API."""
+import urllib.request
+import http.client
+
+import pytest
+import recognition
+
+
+@pytest.fixture(autouse=True)
+def isolated_vision_http(monkeypatch):
+    for name in ('INVENTORY_ANTHROPIC_API_KEY', 'INVENTORY_ANTHROPIC_BASE_URL', 'INVENTORY_VISION_MODEL'):
+        monkeypatch.delenv(name, raising=False)
+    unexpected = []
+
+    def blocked(*args, **kwargs):
+        unexpected.append(True)
+        raise AssertionError('Tests must supply a fake HTTP response')
+
+    monkeypatch.setattr(urllib.request, 'urlopen', blocked)
+    original_open = recognition._open
+    monkeypatch.setattr(recognition, '_open', blocked)
+    monkeypatch.setattr(http.client.HTTPConnection, 'connect', blocked)
+    monkeypatch.setattr(http.client.HTTPSConnection, 'connect', blocked)
+    yield original_open
+    assert not unexpected, 'A test attempted an unmocked HTTP request'

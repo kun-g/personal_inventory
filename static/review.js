@@ -91,7 +91,7 @@ async function commitReviews(entries){
 }
 function openFeedback(b,ids,opinion=''){
  reviewFocus={b,ids};reviewStatus('');
- $('review-detail').innerHTML=`<h3>让 AI 重新整理</h3><p class="muted">说明哪里不对、希望怎样分类、合并或拆分。原照片与修改意见都会保留，新结果仍需你核对。</p><form id="feedback-form"><label>修改意见<textarea id="feedback-opinion" required maxlength="2000" placeholder="例如：这两张是同一件物品的正反面，请合并。">${escapeHTML(opinion)}</textarea></label><button class="primary full">提交意见并重新整理</button></form>`;
+ $('review-detail').innerHTML=`<h3>让 AI 重新整理</h3><p class="muted">说明哪里不对、希望怎样分类、合并或拆分。原照片与修改意见都会保留，新结果仍需你核对。</p><form id="feedback-form"><label>修改意见<textarea id="feedback-opinion" required maxlength="2000" placeholder="例如：这两张是同一件物品的正反面，请合并。">${escapeHTML(opinion)}</textarea></label><p class="muted small">修改意见和所选建议会发送到云端模型。</p><button class="primary full">提交意见并重新整理</button></form>`;
  const operation=uid();
  $('feedback-form').onsubmit=async e=>{e.preventDefault();if(reviewSaving)return;const opinion=$('feedback-opinion').value.trim();if(!opinion)return;reviewSaving=true;e.submitter.disabled=true;reviewStatus('正在保存修改意见…');try{
   await api('/api/batches/'+b.id+'/feedback',{method:'POST',body:{version:b.version,candidate_ids:ids,opinion,operation_id:operation}});
