@@ -10,7 +10,7 @@ async function loadRecognition(id){
   $('recognize').disabled=pending||!editItem.photos.length;
   $('recognize').textContent=job?'重新识别 / 重试':'识别照片';
   if(!job){$('recognition-result').textContent='尚未识别，点击下方按钮开始。';return;}
-  if(pending){$('recognition-result').textContent=job.status==='queued'?'等待本机模型…':'本机模型正在看照片，首次加载可能需要几分钟。';recognitionTimer=setTimeout(()=>loadRecognition(id),3000);return;}
+  if(pending){$('recognition-result').textContent=job.status==='queued'?'等待云端识别…':'云端模型正在识别照片预览…';recognitionTimer=setTimeout(()=>loadRecognition(id),3000);return;}
   if(job.status==='failed'){$('recognition-result').textContent=job.error;return;}
   const c=job.candidate,stale=job.version!==editItem.version;
   $('recognition-result').innerHTML=`<p><strong>${escapeHTML(c.name)}</strong> · ${escapeHTML(c.category)}</p><p>型号：${escapeHTML(c.model||'无法确认')}</p><p>把握：${{low:'低',medium:'中',high:'高'}[c.confidence]}（模型自评）</p><p>依据：${escapeHTML(c.evidence)}</p><p>可能用途：${escapeHTML(c.uses)}</p><p>需核对：${escapeHTML(c.uncertainty)}</p><p class="small muted">${stale?'物品已修改，请重新识别以获取当前版本建议。':'填入只修改下方表单，检查后点击「保存修改」才会写入库存。数量、位置和实物状态保持原值。'}</p>`;

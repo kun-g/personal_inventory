@@ -119,15 +119,19 @@ def test_agent_commit_atomic_rollback_and_version(app, client, location):
     assert len(client.get('/api/items').json) == 1
 
 
-def test_agent_recognition_receipt(app, client, location):
+def test_agent_recognition_receipt(app, client, location, monkeypatch):
+    monkeypatch.setenv('INVENTORY_VISION_MODEL', 'test-agent-vision-model')
     data = {**payload(client, location), 'identity': 'confirmed'}
     client.post('/api/items', json=data, headers=H)
     args = {'operation_id': uid(), 'reason': '[agent] 识别'}
     path = f"/api/agent/items/{data['id']}/recognition"
     result = client.post(path, json=args, headers=H)
     assert result.status_code == 202
+    assert result.json['model'] == 'test-agent-vision-model'
     app.config['RECOGNIZER'] = lambda paths: {'name': '测试器件'}
     assert app.run_recognition_job()
+    current = client.get(f"/api/items/{data['id']}/recognition").json
+    assert current['status'] == 'ready' and current['model'] == 'test-agent-vision-model'
     assert client.post(path, json=args, headers=H).json == result.json
     assert client.post(path, json={**args, 'reason': '另一个操作'}, headers=H).status_code == 409
     assert client.post(path, json={**args, 'operation_id': uid()}, headers=H).json['id'] == result.json['id']

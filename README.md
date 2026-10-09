@@ -55,7 +55,7 @@ uv pip install --python .venv/bin/python -r requirements.lock.txt
 
 导入先预览再执行；空位置进入未定位，所有历史条目待复核。原文件只读，完整原文保存在本地数据库，不会被后续重复导入覆盖。恢复只允许写入全新目录。备份包含原照片、预览图及一致数据库快照，不包含访问口令和会话密钥；恢复后首次运行会生成新口令。
 
-数据目录默认权限为仅当前系统用户访问，且被 Git 忽略。上传照片保留原文件，预览图自动缩小并校正方向。照片识别使用本机 oMLX，不发送到云端。
+数据目录默认权限为仅当前系统用户访问，且被 Git 忽略。上传照片保留原文件，预览图自动缩小并校正方向。照片识别默认经代理 `https://api.concertcalendar.cloud`（可由 `INVENTORY_ANTHROPIC_BASE_URL` 更改）发给云端 Claude；图片使用预览图，不发送原图。重新整理还会发送修改意见与所选候选信息，详见下方“云端 AI 识别”。
 
 ## 分类与存量归一
 
@@ -89,11 +89,38 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 
 实现参考：[Flask 文件上传](https://flask.palletsprojects.com/en/stable/patterns/fileuploads/)、[MDN IndexedDB](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API)。
 
-## 本机 AI 识别
+## 云端 AI 识别
 
 新登记且身份为“待确认”的物品自动排队识别；旧记录在“找东西 → 点开物品 → 识别照片”手动启动。候选包含名称、类别、可读型号、证据、可能用途及不确定点。点击“填入编辑表单”，核对后“保存修改”；需要时手动将身份改为“已人工确认”。不会自动更改数量、位置、可用状态或拆分混装物品。
 
-依赖本机 oMLX 模型 `Qwen3-VL-30B-A3B-Instruct-MLX-4bit`。运行时读取 `~/.config/opencode/opencode.json` 的 `provider.omlx.options` 地址与凭证，仅允许 localhost/127.0.0.1/::1。凭证不复制进项目。首次加载可能较慢；失败显示重试入口，不影响库存保存。任务持久化到 SQLite，服务重启后继续排队；使用方向校正的预览图。
+单件识别、批量整理和按修改意见重新整理共用 Anthropic Messages API（`POST /v1/messages`），默认模型为 `claude-sonnet-5-5`。图片发送已缩小、方向校正的 JPEG 预览，不发原图；请求还包含识别提示词，以及填写的整批说明、单张说明（如有）。默认经代理 `https://api.concertcalendar.cloud`（可由 `INVENTORY_ANTHROPIC_BASE_URL` 更改）发给云端 Claude。按修改意见重新整理时，还会发送修改意见和所选候选信息，包括名称、型号、类别、备注、数量等字段，以及位置/照片标识和反馈历史。
+
+识别失败不影响库存保存；任务持久化到 SQLite，服务重启后继续排队。预览缺失、缺少密钥、无效地址、证书校验失败、重定向、不可重试的 HTTP 4xx 或图片总量过大时直接标记失败，可修正后手动重试；连接失败、超时、HTTP 408/429/5xx 等临时错误沿用批量最多三次尝试。发送前限制所有图片 base64 数据合计不超过 20 MiB；超过上限的批次可转为手动整理，或分成较小批次重新收集，直接重试原批次不会减少发送量。
+
+配置使用应用专用环境变量：
+
+| 变量 | 用途 |
+| --- | --- |
+| `INVENTORY_ANTHROPIC_BASE_URL` | API 根地址，默认 `https://api.concertcalendar.cloud`，不包含 `/v1/messages`；远程地址必须为 HTTPS，HTTP 仅限 localhost/127.0.0.1/::1 本机调试；不跟随重定向 |
+| `INVENTORY_ANTHROPIC_API_KEY` | 必填，启动时从 1Password 注入 |
+| `INVENTORY_VISION_MODEL` | 可选，覆盖默认模型 `claude-sonnet-5-5` |
+
+API 根地址需有有效端口（如有），不能包含用户信息、查询参数或片段。请求不使用环境或系统配置的 HTTP/HTTPS 代理，仅连接 `INVENTORY_ANTHROPIC_BASE_URL` 指定的服务，避免本机 HTTP 调试请求绕经外部代理。
+
+不读取 shell 中的 `ANTHROPIC_*` 变量，也不读取 opencode 配置。安装并登录 1Password CLI（`op`）后，在项目根目录创建被 Git 忽略的 `.inventory.secrets.env`，内容只写密钥引用，不写实际密钥：
+
+```dotenv
+INVENTORY_ANTHROPIC_API_KEY="op://Shared with Grok Bot/CPA/credential"
+```
+
+`start.command` 检测到该文件时通过 `op run --env-file .inventory.secrets.env` 注入密钥；`start-dev.command` 也沿用此流程。文件不存在时使用已有的应用专用环境变量启动；缺少密钥时识别任务显示明确提示，仍可保存和手动整理。引用文件存在但 `op` 不可用或解密失败时，启动器会报错退出。
+
+直接运行也需显式注入，并为 worktree 指定它自己的端口（见 `.inventory.env`）：
+
+```sh
+source .inventory.env
+op run --env-file .inventory.secrets.env -- .venv/bin/python app.py --port "$INVENTORY_PORT"
+```
 
 物品详情支持“补拍照片”“从相册添加”和右上角 × 删除照片，每条最多 8 张。增删随“保存修改”一起提交，关闭详情会放弃未保存的照片变更；上传失败时保持详情打开可重试。可删除全部照片，之后仍可补充。删除的是当前物品的照片关联，历史记录与原文件保留。变更照片后先保存，再点击识别更新后的照片。
 
@@ -103,7 +130,7 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 
 ## 批量整理（试用版）
 
-底部“批量”入口：选择统一存放位置，一次选最多 20 张照片或连续补拍，点击“保存照片并开始整理”。原文件和批次草稿先保存，预览和本机 AI 按照片后台处理；候选不计入库存。进度显示已处理照片数，可停止等待转为手动整理。
+底部“批量”入口：选择统一存放位置，一次选最多 20 张照片或连续补拍，点击“保存照片并开始整理”。原文件和批次草稿先保存，预览生成和云端 AI 整理在后台执行；候选不计入库存。进度显示已处理照片数，可停止等待转为手动整理。
 
 候选可改名称、型号、类别、位置、数量精度、单位和备注；数量默认未知，身份默认待核对，默认不勾选。相同物品的不同角度可勾选合并（最多 8 张来源照片），数量重置为未知以避免重复计数。可“再拆一条”或删除误识别候选。候选共享原照片，暂不自动裁切定位，也不自动跨照片去重。
 
@@ -116,6 +143,8 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 ## 并行 worktree
 
 通过 Orca 创建 worktree 时，`orca.yaml` 的 setup 钩子运行 `scripts/worktree_setup.sh`：从主 checkout 写时复制一份 `data/` 快照，软链接 `.venv`，并在被 Git 忽略的 `.inventory.env` 中分配一个固定端口（从 8766 起，跳过其他 worktree 已认领或正在监听的端口）。`start.command` 读取该端口，主 checkout 仍为 8765。快照不会与主干同步，需要刷新时删除 worktree 内的 `data/` 后重新运行脚本。不用 Orca 时可手动执行 `scripts/worktree_setup.sh <主 checkout> <worktree>`。
+
+setup 钩子还会复制主 checkout 的 `.inventory.secrets.env`（仅包含 `op://` 引用），新副本权限固定为 `0600`；只在目标 worktree 已将该文件加入 Git 忽略规则时复制，否则提示并跳过。目标已有文件时保留原配置，不复制或落盘解密后的密钥。自动测试使用临时数据目录和假的 HTTP 响应，不调用真实模型；云端连通性实测应单独通过 `op run` 发送合成图片，不使用库存照片。
 
 ## MCP（M1：本机 stdio）
 
