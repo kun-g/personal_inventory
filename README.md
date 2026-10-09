@@ -7,7 +7,7 @@
 - 统一照片收集、后台按实物归组、紧凑待整理清单，核对后入库。
 - 填写修改意见重新识别，保留意见和来源；关闭详情后继续留在待整理。
 - 手机相机与相册上传，多张照片，精确、估计、未知数量。
-- 分层位置、位置改名、可打印二维码，用手机系统相机打开位置内容。
+- 分层位置、编辑层级与短编号、归档和空位置删除、可打印二维码，用手机系统相机打开位置内容。
 - IndexedDB 草稿恢复与持久上传队列，重试和并发提交不重复入库。
 - 名称、型号、类别、位置与备注搜索；手动确认身份和实物状态。
 - 编辑、整条记录移动与数量修正，版本冲突保护和修改历史。
@@ -218,6 +218,7 @@ orca terminal create --worktree current --command 'codex' --json
 | `create_item`、`commit_candidates` | 直接新建库存；核对选中候选并原子入库 |
 | `collect_photos`、`request_reorganize` | 收集照片进入后台整理；提交候选修改意见 |
 | `create_location`、`start_recognition` | 创建位置；触发单件识别，复用已有排队、运行或完成任务 |
+| `update_location`、`delete_location`、`archive_location` | 编辑、删除空位置、归档/取消归档；返回位置撤销参数 |
 
 stdio 下，`create_item` 的 `photos` 接受 `[{"path":"/绝对路径/照片.jpg"}]`、`[{"url":"https://…"}]`、`[{"base64":"…"}]` 或 `[{"photo_id":"<sha256>.preview.jpg"}]`，每张只提供一种来源；最多 8 张，单张 20 MiB。`collect_photos` 用相同结构，最多 20 张。HTTP 下默认仅接受 base64 和 URL 来源；只有显式设置非空 `INVENTORY_PHOTO_DIRS` 才接受白名单内的 path，不接受 photo_id 来源。
 
@@ -235,9 +236,9 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 
 写工具自动读取所需的最新版本、生成稳定 `operation_id`，库存新建、修改、候选入库、撤销的 history 原因均带 `[agent]`。相同服务地址与调用参数默认视为同一操作：本机路径使用路径字符串与文件内容 SHA-256，同一路径换了照片会生成新操作，同一内容重放；base64 使用解码后字节的 SHA-256。URL 使用原始字符串，**同一 URL 换了内容需要新的 `request_key`**。`create_item` 和 `collect_photos` 先读取本机内容摘要/解码 base64，再查询持久回执；命中时跳过 URL 下载和全部上传。收集回执也保留后端按照片去重到其他批次的结果。服务端回执支持丢失响应和 MCP 重启后的重试。若有意再次执行同样的修改，传新的 `request_key`；发生 409 版本冲突时先重新查看。
 
-使用持久操作回执的工具以 `replayed: true` 标记历史回执（包括并发重叠后由服务端返回的回执），不代表本次刚写入或仍然生效；正常写入返回 `replayed: false`。`start_recognition` 重放另附 `current_job`，表示物品最新识别任务（可能是后续任务）；其他当前状态用 `get_item` 或 `list_review_queue` 查询。位置复用稳定 id，重新整理复用反馈 id。`revert_change` 会覆盖目标历史之后的字段修改，并新增历史；撤销 agent 新建或候选入库时标记 `disposed`，不物理删除物品或照片。
+使用持久操作回执的工具以 `replayed: true` 标记历史回执（包括并发重叠后由服务端返回的回执），不代表本次刚写入或仍然生效；正常写入返回 `replayed: false`。`start_recognition` 重放另附 `current_job`，表示物品最新识别任务（可能是后续任务）；其他当前状态用 `get_item` 或 `list_review_queue` 查询。位置复用稳定 id，重新整理复用反馈 id。`revert_change` 撤销物品或位置都必须提供非空 `request_key`，每次新的撤销使用新值、重试复用原值；它会覆盖目标历史之后的字段修改，并新增历史。撤销 agent 新建或候选入库时标记 `disposed`，不物理删除物品或照片。
 
-`create_location`、`collect_photos`、`start_recognition` 不写入物品 history；请求中的 `[agent]` 原因不构成物品历史审计。持久化这几类操作的完整审计留待独立 issue，MCP 本轮不新增审计表结构。`request_reorganize` 的意见保存在批次反馈中。
+`create_location`、`collect_photos`、`start_recognition` 不写入物品 history；请求中的 `[agent]` 原因不构成物品历史审计。`request_reorganize` 的意见保存在批次反馈中。位置编辑、归档、删除和撤销写入独立 `location_history`，见下方位置管理。
 
 全部工具有 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`。可自动允许 5 个只读工具，写工具是否自动允许由用户决定。Claude Code 可在项目 `.claude/settings.local.json` 中合并以下名单：
 
@@ -254,6 +255,26 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 支持工具审批配置的 Codex 版本可在 `[mcp_servers.inventory-local]` 下设置 `default_tools_approval_mode = "writes"`，使只读工具自动允许、写工具询问；逐工具覆盖见官方 MCP 文档。`enabled_tools` 只控制工具是否暴露，并不表示自动批准。Orca 终端中的会话沿用该客户端权限设置。
 
 验证命令：`.venv/bin/python -m pytest -q` 和 `node --test tests/`。`tests/test_inventory_mcp.py` 使用临时目录、随机端口和固定假识别器，通过真实 stdio 子进程验证完整收集、核对、撤销、重试流程；不依赖实时模型，也不访问 8765。
+
+## 位置管理（#29）
+
+位置页的「编辑 / 管理」可修改名称、唯一短编号与上级位置，或归档、取消归档、删除空位置。移动到自己或子孙位置会被拒绝；二维码始终使用同一位置 ID。归档仅作用于当前位置，不递归子位置；新建物品和收集照片的位置选择隐藏归档位置，查询、已有物品编辑和待整理仍可显示原位置。草稿和上传队列已选择的归档位置保留并标注「已归档」；已删除位置保留提示，队列收到位置不存在错误后可「改选位置后重试」，保留本机照片与已上传照片。原有物品和批次 API 仍接受明确指定的归档位置，避免破坏既有草稿和客户端。MCP create_item 和 collect_photos 采用结果警告方案：归档位置的成功结果（含重试）附 warnings，代码为 location_archived，请核对位置；写入后查询位置失败或超时则附 location_status_unknown「无法确认位置状态」警告，仍返回成功与原操作回执。
+
+删除要求没有任何物品（含已处理物品）、物品历史、子位置、其他位置历史中的上级引用或批次引用（含候选与反馈快照）；失败返回 HTTP 409、`code=location_not_empty`、`counts: {items, children, batches, history, location_history}` 和非零 `reasons`，提示改用归档。history 和 location_history 分别按物品历史的位置引用与其他位置历史的 parent_id 引用计数，一行 before/after 都引用时计一次，保证移走物品或子位置后仍可直接撤销移动；子位置已删除，其历史引用仍计入。删除保留审计快照；短编号可被新位置使用，原位置 ID 只能通过撤销恢复。MCP create_location 重建已删除位置需新的 request_key，或先撤销删除以保留原 ID。
+
+系统位置「未定位」「随身 / 在用」不能删除、归档或修改短编号，可以改显示名称。身份仅由两个固定 ID 决定，返回 `system_type=unlocated/carry`，未定位筛选按此字段判断；普通位置的名称、编号与历史快照不能赋予系统身份。启动迁移在写事务中补建这两个固定 ID 的位置；POST 创建接口禁止使用这两个保留 ID。若 UNLOCATED 或 CARRY 编号已被普通位置占用，仅记录迁移警告，需改普通位置编号后重启，不自动合并。启动时发现系统位置已归档，会取消归档、递增版本并记录 location_history；重复启动不再改变版本或追加历史。
+
+以下新增写接口都要求 `version`、UUID `operation_id` 和非空 `reason`；结果附 `history_id`，版本逐次递增（包括删除和恢复）。相同编号和请求返回原回执，重复编号用于不同请求返回 409。`GET /api/locations` 增加 `version`、`archived`、`is_system` 和 `system_type`；原 PATCH 仍只需 `name`、返回 `{ok:true}`，同时递增版本并记录改名，避免覆盖新客户端的编辑。
+
+| 方法 / 路径 | 额外字段 / 行为 |
+| --- | --- |
+| PUT `/api/locations/:id` | 只传要改的 `name`、`code`、`parent_id`；`parent_id: null` 移到顶层 |
+| POST `/api/locations/:id/archive` | `archived: true/false` |
+| DELETE `/api/locations/:id` | 成功返回 `id`、`deleted: true`、递增的 `version` 和 `history_id` |
+| GET `/api/locations/:id/history` | 按新到旧返回位置历史，删除后仍可读取 |
+| POST `/api/locations/:id/revert` | `history_id`；恢复该条历史的 before 快照，仍校验短编号、父位置和环；删除后先撤销最近的删除 |
+
+MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delete_location(location_id, reason, request_key)`、`archive_location(location_id, reason, request_key, archived=true)`，均要求非空 `request_key`，自动取版本、持久重试并添加 `[agent]` 原因。结果的 `undo.arguments` 可传给 `revert_change` 并补 `reason` 和新的 `request_key`；`entity="location"` 时，其兼容参数 `item_id` 填位置 ID，默认仍撤销物品。每次新的位置编辑、归档、取消归档、删除或撤销都使用新 request_key，同一次动作的网络重试复用原值；即使原因相同，也不能将上次动作的键用于下一次状态切换。前端以当前版本和请求内容区分新动作。撤销后缀超过原因长度时截断原因为后缀留位，不拒绝合法撤销。撤销会覆盖目标历史之后的字段修改；父位置已删除或短编号被占用时先解决冲突再恢复。新增工具是写工具，沿用 stdio 客户端审批和 HTTP bearer / Host / Origin 权限规则。
 
 ## 物品展示图（#18）
 

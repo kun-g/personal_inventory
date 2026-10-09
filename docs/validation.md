@@ -434,3 +434,37 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - 重新获取并合并 `origin/main`（`4306212`，含 PR #25），返回 Already up to date；已有合并提交为 `e0e5598`。
 - `.venv/bin/python -m pytest -q`：**620 passed，1 skipped**；`node --test tests/`：**28 passed**；`git diff --check` 通过。新增 37 个回归覆盖两项阻塞、迁移、并发上传、MCP 两种来源、各写入路径的拒绝和事务无副作用，以及上述队列建议。
 - 本轮仅临时数据库、合成图片、假抠图器和受控 HTTP，未连接 127.0.0.1:8765，未使用 worktree 库存快照或真实云端模型；真实 Vision 用例默认跳过。
+
+## 2026-10-09 Issue #29：位置管理
+
+- 新增位置 PUT 编辑、archive 归档/取消归档、DELETE 空位置删除、history 和 revert；版本、环检测、唯一短编号、持久操作回执与位置历史在同一写事务内处理。旧 PATCH 仍接受仅 name 并返回 `{ok:true}`，递增版本与记录历史；二维码继续用稳定 ID。
+- 删除错误带 `code`、原因和物品/子位置/引用批次数量，检查批次位置、候选及反馈快照；两个系统位置改名改编号后仍不能删。删除保存历史快照，恢复使用原 ID、递增版本并重新检查父位置、环和短编号；原创建接口及 Obsidian 导入不能重用已删除的 ID。
+- MCP 增加 update_location、delete_location、archive_location，原因带 `[agent]`；返回 undo 参数，复用 revert_change 的 `entity=location` 撤销。原物品撤销参数与操作编号保持兼容；HTTP bearer、Host/Origin 校验和写工具标记沿用 #24。
+- 前端位置页增加管理弹窗，支持编辑、归档/取消归档和删除；版本冲突保留输入，网络失败重试复用操作编号。收集与单件新建位置选项隐藏已归档位置，已有内容、查询与草稿仍可显示。归档不递归子位置，原库存/批次 API 仍允许明确指定归档位置，以保留旧草稿和客户端兼容性。
+- 最终 `.venv/bin/python -m pytest -q`：**635 passed，1 skipped**（既有真实 Vision 可选测试）；`node --test tests/`：**28 passed**。新增测试覆盖旧库迁移、环与并发环、重复短编号、系统保护、全部删除引用、幂等并发、跨重启删除重放、版本冲突、撤销冲突和二维码不变；MCP IPv4/IPv6 实际 HTTP 流程包含新增工具与未授权拒绝。
+- `.venv/bin/python tests/browser_locations.py`、`tests/browser_smoke.py`、`tests/browser_batch.py` 均退出 0。新增 390px 位置流程验证编辑、版本冲突输入保留、归档选择器、系统删除入口隐藏、二维码、空位置删除以及服务端已提交但响应丢失后的安全重试，无 JS 错误和横向溢出。
+- 开工及收尾获取最新 `origin/main`（`90a00dd`），合并均为 Already up to date；`git diff --check` 通过。按项目标准与 Issue 清单自查完成，独立评审留给协调者安排。
+- 全部测试只用临时数据库、合成图片、受控模型响应及动态本机端口；未访问 127.0.0.1:8765，未读写 worktree 库存快照或调用真实云端模型。
+
+## 2026-10-09 PR #30 第一轮修改：历史引用、系统身份与位置恢复
+
+- 删除检查增加物品 history 的 before/after 位置引用，按历史行计数，响应 `counts.history` 与对应 reason，并提示改用归档。回归验证物品移走后旧位置不能删除、移动仍能直接撤销。
+- 系统身份仅根据两个固定 ID 返回 `system_type`，移除名称/编号推断与历史快照赋权。按协调者确认使用既有随身 ID，保留二维码；启动补建内置随身位置，普通位置占用 CARRY 时只记录迁移警告、不合并或晋升。两处系统位置禁止删除、归档和改短编号，显示名称可编辑；未定位筛选改为 system_type。
+- MCP 的位置编辑、归档、取消归档、删除、撤销必须给出非空 request_key；同一动作重试复用原键，下一次动作使用新键。测试覆盖同原因下归档/取消归档/再归档及删除/恢复/再删除/再恢复，原键仍能恢复丢失响应；前端沿用包含当前版本的操作签名。
+- 收集和单件草稿恢复时保留归档/失效位置的选项与标注，队列也保留归档位置。队列收到明确的 location_missing 后显示「改选位置后重试」，仅改位置与操作编号，本机照片、已上传照片及条目 ID 保留；网络超时不会开放可能重复入库的改选。
+- 创建位置的父检查与结果快照进入写事务；物品字段验证后、实际写入前在写锁内再次检查位置，缺失返回结构化 400。位置和物品撤销的原因后缀采用截断，合法长原因不会使撤销失败。
+- MCP 服务说明更新为空位置可物理删除，list_locations 保留 archived。create_item 和 collect_photos 选择「成功结果警告」方案：写入/回放后查询目标状态，归档时返回 warnings/location_archived；覆盖上传期间目标被归档的情况，无需新增确认参数。
+- 最终 `.venv/bin/python -m pytest -q`：**643 passed，1 skipped**；`node --test tests/`：**28 passed**。新增回归覆盖上述行为、普通位置名字/编号与旧历史标志不能晋升、迁移编号冲突、长原因、事务检查顺序与校验后并发删除；HTTP MCP IPv4/IPv6 流程均通过。
+- `tests/browser_locations.py`、`tests/browser_smoke.py`、`tests/browser_batch.py` 均退出 0；390px 位置回归覆盖系统按钮与编号保护、旧版本曾修改系统编号后仍正确筛选、普通同名位置不晋升、两种照片草稿的归档位置跨刷新恢复、队列归档标注与删除位置后改选成功，照片保持不变。
+- 已获取并合并最新 origin/main（90a00dd），结果 Already up to date；git diff --check 通过。测试全部使用临时数据、合成照片、受控响应和动态端口，无真实模型调用；只为确认既有系统身份只读查询了本 worktree 的两条位置元数据，未写 worktree 快照、未连接 127.0.0.1:8765。
+
+## 2026-10-09 PR #30 第三轮：位置历史引用、系统初始化与 MCP 回执
+
+- 删除检查增加其他位置 location_history 的 before/after 快照中的 parent_id 引用，返回 `counts.location_history` 与结构化原因并提示归档。每条历史计一次，已删除子位置的历史仍计入；回归验证子位置从父位置移到顶层后，父位置不可删除，子位置移动仍可撤销。
+- 启动时补建固定 uuid5 ID 的未定位位置，与内置随身位置采用相同策略；POST 创建接口拒绝两个保留 ID。普通位置占用 UNLOCATED/CARRY 时仅警告，不合并或晋升。迁移使用 BEGIN IMMEDIATE；恢复旧系统位置归档状态会递增版本并写 location_history，重复启动保持版本与历史不变。
+- MCP revert_change 的物品与位置分支统一要求非空 request_key，每次新撤销使用新键，同次重试复用原键。回归覆盖同一历史、同一原因的「修改→撤销→再次修改→再次撤销」，核对实际字段、版本与历史增长；原键仍重放持久回执。
+- MCP create_item / collect_photos 写入或回放成功后，位置状态查询失败、位置缺失或耗尽剩余总时限时，返回 `warnings/location_status_unknown`「无法确认位置状态」，保留成功结果及操作回执。两工具均覆盖 HTTP 错误、连接失败、缺失位置和超时，以及再次调用不重新上传、不重复创建；正常归档警告仍保留。
+- create_location 工具说明补充重建已删除位置需新 request_key 或先撤销删除，list_locations 说明列出 archived 与 system_type；README 和设计文档同步接口行为。
+- `.venv/bin/python -m pytest -q`：**658 passed，1 skipped**（既有可选真实 Vision 测试）；`node --test tests/`：**28 passed**。本轮新增 15 个回归用例，全部通过；全量包含 MCP stdio 及 IPv4/IPv6 HTTP 流程。
+- `tests/browser_locations.py`、`tests/browser_smoke.py`、`tests/browser_batch.py` 均退出 0，系统身份、位置筛选、草稿与队列恢复等原有浏览器回归保持通过。
+- 收尾获取并合并最新 origin/main（a356fe4，新增库存助手原型 skill 与提案文档），无冲突；合并后重新运行全量 Python 与 Node 测试，git diff --check 通过。全部验证使用临时数据、合成照片、受控响应与动态端口，未连接 127.0.0.1:8765，未读写 worktree 库存快照或调用真实模型。

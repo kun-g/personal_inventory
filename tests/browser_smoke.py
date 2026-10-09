@@ -161,7 +161,7 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#search').fill('')
         page.screenshot(path=str(ARTIFACTS/'mobile-inventory.png'),full_page=True)
         page.locator('nav [data-view=locations]').click()
-        page.locator('[data-label]').click()
+        page.locator('.location-card').filter(has_text='测试元件盒').locator('[data-label]').click()
         expect(page.locator('#print-area img')).to_be_visible()
         page.wait_for_function("() => { const img=document.querySelector('#print-area img'); return img.complete && img.naturalWidth>0; }")
         page.locator('#close-label').click()

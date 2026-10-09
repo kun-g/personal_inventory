@@ -23,6 +23,8 @@ def photo_http(tmp_path, monkeypatch):
     def inventory(request):
         if request.url.path == '/api/session':
             return httpx.Response(200, json={'authenticated': True})
+        if request.url.path == '/api/locations':
+            return httpx.Response(200, json=[{'id': 'test-location', 'archived': 0}])
         return httpx.Response(200, json={'id': 'a' * 64 + '.preview.jpg'})
     client = InventoryClient('http://inventory.test', tmp_path, httpx.MockTransport(inventory))
     requests = []
@@ -257,7 +259,7 @@ def test_photo_tool_has_one_deadline_for_all_photos(photo_http, monkeypatch, too
     async def run():
         with pytest.raises(InventoryError, match='照片操作超过总时限'):
             await client.write_photos(tool, [PhotoSource(url=f'https://photos.test/{n}') for n in range(3)],
-                                      {}, '', '/api/agent/items')
+                                      {'location_id': 'test-location'}, '', '/api/agent/items')
     anyio.run(run)
     assert not submitted
 
@@ -274,6 +276,6 @@ def test_changed_file_during_photo_preparation_does_not_write(photo_http, tmp_pa
     monkeypatch.setattr(client, 'submit', lambda *a: submitted.append(a))
     async def run():
         with pytest.raises(InventoryError, match='发生变化'):
-            await client.write_photos('create_item', [PhotoSource(path=str(path))], {}, '', '/api/agent/items')
+            await client.write_photos('create_item', [PhotoSource(path=str(path))], {'location_id': 'test-location'}, '', '/api/agent/items')
     anyio.run(run)
     assert not submitted

@@ -16,8 +16,7 @@ import yaml
 from werkzeug.exceptions import Conflict, HTTPException
 from app import create_app, now, transaction_item
 from categories import category_values, suggest_category
-
-UNLOCATED = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:unlocated'))
+from locations import UNLOCATED
 
 
 def unique_confirmation_ids(pairs):
@@ -117,7 +116,7 @@ def import_notes(app, source, apply=False):
         try:
             conn.execute('BEGIN IMMEDIATE')
             if apply:
-                conn.execute('INSERT OR IGNORE INTO locations VALUES(?,?,?,?,?)', (UNLOCATED, 'UNLOCATED', '未定位', None, now()))
+                conn.execute("INSERT OR IGNORE INTO locations(id,code,name,parent_id,created_at,is_system,system_type) VALUES(?,?,?,?,?,1,'unlocated')", (UNLOCATED, 'UNLOCATED', '未定位', None, now()))
             for path, raw, meta in notes:
                 source_key = str(path)
                 if conn.execute('SELECT 1 FROM items WHERE source=?', (source_key,)).fetchone():
@@ -131,7 +130,10 @@ def import_notes(app, source, apply=False):
                 if loc_name:
                     loc_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:legacy-location:' + loc_name))
                     code = 'OLD-' + loc_id[:6].upper()
-                    conn.execute('INSERT OR IGNORE INTO locations VALUES(?,?,?,?,?)', (loc_id, code, loc_name, None, now()))
+                    if (not conn.execute('SELECT 1 FROM locations WHERE id=?', (loc_id,)).fetchone()
+                            and conn.execute('SELECT 1 FROM location_history WHERE location_id=?', (loc_id,)).fetchone()):
+                        raise ValueError(f'导入位置「{loc_name}」已删除，请先通过位置历史恢复后重试')
+                    conn.execute('INSERT OR IGNORE INTO locations(id,code,name,parent_id,created_at) VALUES(?,?,?,?,?)', (loc_id, code, loc_name, None, now()))
                 quantity, precision = None, 'unknown'
                 try:
                     if isinstance(meta.get('数量'), bool):
