@@ -6,7 +6,7 @@
 
 ## 1. 设计原则
 
-1. **一条规则一个归属。** 幂等回放、版本检查、history、候选校验、任务领取，这些规则各有一处实现，所有入口调用它。不复制再改。
+1. **一条规则一个归属。** 幂等与操作回执、版本检查、history、候选校验、任务领取，这些规则各有一处实现，所有入口调用它。不复制再改。
 2. **入口是薄适配器。** 网页（HTTP）、MCP、命令行只做三件事：解析输入、调用领域服务、把结果或错误转成各自的格式。
 3. **按领域划分，不按技术环节划分。** 改「批次」的 issue 只碰 `inventory/batches/`；改「识别提供方」的 issue 只碰 `inventory/models/`。
 4. **契约可被机器读取。** 请求、响应、错误码、任务状态有 schema，生成 OpenAPI；测试保证实现与契约一致。
@@ -106,7 +106,7 @@ MCP 工具调用同一个 HTTP 端点；`manage.py` 在进程内直接调用 `it
 ### 2.4 对外契约
 
 - **错误**：`{"error": "中文说明", "code": "version_conflict", "retry": "refresh", "details": {...}}`。`error` 字段保持现有含义，前端不用改；`code` 和 `retry` 给程序用。见 ADR-0003。
-- **写操作回执**：所有非幂等的写操作接受 `operation_id`；重放返回 `replayed: true`。`GET /api/operations/<id>` 查询回执（由 PR #7 的 `/api/agent/operations/<id>` 收编）。
+- **写操作回执**：所有非幂等的写操作接受 `operation_id`（幂等键，客户端生成）；同一编号再次提交时返回首次执行的回执，并标记 `replayed: true`。`GET /api/operations/<id>` 查询回执（由 PR #7 的 `/api/agent/operations/<id>` 收编）。
 - **任务**：触发后台任务的写操作在响应里带 `job: {kind, id, status}`；`GET /api/jobs/<kind>/<id>` 统一查询，状态词表统一。见 ADR-0004。
 - **审计**：history 增加 `actor` 列（`web`、`mcp`、`cli`、`worker`），原因字段只放人写的原因。撤销规则根据 `actor` 判断，不再解析 `[agent]` 前缀。见 ADR-0002。
 - **能力发现**：`GET /api/openapi.json`，与 `docs/api/openapi.json` 同源。MCP 工具的输入 schema 从同一来源生成或由测试比对。见 ADR-0007。
@@ -117,7 +117,7 @@ MCP 工具调用同一个 HTTP 端点；`manage.py` 在进程内直接调用 `it
 
 | 模块 | 接口（调用方只需知道这些） | 隐藏（调用方不需要知道） | 现状的泄漏 |
 | --- | --- | --- | --- |
-| `operations.py` 写操作管线 | `apply(ctx, command) -> Result`；或等价的 `@operation(kind, versioned=)` 装饰器。`Result` 带 `value`、`replayed`、`job` | `BEGIN IMMEDIATE` 与回滚；回执查询、比较、写入；哈希只取命令声明的字段；版本检查与 `version_conflict` 的 `details.current`；history 与 `actor`、`operation_id`；提交后再唤醒任务；旧回执 kind 与旧哈希兼容 | 六处调用方各自按「开事务 → 查回执 → 写入 → 写 history → 写回执」的顺序手写，`agent_api.py` 四处、`batches.save` 一处、`transaction_item` 一处；HTTP 层用 `g.operation_replayed` 拿重放信号 |
+| `operations.py` 写操作管线 | `apply(ctx, command) -> Result`；或等价的 `@operation(kind, versioned=)` 装饰器。`Result` 带 `value`、`replayed`、`job` | `BEGIN IMMEDIATE` 与回滚；回执查询、比较、写入；哈希只取命令声明的字段；版本检查与 `version_conflict` 的 `details.current`；history 与 `actor`、`operation_id`；提交后再唤醒任务；旧回执 kind 与旧哈希兼容 | 六处调用方各自按「开事务 → 查回执 → 写入 → 写 history → 写回执」的顺序手写，`agent_api.py` 四处、`batches.save` 一处、`transaction_item` 一处；HTTP 层用 `g.operation_replayed` 得知「本次返回的是已有回执」 |
 | `jobs/` 任务队列 | `enqueue(ctx, kind, ref) -> JobRef`；`status(kind, id) -> JobStatus`；测试用 `run_one(kind=None)` | 领取（含「等预览就绪」这类前置条件）、`running` 标记与 `attempts`、租约与启动恢复、重试退避、通道与线程、唤醒时机（事务提交后）、修改意见优先 | `enqueue_in_transaction` 的 docstring 写着「调用方负责提交，并在提交后通知 worker」；`app.wake_batches`、`app.wake_recognition` 挂在 app 上让调用方记得调用；「等预览就绪」写了两份；四种状态词表 |
 | `models/` 模型调用 | `recognize(images, schema, *, instructions) -> dict`，失败只抛 `DomainError('model_unavailable' 或 'invalid_output')` | 提供方选择（云端、本机、假模型）、HTTP 传输与代理、认证、超时、重试、并发锁、图片缩放与截断、代码围栏剥离与宽松 JSON 解析、原始输出记录、按 schema 归一 | 提供方名称和失败文案散在 `recognition.py`、`batches.py`、`static/`、文档五处；测试替身四个注入点、粒度各异 |
 | `items/` 物品 | 命令：`create_item`、`update_item`、`revert_item`；查询：`get_item`、`list_items` | 字段校验（含照片文件存在性、数量边界）、`photos` 的 JSON 存储、`original` 字段的剔除、`disposed` 语义、撤销规则按 `actor` 判断 | `transaction_item(conn, b, fields, editing, creation_reason=, on_replay=)` 要求调用方先自己跑 `validate_item`、传原始请求体、用布尔开关选新建或编辑、用 `[agent]` 前缀表达主体 |
@@ -132,7 +132,7 @@ MCP 工具调用同一个 HTTP 端点；`manage.py` 在进程内直接调用 `it
 几点说明：
 
 - **`apply` 不是「什么都收」的万能入口。** 每种命令是一个有 schema 的类型（ADR-0007），字段固定；`apply` 统一的是管线，不是参数形状。服务函数仍然按领域写，只是不写事务和回执。
-- **调用方需要的信息放在返回值里。** 重放用 `Result.replayed`，触发的任务用 `Result.job`；不用回调、不用 `flask.g`、不让调用方再查一次。
+- **调用方需要的信息放在返回值里。** 是否命中已有回执用 `Result.replayed`，触发的任务用 `Result.job`；不用回调、不用 `flask.g`、不让调用方再查一次。
 - **领域模块之间也走窄接口。** `batches.commit` 调用 `items.create_item`，而不是自己写 `INSERT INTO items`；`recognition` 和 `batches` 都调用 `models.recognize` 和 `jobs.enqueue`，不知道线程和提供方。
 - **MCP 工具向「意图」合并。** 目标是操作者 agent 用五六个工具完成全部日常工作；新增工具前先看能否作为已有工具的一种命令。工具描述只写用途和重试方式，领域规则由服务端校验，违反时返回 `code` 与 `details.field`。
 
@@ -150,8 +150,8 @@ PR #22 按迁移第 3 步建立了 `inventory/` 内核（`errors`、`db`、`valu
 | 位置 | 问题 | 深度表（约数） |
 | --- | --- | --- |
 | `operations.py` | 公开 `payload_digest`、`find_receipt`、`save_receipt`、`record_history` 四个函数，模块 docstring 写的是调用方必须照抄的六行调用顺序。管线被拆成零件交给调用方组装，这正是现状五份样板的成因，只是零件换了位置 | 入口 4、参数共 19、实现约 15 行，深度比小于 1；调用方须知的不变量 5 条（必须在 `immediate` 内、先查回执、命中就提前返回、先写 history 再写回执、自己算哈希） |
-| `items.service.transaction_item` | 六个参数：连接、原始请求体 `b`、已校验的 `fields`、布尔开关 `editing`、`creation_reason`、回调 `on_replay`。布尔开关把新建和编辑两种操作塞进一个函数；字段校验仍在 `app.validate_item`，调用方必须先校验再调用；哈希取整个请求体 | 入口 1、参数 6；不变量 4 条（先校验、`b` 里要有 id/operation_id/version/reason、agent 要在 `creation_reason` 里带 `[agent]` 前缀、要处理重放信号） |
-| `on_replay` 回调 | 为了让 HTTP 层设置响应头，把一个 Flask 关注点以回调形式穿进领域层。重放是调用方需要的结果，应当是返回值 | — |
+| `items.service.transaction_item` | 六个参数：连接、原始请求体 `b`、已校验的 `fields`、布尔开关 `editing`、`creation_reason`、回调 `on_replay`。布尔开关把新建和编辑两种操作塞进一个函数；字段校验仍在 `app.validate_item`，调用方必须先校验再调用；哈希取整个请求体 | 入口 1、参数 6；不变量 4 条（先校验、`b` 里要有 id/operation_id/version/reason、agent 要在 `creation_reason` 里带 `[agent]` 前缀、要处理回执命中信号） |
+| `on_replay` 回调 | 为了让 HTTP 层设置响应头，把一个 Flask 关注点以回调形式穿进领域层。「本次返回的是已有回执」是调用方需要的结果，应当是返回值 | — |
 | `db.immediate`、`db.connect` | 几行包装，本身合理；但领域代码直接拿 `conn` 并自己开事务，事务边界仍是调用方的责任 | — |
 | 转发层 | `app.transaction_item`、`app.item_dict/identifier/text/now`、`operation_receipts.replay`、`inventory/items/__init__.py` 都是纯转发。作为迁移脚手架可以接受（target.md 第 4.1 节），但 `AGENTS.md` 没写删除条件 | 6 处转发 |
 | 双错误体系 | `manage.py` 同时捕获 `DomainError` 和 `HTTPException`，`errors.NOT_FOUND_MESSAGE` 把 Werkzeug 的英文 404 文案带进领域层。迁移期的泄漏，第 6 步应消失 | — |
@@ -161,7 +161,7 @@ PR #22 按迁移第 3 步建立了 `inventory/` 内核（`errors`、`db`、`valu
 1. **把管线收进一个入口。** 在 `operations.py` 提供 `apply(ctx, command)`（或 `@operation` 装饰器），`find_receipt`、`save_receipt`、`record_history`、`payload_digest` 改为私有。目标：调用方须知的不变量从 5 降到 0；第 4 步迁移 `agent_api.py` 四处和 `batches.save` 一处后，回执逻辑的副本数从 6 降到 1。
 2. **引入 `Context`。** 连接、`actor`、时钟、任务通知放进 `ctx`。`creation_reason` 的 `[agent]` 前缀改由 `ctx.actor` 表达；`apply` 在提交后调用 `ctx.jobs.notify`，调用方不再唤醒 worker。
 3. **拆掉布尔开关，命令带校验。** `transaction_item` 拆成 `create_item(ctx, CreateItem)` 和 `update_item(ctx, UpdateItem)`；`validate_item` 随 `photos.exists` 一起移入 `items`，命令对象只接受声明过的字段，哈希只算这些字段。调用方不再需要「先校验」。
-4. **重放作为返回值。** `apply` 返回 `Result(value, replayed)`；HTTP 适配器读 `replayed` 设置响应头，删掉 `on_replay` 和 `flask.g`。
+4. **回执命中作为返回值。** `apply` 返回 `Result(value, replayed)`；HTTP 适配器读 `replayed` 设置响应头，删掉 `on_replay` 和 `flask.g`。
 5. **登记转发并写删除条件。** `inventory/AGENTS.md` 的「当前状态」为每个转发写明「哪些调用方迁完后删除」；第 4 步结束时 `operation_receipts.py` 应可删除。
 6. **把深度表加进测试或评审。** 可选：在 `tests/test_layers.py` 旁加一个检查，列出 `inventory.operations` 的公开名字并与 `AGENTS.md` 的接口表比对，接口变宽时测试失败，迫使 PR 描述说明理由。
 
@@ -172,7 +172,7 @@ PR #22 按迁移第 3 步建立了 `inventory/` 内核（`errors`、`db`、`valu
 | ADR | 决策 | 开发层收益 | 操作层收益 |
 | --- | --- | --- | --- |
 | [0001](adr/0001-domain-service-layer.md) | 领域服务层，网页 / MCP / 命令行共用 | 规则只改一处；新入口不再复制 | 三个入口行为一致 |
-| [0002](adr/0002-write-operation-pipeline.md) | 统一写操作管线：回执、版本、history、actor、撤销 | 新写操作不需要重写事务样板 | 所有写入幂等、可审计、可撤销，重放可识别 |
+| [0002](adr/0002-write-operation-pipeline.md) | 统一写操作管线：回执、版本、history、actor、撤销 | 新写操作不需要重写事务样板 | 所有写入幂等、可审计、可撤销，命中已有回执时可识别 |
 | [0003](adr/0003-structured-errors.md) | 结构化错误码与重试提示 | 测试断言错误码而不是中文串 | Agent 能判断重试、刷新还是放弃 |
 | [0004](adr/0004-unified-job-runner.md) | 统一任务机制与状态查询 | 新任务类型只写处理函数 | 一个端点查所有长任务 |
 | [0005](adr/0005-versioned-migrations.md) | 版本化迁移 | 结构改动集中，冲突可检测 | 备份可知版本；打开数据库不再有副作用 |
@@ -202,7 +202,7 @@ PR #22 按迁移第 3 步建立了 `inventory/` 内核（`errors`、`db`、`valu
 | 1 | **追加型文档拆分与就近约定**：`docs/validation/` 每个 issue 一个文件，旧 `validation.md` 冻结并在开头注明；根 `AGENTS.md` 链接到 `inventory/AGENTS.md` 的占位说明；`orchestration.md` 增加「新验证记录写新文件」规则 | 无，可立即做 | 无 | 消除最高频的文本冲突（近一月 8 次改动、3 次冲突） | 很小 | 进行中的 PR 仍追加旧文件 → 旧文件只冻结开头，不影响它们在文末追加 |
 | 2 | **测试基础设施**：`tests/conftest.py` 收拢 `app`、`client`、`location`、`photo` fixture 和假模型；`tests/browser/` 抽等待辅助函数；保持现有测试文件不动 | PR #10 合并（它新增 conftest） | 无 | 新测试文件可复用 fixture；浏览器脚本冲突减少 | 小 | fixture 名与现有文件内定义重名 → 先移入 conftest，文件内删除，测试数不变 |
 | 3 | **内核骨架**：新建 `inventory/errors.py`、`inventory/db.py`（连接与 `immediate()`）、`inventory/operations.py`（回执、`replayed`、history、actor 写入接口），以及 `inventory/AGENTS.md`。把 `transaction_item`、`item_dict`、`identifier`、`text`、`now` 移到 `inventory/items/` 和内核，`app.py` 留转发导入 | #7、#9、#10 合并 | `app.py`（只删改十几行，换成导入） | 后续所有步骤有落脚点；共享规则有稳定的关键字参数接口 | 小 | 签名变化打断别人 → 旧名转发；`transaction_item` 保持原签名并新增关键字参数。**推荐作为第二步原型** |
-| 4 | **统一回执**：`batches.save` 的入库、PR #7 `agent_api.py` 的三处回执、`create_location` 改用 `operations.py`；候选入库抽成 `batches.commit_candidates`，网页和 agent 端点共用；`replayed: true` 加到所有回执重放响应 | 3 | `batches.py`（入库段）、`app.py`（位置段） | 消除已发生的「候选编号已使用」分叉；重放可识别 | 中 | 回执 `kind` 已有存量数据（create、edit）→ 不改既有 kind 值，只新增 |
+| 4 | **统一回执**：`batches.save` 的入库、PR #7 `agent_api.py` 的三处回执、`create_location` 改用 `operations.py`；候选入库抽成 `batches.commit_candidates`，网页和 agent 端点共用；`replayed: true` 加到所有返回已有回执的响应 | 3 | `batches.py`（入库段）、`app.py`（位置段） | 消除已发生的「候选编号已使用」分叉；命中已有回执时可识别 | 中 | 回执 `kind` 已有存量数据（create、edit）→ 不改既有 kind 值，只新增 |
 | 5 | **版本化迁移**：`inventory/migrations/0001_baseline.sql` 等价于现有全部 `CREATE TABLE IF NOT EXISTS` 与 `ALTER`；启动时按 `PRAGMA user_version` 执行；迁移前自动备份；任务恢复（running→queued）移到 jobs 启动；`manage.py migrate --dry-run` | 3；派发时与其他改表 issue 排序 | 四个 `install()` 的建表段 | 打开数据库不再有副作用；`manage.py` 不用绕开 `create_app` | 中 | 真实库存首次升级 → baseline 对已有库只写 `user_version`，不改表；先在 worktree 快照上验证，再按 orchestration 规则备份后在主 checkout 运行 |
 | 6 | **结构化错误**：`DomainError(code, message, retry, details)`；`web/errors.py` 输出兼容格式；`abort(…)` 逐模块替换；500 也返回 JSON | 3 | 三个热点文件中的 `abort` 调用，可按文件分 PR | Agent 能判断重试；测试断言错误码 | 中（替换面广，但机械） | 改错中文串 → 测试同时断言 `error` 原文不变 |
 | 7 | **模型调用抽象**：`inventory/models/` 定义 `VisionModel`，PR #10 的 Anthropic 实现和 oMLX 实现各一个文件，`fake.py` 取代四个注入点；提示词移到 `recognition/prompt.py`、`batches/prompt.py`；`record_model_output` 统一；失败文案按错误码由前端选择 | 3、6 | `recognition.py`、`batches.py` 提示词与调用段 | 换提供方或改提示词不再互相冲突 | 中 | 提示词意外改动 → 测试锁定提示词全文快照 |
@@ -216,7 +216,7 @@ PR #22 按迁移第 3 步建立了 `inventory/` 内核（`errors`、`db`、`valu
 
 **等 #7、#9、#10 合并后**：第 2、3 步。第 3 步改动最小、对后续所有步骤是前置，建议作为 Issue #13 第二步的重构原型。
 
-**第 4、5 步之后**，操作层的主要缺口（回执重放、审计主体、错误码）就已补上；第 9 步之后，开发层的热点问题基本消失。第 10–12 步依赖前端重做的节奏，由用户决定。
+**第 4、5 步之后**，操作层的主要缺口（操作回执、审计主体、错误码）就已补上；第 9 步之后，开发层的热点问题基本消失。第 10–12 步依赖前端重做的节奏，由用户决定。
 
 ### 4.3 迁移期间的约定
 

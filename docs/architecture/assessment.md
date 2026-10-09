@@ -13,7 +13,7 @@
 
 问题集中在**代码组织**，不在技术栈：
 
-1. 同一条业务规则（写库存的事务、幂等回放、history、候选校验）没有唯一的归属位置，每个新入口都复制一份，然后分叉。
+1. 同一条业务规则（写库存的事务、幂等与操作回执、history、候选校验）没有唯一的归属位置，每个新入口都复制一份，然后分叉。
 2. 每个模块通过 `install(app, ...)` 把路由、建表、后台线程、业务规则一起挂到 `app` 上，所以任何功能改动都会落到这几个大文件里。
 3. 对外契约（API 字段、错误、任务状态）只存在于实现代码和 `docs/requirements.md` 第 9 节的手写表里，没有可以被机器读取或校验的形式。
 
@@ -119,7 +119,7 @@ inventory_mcp.py (PR #7) ──HTTP──> Flask
 - **PR #7 漏掉「候选编号已使用」**（评审第 5 条）。`agent_commit_candidates` 复制了 `batches.save` 的入库循环，但 `validate_candidates` 里的 `SELECT 1 FROM items WHERE id=?` 没有跟过来。冲突时 SQLite 抛 `IntegrityError`。评审记录为无结构的 500，MCP 会一直重试；按 main 上 `app.py` 的 handler，也只是通用的 409「记录冲突」。两种情况下 agent 都分不清该重试、该重新读取，还是该换 id。
 - **PR #2 与 PR #7 的语义冲突**（Grok 第 1 条）。PR #7 在旧的闭包版 `transaction_item` 上加了 `creation_reason` 参数，PR #2 把闭包提到模块级并改了签名。文本合并会产生两种都能运行、但行为错误的结果：要么现有 `POST /api/items` 把连接对象当请求体，要么 agent 新建丢掉 `[agent]` 前缀导致撤销失败。
 - **识别入队复制**（评审第 6 条）。`agent_start_recognition` 复制 `enqueue` 的查询和插入，漏了唤醒。
-- **回执重放的语义不一致**（评审第 7 条）。重放返回首次的结果快照，没有标记这是重放。撤销后用原参数重放 `update_item`，返回的是撤销前的值，调用方会以为写入刚刚生效。
+- **回执命中时的语义不一致**（评审第 7 条）。同一 `operation_id` 再次提交时返回首次执行的结果，但不标记「这是已有回执、本次没有执行」。撤销后用原参数再次提交 `update_item`，返回的是撤销前的值，调用方会以为写入刚刚生效。
 - **审计主体靠字符串前缀**（评审第 6 条）。「是谁做的」写成 `reason` 里的 `[agent] `，撤销逻辑又反过来解析这个前缀做权限判断。`create_location`、`collect_photos`、`start_recognition` 收到的原因直接丢弃。
 
 此外，`payload_hash` 对整个请求体取哈希，包括 `operation_id` 本身和客户端附带的任意字段。哪些字段参与幂等比较，没有明确定义。
@@ -237,7 +237,7 @@ PR #10 为了让云端错误显示准确，新增 `recognition_error` 并改了 
 
 | 案例 | 出处 | 发生了什么 |
 | --- | --- | --- |
-| HTTP 来源限制在新工具里漏掉 | PR #27 合并验证第 1 条 | 新增的候选提交工具调用 `photo_arguments` 时没传 `client.http_mode`，默认值是 False；HTTP 模式下本地文件先被打开读取，之后才被拒绝；如果已有 stdio 回执，调用直接按重放返回，后置检查被跳过。PR #24 的约定是在文件读取、摘要和回执查询之前检查 |
+| HTTP 来源限制在新工具里漏掉 | PR #27 合并验证第 1 条 | 新增的候选提交工具调用 `photo_arguments` 时没传 `client.http_mode`，默认值是 False；HTTP 模式下本地文件先被打开读取，之后才被拒绝；如果已有 stdio 回执，调用直接返回已有回执，后置检查被跳过。PR #24 的约定是在文件读取、摘要和回执查询之前检查 |
 | 线程执行在新工具里漏掉 | PR #27 合并验证第 2 条 | 新同步工具直接用 `@mcp.tool` 注册，没有走 PR #24 的线程执行包装，阻塞 HTTP 事件循环（心跳 22 ms 变 260 ms） |
 | 请求体上限与工具声明不一致 | PR #24 汇总第 3 条 | SDK 默认上限 4 MiB，工具描述宣称 20 张、每张约 20 MB |
 | agent 写入丢弃原因 | PR #7 评审第 12 条 | `create_location`、`collect_photos`、`start_recognition` 收到原因后校验完就丢弃 |
