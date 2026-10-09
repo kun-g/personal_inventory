@@ -225,6 +225,8 @@ orca terminal create --worktree current --command 'codex' --json
 | --- | --- |
 | `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含可用/预留/项目占用、历史及识别状态 |
 | `list_locations`、`list_review_queue` | 位置和待整理候选；指定 `batch_id` 可查询收集、重新整理的进展 |
+| `list_consumables` | 耗材属性的补货、动态临期和干燥剂提醒清单 |
+| `update_consumable` | 记录总余量、已补货、已更换干燥剂；属性版本、回执与可撤销历史 |
 | `get_location_audit`、`list_due_location_audits` | 一个位置的应有物品和是否到期；到了周期的位置 |
 | `list_missing_findings`、`place_found_item` | 待查清单；找到后一次归位并关闭待查 |
 | `get_photo` | 将预览作为 MCP 图片交给 agent；未完成预览时提示稍后重试 |
@@ -272,6 +274,7 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
   "mcp__inventory-local__get_item",
   "mcp__inventory-local__list_locations",
   "mcp__inventory-local__list_review_queue",
+  "mcp__inventory-local__list_consumables",
   "mcp__inventory-local__get_photo",
   "mcp__inventory-local__get_location_audit",
   "mcp__inventory-local__list_due_location_audits",
@@ -313,6 +316,16 @@ HTTP 提供 `/api/projects`、项目库存动作和物品可用量接口，并�
 | POST `/api/locations/:id/revert` | `history_id`；恢复该条历史的 before 快照，仍校验短编号、父位置和环；删除后先撤销最近的删除 |
 
 MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delete_location(location_id, reason, request_key)`、`archive_location(location_id, reason, request_key, archived=true)`，均要求非空 `request_key`，自动取版本、持久重试并添加 `[agent]` 原因。结果的 `undo.arguments` 可传给 `revert_change` 并补 `reason` 和新的 `request_key`；`entity="location"` 时，其兼容参数 `item_id` 填位置 ID，默认仍撤销物品。每次新的位置编辑、归档、取消归档、删除或撤销都使用新 request_key，同一次动作的网络重试复用原值；即使原因相同，也不能将上次动作的键用于下一次状态切换。前端以当前版本和请求内容区分新动作。撤销后缀超过原因长度时截断原因为后缀留位，不拒绝合法撤销。撤销会覆盖目标历史之后的字段修改；父位置已删除或短编号被占用时先解决冲突再恢复。新增工具是写工具，沿用 stdio 客户端审批和 HTTP bearer / Host / Origin 权限规则。
+
+## 耗材补货与临期（#35）
+
+「库存 → 补货清单」查看补货、临期和干燥剂待办，可跳转物品详情核对属性。完整卡片与购物清单交互留给前端选型。耗材余量、阈值、有效期、防潮及干燥剂更换日期都存入 #32 的耗材属性，不解析备注，不修改项目库存数量。
+
+`GET /api/consumables` / MCP `list_consumables` 支持 `filter=attention/all/restock/expiry/moisture`，显示预计可用天数和速度来源。有效余量下降段累积满 7 天时估算历史速度，否则先用名称和单位匹配的默认值；同日更正和撤销会修正观测序列，重复记录相同余量仍保留日期。当前估计量随距上次观测的天数递减，用完日固定，临期包含缓冲天数；不能估计时才用 `days` 临期窗口（默认 30）。防潮按上次更换干燥剂满 30 天提醒，卡片固定提示「打印前先烘干」。
+
+`POST /api/consumables/<id>/actions`（及 agent 别名）/ MCP `update_consumable` 支持 `record_remaining`、`restock`、`replace_desiccant`。前两种填写变更后的总余量与精度、单位，后一种记录今天；全部经过 `inventory.operations.apply`，检查属性版本并保存幂等回执和历史。阈值/有效期用既有属性编辑，撤销用 `revert_change(entity=attributes)`。买前仍用 `search_items` 查重。
+
+字段、规则和接口见 [耗材功能说明](docs/features/consumables.md)，验证见 [Issue #35 验证记录](docs/validation/2026-10-09-issue-35.md)。
 
 ## 位置巡检（#37）
 

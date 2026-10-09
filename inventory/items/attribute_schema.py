@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 
 from categories import LEAVES
+from inventory.quantities import quantity_value
 
 _RAW = json.loads((Path(__file__).resolve().parents[2] / 'attribute_schemas.json').read_text(encoding='utf-8'))
 _KEY = re.compile(r'[a-z][a-z0-9_]{0,31}\Z')
@@ -28,9 +29,13 @@ _THRESHOLD_OPS = {
 _EXPIRY = re.compile(r'\d{4}-\d{2}-\d{2}\Z')
 CONSUMABLE_CATEGORY = '电子工具与耗材/耗材'
 CONSUMABLE_KEYS = {
+    'remaining_quantity': '耗材余量',
+    'remaining_precision': '余量精度',
+    'remaining_unit': '余量单位',
     'restock_threshold': '补货阈值',
     'expires_on': '有效期',
     'moisture_proof': '是否防潮',
+    'desiccant_replaced_on': '上次更换干燥剂',
 }
 EMPTY = {'capabilities': [], 'parameters': {}}
 _MAX_CAPABILITIES = 12
@@ -162,8 +167,11 @@ def threshold_parts(value):
     match = _THRESHOLD.fullmatch(value.strip())
     if not match:
         return None
-    quantity = float(match['quantity'])
-    number = int(quantity) if quantity.is_integer() else round(quantity, 3)
+    try:
+        quantity = quantity_value(match['quantity'])
+    except ValueError:
+        return None
+    number = int(quantity) if quantity.is_integer() else quantity
     return {'raw': value.strip(), 'operator': _THRESHOLD_OPS[match['op']], 'quantity': number, 'unit': match['unit']}
 
 
@@ -180,10 +188,20 @@ def _real_date(value):
 def consumable_value_ok(key, value):
     if key == 'restock_threshold':
         return threshold_parts(value) is not None
-    if key == 'expires_on':
+    if key in ('expires_on', 'desiccant_replaced_on'):
         return _real_date(value)
     if key == 'moisture_proof':
         return value in ('是', '否')
+    if key == 'remaining_quantity':
+        try:
+            quantity_value(value)
+            return True
+        except ValueError:
+            return False
+    if key == 'remaining_precision':
+        return value in ('exact', 'estimate', 'unknown')
+    if key == 'remaining_unit':
+        return isinstance(value, str) and 1 <= len(value.strip()) <= 20
     return True
 
 
@@ -197,10 +215,23 @@ def consumable_traits(document):
 
     expires = raw('expires_on')
     moisture = raw('moisture_proof')
+    replaced = raw('desiccant_replaced_on')
+    precision = raw('remaining_precision')
+    unit = raw('remaining_unit') or ''
+    quantity = None
+    if precision in ('exact', 'estimate') and unit:
+        try:
+            quantity = quantity_value(raw('remaining_quantity'))
+        except ValueError:
+            pass
     return {
         'threshold': threshold_parts(raw('restock_threshold') or ''),
         'expires_on': expires if _real_date(expires or '') else None,
         'damp_sensitive': {'是': True, '否': False}.get(moisture),
+        'quantity': quantity,
+        'precision': precision if quantity is not None else 'unknown',
+        'unit': unit,
+        'desiccant_replaced_on': replaced if _real_date(replaced or '') else None,
     }
 
 
