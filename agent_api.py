@@ -6,7 +6,7 @@ from flask import abort, jsonify
 
 from app import identifier, text
 from operation_receipts import replay
-from reservations import assert_item_edit
+from reservations import assert_item_edit, assert_item_revert
 
 
 def agent_reason(value):
@@ -130,6 +130,7 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                                    (history_id, item_id)).fetchone()
             if not history:
                 abort(404, '该物品没有这条历史')
+            assert_item_revert(conn, current, history)
             before = item_dict(current)
             if history['before_json'] is None:
                 if not history['reason'].startswith('[agent] '):

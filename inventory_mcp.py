@@ -515,7 +515,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     @tool(annotations=READ)
     def get_item(item_id: str) -> dict:
         """物品详情、前后快照 history（含可用于撤销的 id）和当前识别任务。"""
-        item = client.item(item_id)
+        item = client.json('GET', f'/api/items/{uuid.UUID(item_id)}')
         history = client.json('GET', f"/api/items/{item['id']}/history")
         for row in history:
             row['before'] = json.loads(row.pop('before_json') or 'null')
@@ -780,6 +780,25 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
             return 'POST', f'/api/items/{item_id}/revert', {'history_id': history_id,
                                                          'version': item['version'], 'reason': reason}
         return client.write('revert_change', [item_id, history_id, reason], request_key, prepare)
+
+    @tool(annotations=READ)
+    def get_project(project_id: str | None = None) -> dict:
+        """列出项目；指定 project_id 时返回项目用料、意向、预留、占用、消耗及变动历史。"""
+        path = f'/api/projects/{uuid.UUID(project_id)}' if project_id else '/api/projects'
+        return client.json('GET', path)
+
+    @tool(annotations=WRITE)
+    def move_stock(item_id: str, location_id: str, quantity: float, reason: str, request_key: str) -> dict:
+        """把部分库存移到另一位置，生成独立份额。重试沿用 request_key，新动作换键。"""
+        require_request_key(request_key)
+        item_id, location_id = str(uuid.UUID(item_id)), str(uuid.UUID(location_id))
+        reason = reason_text(reason)
+
+        def prepare(op):
+            item = client.item(item_id)
+            return 'POST', f'/api/agent/items/{item_id}/move', dict(
+                location_id=location_id, quantity=quantity, reason=reason, version=item['version'])
+        return client.write('move_stock', [item_id, location_id, quantity, reason], request_key, prepare)
 
     @tool(annotations=WRITE, description='管理项目的预留、领用、归还和消耗。'
           'action 为 create、intend、clear_intent、reserve、release、checkout、return、consume、undo、close、reopen，'
