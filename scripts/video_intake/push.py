@@ -40,6 +40,18 @@ def match_location(said, locations):
     return by_code['UNLOCATED'], None
 
 
+def spoken_quantity(c):
+    """Quantity the narration stated (#5 decision): exact or estimate goes in the field, vague counts stay unknown."""
+    q, precision = c.get('quantity'), c.get('precision')
+    if not (c.get('narration_facts') or {}).get('quantity') or precision not in ('exact', 'estimate'):
+        return None, 'unknown'
+    try:
+        q = float(q)
+    except (TypeError, ValueError):
+        return None, 'unknown'
+    return (q, precision) if q > 0 else (None, 'unknown')
+
+
 def notes(video_name, seg, c, said_location, matched):
     lines = []
     for x in seg['narration']:
@@ -47,11 +59,15 @@ def notes(video_name, seg, c, said_location, matched):
     if not seg['narration']:
         lines.append('讲解：这段没有讲解，只根据画面识别。')
     facts = c.get('narration_facts') or {}
-    labels = {'model': '型号', 'quantity': '数量（来自讲解，未写入数量字段）', 'use': '用途', 'origin': '来历',
+    quantity, precision = spoken_quantity(c)
+    labels = {'model': '型号', 'use': '用途', 'origin': '来历',
               'condition': '状态（来自讲解，未写入状态字段）', 'other': '其他'}
     for k, label in labels.items():
         if facts.get(k):
             lines.append(f'讲解提供的{label}：{facts[k]}')
+    if facts.get('quantity'):
+        written = {'exact': f'已写入数量 {quantity:g}（精确）', 'estimate': f'已写入数量 {quantity:g}（估计）'}.get(precision, '说法不是具体数，数量保持未知')
+        lines.append(f"讲解提供的数量：{facts['quantity']}，{written}，来自讲解。")
     src = c.get('field_sources') or {}
     from_narration = [f for f in ('name', 'model', 'category') if src.get(f) in ('narration', 'both')]
     if from_narration:
@@ -63,7 +79,7 @@ def notes(video_name, seg, c, said_location, matched):
     if c.get('reshoot'):
         lines.append('补拍建议：' + c['reshoot'])
     if c.get('duplicate_hint'):
-        lines.append('可能重复：' + c['duplicate_hint'])
+        lines.append('可能已在库存：' + c['duplicate_hint'] + '（未合并，请核对）')
     if c.get('segment_issue') not in (None, '', 'ok'):
         lines.append(f"切分提示：{c['segment_issue']} {c.get('segment_issue_note', '')}".strip())
     if said_location and not matched:
@@ -101,7 +117,8 @@ def main():
                      'location_id': loc['id'], 'location_name': loc['name'],
                      'fields': {'name': c['name'][:150] or '待确认物品', 'model': (c.get('model') or '')[:150],
                                 'category': (c.get('category') or '')[:80], 'unit': (c.get('unit') or '件')[:20],
-                                'notes': notes(video_name, seg, c, seg['location_said'], matched)}})
+                                'notes': notes(video_name, seg, c, seg['location_said'], matched)},
+                     'quantity': spoken_quantity(c)})
     batches, current = [], []
     for r in rows:
         if current and sum(len(x['files']) for x in current) + len(r['files']) > MAX_BATCH_PHOTOS:
@@ -113,7 +130,7 @@ def main():
     if args.dry_run:
         for b in batches:
             for r in b:
-                print(r['segment'], r['location_name'], r['fields']['name'], '\n' + r['fields']['notes'] + '\n')
+                print(r['segment'], r['location_name'], r['fields']['name'], r['quantity'], '\n' + r['fields']['notes'] + '\n')
         return
 
     report = []
@@ -127,8 +144,8 @@ def main():
         if batch['status'] != 'ready':
             batch = client.json('POST', f'/api/batches/{bid}/manual')
         saved = [c for c in batch['candidates'] if c['saved']]
-        mine = [{'id': r['id'], **r['fields'], 'photos': r['photos'], 'location_id': r['location_id'], 'quantity': None,
-                 'precision': 'unknown', 'condition': 'untested', 'identity': 'pending', 'selected': False}
+        mine = [{'id': r['id'], **r['fields'], 'photos': r['photos'], 'location_id': r['location_id'], 'quantity': r['quantity'][0],
+                 'precision': r['quantity'][1], 'condition': 'untested', 'identity': 'pending', 'selected': False}
                 for r in group if r['id'] not in {c['id'] for c in saved}]
         batch = client.json('PUT', f'/api/batches/{bid}', json={'version': batch['version'], 'candidates': saved + mine})
         report.append({'batch_id': bid, 'segments': [r['segment'] for r in group],

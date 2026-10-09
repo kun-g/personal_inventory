@@ -20,6 +20,7 @@ uv run --with-requirements requirements.lock.txt python scripts/video_intake/pus
 - 第 2、3 步调用 Anthropic Messages API，读取 `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN`，以及可选的 `ANTHROPIC_BASE_URL`。模型默认 `claude-opus-5-5`，可用 `VIDEO_INTAKE_MODEL` 覆盖。
 - `segment.py --reuse` 会重新解析上一次的模型输出，不再调用模型。`classify.py --only S03 S07` 只重跑指定片段。
 - `push.py` 通过 `inventory_mcp.InventoryClient` 连接本 checkout 的 `.inventory.env` 端口，遇到 8765 会直接拒绝。批次和候选的编号由视频内容和片段编号推导得出，重复运行只更新同一批未入库的候选，不会重复建批。
-- 每段讲解原文和时间戳写进候选备注。讲解里说的数量和状态只写进备注，数量保持「未知」，身份保持「待确认」。
+- 每段讲解原文和时间戳写进候选备注。讲解里说出的数量按 #5 的决定写进数量字段：明确的数为「精确」，「大概」之类为「估计」，「几十个」这类说不出数的保持「未知」，备注注明来自讲解。状态只写进备注，身份保持「待确认」。
+- `classify.py --taxonomy FILE` 用应用的 taxonomy.json 代替 skill 里的分类表，例如分支落后于 main 时先 `git show origin/main:taxonomy.json > $O/taxonomy.json`。与已有库存可能重复时，备注写「可能已在库存：…」，不合并。
 - 讲解里的位置按名称或短编号匹配已有位置，「随身」「在用」匹配到 CARRY，匹配不到就放「未定位」。
 - `synth_test_video.py` 用静态照片加 macOS `say` 合成一段带讲解的测试视频，没有真实视频时可以先用它跑通流程。
