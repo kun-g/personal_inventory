@@ -735,7 +735,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         operation_id = client.operation_id('request_reorganize', args, request_key)
         batch = client.json('GET', f'/api/batches/{batch_id}')
         if not any(j['id'] == operation_id for j in batch['feedback']):
-            batch = client.json('POST', f'/api/batches/{batch_id}/feedback', json={
+            batch = client.json('POST', f'/api/agent/batches/{batch_id}/feedback', json={
                 'candidate_ids': candidate_ids, 'opinion': opinion, 'operation_id': operation_id,
                 'version': batch['version']})
         return {'operation_id': operation_id, 'result': batch}

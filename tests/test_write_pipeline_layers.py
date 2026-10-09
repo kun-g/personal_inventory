@@ -19,7 +19,7 @@ OWNERS = {
 # SQLite accepts quoted identifiers and an optional schema before the table.
 IDENT = r'''(?:"[^"]+"|'[^']+'|`[^`]+`|\[[^\]]+\]|[a-zA-Z_]\w*)'''
 WRITE = re.compile(r'\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|'
-                   r'UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+('
+                   r'UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s*('
                    + IDENT + r'(?:\s*\.\s*' + IDENT + r')?)', re.I)
 DYNAMIC_ALLOW = re.compile(r'# inventory-sql: allow-dynamic ([\w,]+) -- (.+)')
 LEGACY_BATCH_WORKERS = {('batches.py', 'run_one'), ('batches.py', 'run_feedback'), ('batches.py', 'install')}
@@ -48,13 +48,60 @@ def owned_nodes(tree):
     return walk(tree)
 
 
+# Quoted tokens are masked before comments are stripped: comment markers inside
+# values/identifiers must never hide subsequent statements. Keep a lookup only
+# to recover identifiers when a token occurs in a table-name position.
+SQL_TOKENS = re.compile(r'''(?P<quoted>'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\])|(?P<comment>--[^\n]*|/\*.*?\*/)''', re.S)
+DDL = re.compile(r'\b(?P<kind>DROP\s+TABLE(?:\s+IF\s+EXISTS)?|ALTER\s+TABLE)\s*'
+                 r'(?P<table>' + IDENT + r'(?:\s*\.\s*' + IDENT + r')?)', re.I)
+# Existing additive startup migrations only; DROP/RENAME/other ALTER are never
+# allowed on protected tables, including inside their owning domain.
+SCHEMA_ADDITIONS = {
+    ('batches.py', 'install'): {'batches'},
+    ('inventory/locations/service.py', 'initialize'): {'locations'},
+    ('inventory/migrations/audit.py', 'migrate'): {'history', 'location_history', 'showcase_history', 'operations'},
+}
+
+
+def masked_sql(sql):
+    quoted = {}
+
+    def mask(match):
+        if match.lastgroup == 'comment':
+            return match[0]
+        key = f'__quoted_{len(quoted)}__'
+        quoted[key] = match[0][1:-1]
+        return '"' + key + '"'
+
+    masked = SQL_TOKENS.sub(mask, sql)
+    return re.sub(r'/\*.*?\*/|--[^\n]*', ' ', masked, flags=re.S), quoted
+
+
+def table_name(value, quoted):
+    name = re.split(r'\s*\.\s*', value)[-1].strip("\"'`[]")
+    return quoted.get(name, name).lower()
+
+
 def sql_tables(sql):
-    sql = re.sub(r'/\*.*?\*/|--[^\n]*', ' ', sql, flags=re.S)
+    sql, quoted = masked_sql(sql)
     for match in WRITE.finditer(sql):
-        table = re.split(r'\s*\.\s*', match[1])[-1].strip("\"'`[]").lower()
+        table = table_name(match[1], quoted)
         if table in OWNERS:
             yield table
 
+
+def ddl_tables(sql):
+    sql, quoted = masked_sql(sql)
+    for match in DDL.finditer(sql):
+        table = table_name(match['table'], quoted)
+        if table in OWNERS:
+            addition = (match['kind'].upper().startswith('ALTER')
+                        and re.match(r'\s+ADD\s+COLUMN\b', sql[match.end():], re.I))
+            yield table, bool(addition)
+
+
+def schema_addition_allowed(path, owner, table, addition):
+    return addition and table in SCHEMA_ADDITIONS.get((path, owner), set())
 
 def write_allowed(path, owner, table):
     boundary = OWNERS[table]
@@ -72,6 +119,7 @@ def violations(source, path):
     problems = []
     aliases = {}
     external = not path.startswith('inventory/')
+    own_domain = path.split('/')[1] if not external else None
 
     def qualified(node):
         if isinstance(node, ast.Name):
@@ -85,32 +133,39 @@ def violations(source, path):
     def private(name):
         return name.startswith('inventory.') and any(p.startswith('_') for p in name.split('.')[1:])
 
+    def forbidden_private(name):
+        parts = name.split('.')
+        return private(name) and (external or len(parts) > 1 and parts[1] in DOMAINS and parts[1] != own_domain)
+
     for owner, node in owned_nodes(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 aliases[alias.asname or alias.name.split('.')[0]] = alias.name if alias.asname else alias.name.split('.')[0]
-                if external and private(alias.name):
+                if forbidden_private(alias.name):
                     problems.append('private inventory import')
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ''
+            if node.level:
+                package = path.removesuffix('.py').split('/')[:-1]
+                module = '.'.join(package[:len(package) - node.level + 1] + ([module] if module else []))
             for alias in node.names:
                 name = module + '.' + alias.name
                 aliases[alias.asname or alias.name] = name
-                if external and (private(name) or module.startswith('inventory') and alias.name == '*'):
+                if forbidden_private(name) or external and module.startswith('inventory') and alias.name == '*':
                     problems.append('private inventory import')
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     aliases[target.id] = qualified(node.value)
-        if external and isinstance(node, ast.Attribute) and (private(qualified(node)) or node.attr == '_execute'):
+        if isinstance(node, ast.Attribute) and (forbidden_private(qualified(node)) or external and node.attr == '_execute'):
             problems.append('private inventory access')
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'getattr'
                 and len(node.args) >= 2 and qualified(node.args[0]).startswith('inventory')):
-            if not isinstance(node.args[1], ast.Constant) or private(qualified(node.args[0]) + '.' + str(node.args[1].value)):
+            if not isinstance(node.args[1], ast.Constant) or forbidden_private(qualified(node.args[0]) + '.' + str(node.args[1].value)):
                 problems.append('private inventory access')
-        if (external and isinstance(node, ast.Call)
+        if (isinstance(node, ast.Call)
                 and qualified(node.func) in {'importlib.import_module', '__import__'}
-                and node.args and isinstance(node.args[0], ast.Constant) and private(str(node.args[0].value))):
+                and node.args and isinstance(node.args[0], ast.Constant) and forbidden_private(str(node.args[0].value))):
             problems.append('private inventory import')
         if path not in {'inventory/_operations_impl.py', 'inventory/context.py', 'operation_http.py'}:
             if isinstance(node, ast.Attribute) and node.attr == 'notifications':
@@ -124,6 +179,9 @@ def violations(source, path):
             for table in sql_tables(node.value):
                 if not write_allowed(path, owner, table):
                     problems.append(f'write outside owner: {table}')
+            for table, addition in ddl_tables(node.value):
+                if not schema_addition_allowed(path, owner, table, addition):
+                    problems.append(f'schema change forbidden: {table}')
         if (isinstance(node, ast.Call)
                 and qualified(node.func).rsplit('.', 1)[-1] in {'execute', 'executemany', 'executescript'}
                 and (node.args or node.keywords)):
@@ -135,7 +193,13 @@ def violations(source, path):
                 if not annotation:
                     problems.append('dynamic SQL without allowlist')
                 else:
+                    fragments = ' '.join(n.value for n in ast.walk(sql)
+                                         if isinstance(n, ast.Constant) and isinstance(n.value, str))
+                    ddl = re.search(r'\b(DROP|ALTER)\s+TABLE\b', fragments, re.I)
+                    addition = ddl and ddl[1].upper() == 'ALTER' and re.search(r'\bADD\s+COLUMN\b', fragments, re.I)
                     for table in annotation[1].split(','):
+                        if ddl and not schema_addition_allowed(path, owner, table, addition):
+                            problems.append(f'schema change forbidden: {table}')
                         if table not in OWNERS or not write_allowed(path, owner, table):
                             problems.append(f'dynamic SQL outside owner: {table}')
     return problems
@@ -277,3 +341,46 @@ def test_http_routes_cannot_notify_workers_and_all_mcp_tools_use_guard():
             for decorator in fn.decorator_list:
                 assert not (isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute)
                             and ast.unparse(decorator.func) == 'mcp.tool'), fn.name
+
+
+@pytest.mark.parametrize('sql', [
+    "SELECT '--'; DELETE FROM items",
+    "SELECT '/*'; DELETE FROM items",
+    "SELECT 'it''s -- text'; DELETE FROM items",
+    'SELECT "--"; DELETE FROM items',
+    'INSERT INTO"items"(id) VALUES (?)',
+    'INSERT INTO`items`(id) VALUES (?)',
+    'INSERT INTO"main".items(id) VALUES (?)',
+])
+def test_sql_literals_and_adjacent_quoted_identifiers_do_not_hide_writes(sql):
+    assert 'write outside owner: items' in violations('conn.executescript(' + repr(sql) + ')', 'route.py')
+
+
+def test_sql_literal_contents_and_real_comments_are_not_statements():
+    assert list(sql_tables("SELECT 'DELETE FROM items', 'it''s -- text' /* DELETE FROM items */ -- DROP TABLE items")) == []
+
+
+@pytest.mark.parametrize('sql', ['DROP TABLE items', 'DROP TABLE IF EXISTS"main".items',
+                                 'ALTER TABLE`items` RENAME TO other', 'ALTER TABLE items ADD COLUMN extra TEXT'])
+@pytest.mark.parametrize('path', ['route.py', 'inventory/items/service.py'])
+def test_protected_ddl_is_rejected_even_in_owning_domain(sql, path):
+    assert 'schema change forbidden: items' in violations('conn.execute(' + repr(sql) + ')', path)
+
+
+def test_schema_exception_only_allows_existing_additive_migrations():
+    for sql in ('DROP TABLE locations', 'ALTER TABLE locations RENAME TO other'):
+        source = 'def initialize(ctx, logger):\n    conn.execute(' + repr(sql) + ')'
+        assert 'schema change forbidden: locations' in violations(source, 'inventory/locations/service.py')
+
+
+@pytest.mark.parametrize('source', [
+    'from inventory.items import service as s; s._write(ctx, data)',
+    'import inventory.items.service as s; s._write(ctx, data)',
+    'from inventory.items import service as s; s.CreateItem(data)._execute(ctx)',
+    'from inventory.items import service as s; cmd = s.CreateItem(data); cmd._execute(ctx)',
+    'from ..items import service as s; s._write(ctx, data)',
+    'from inventory.items import service as s; getattr(s, "_write")(ctx, data)',
+])
+def test_cross_domain_private_attributes_cannot_hide_behind_module_alias(source):
+    assert 'private inventory access' in violations(source, 'inventory/batches/service.py')
+    assert violations(source, 'inventory/items/service.py') == []

@@ -1,4 +1,6 @@
 """Temporary HTTP adapter shared by the still-unmoved routes."""
+import re
+
 from flask import current_app, has_request_context, jsonify, request
 
 from inventory.context import Context
@@ -28,3 +30,30 @@ def response(result, status=None):
     if result.replayed:
         reply.headers[REPLAY_HEADER] = 'true'
     return reply
+
+
+def install_agent_routes(app):
+    """Give every inventory write an agent path, reusing the same handler.
+
+    Dedicated agent commands take precedence (creation, selected-candidate
+    commit, recognition). Auth/session endpoints are shared, not inventory writes.
+    Run once after all API modules have registered their routes.
+    """
+    methods = {'POST', 'PUT', 'PATCH', 'DELETE'}
+
+    def shape(path):
+        # Parameter names may differ between web and dedicated agent commands.
+        return re.sub(r'<([^<>:]+:)?[^<>]+>', lambda m: '<' + (m[1] or '') + '>', path)
+
+    existing = {(shape(rule.rule), method) for rule in app.url_map.iter_rules() for method in rule.methods}
+    for rule in list(app.url_map.iter_rules()):
+        if (not rule.rule.startswith('/api/') or rule.rule.startswith('/api/agent/')
+                or rule.rule in ('/api/login', '/api/logout')):
+            continue
+        target = '/api/agent/' + rule.rule[len('/api/'):]
+        missing = {method for method in rule.methods & methods if (shape(target), method) not in existing}
+        if missing:
+            app.add_url_rule(target, endpoint='agent.' + rule.endpoint,
+                             view_func=app.view_functions[rule.endpoint], methods=sorted(missing),
+                             defaults=rule.defaults)
+            existing.update((shape(target), method) for method in missing)

@@ -99,17 +99,14 @@ def install(app, body, now):
     app.showcase_background = background_for
     app.showcase_photo_state = photo_state
 
-    @app.post('/api/agent/items/<item_id>/showcase/candidates')
     @app.post('/api/items/<item_id>/showcase/candidates')
     def add_candidate(item_id):
         return response(apply(context(), service.AddCandidate(body(), target=identifier(item_id))))
 
-    @app.put('/api/agent/items/<item_id>/showcase')
     @app.put('/api/items/<item_id>/showcase')
     def select(item_id):
         return response(apply(context(), service.SelectShowcase(body(), target=identifier(item_id))))
 
-    @app.post('/api/agent/items/<item_id>/showcase/retry')
     @app.post('/api/items/<item_id>/showcase/retry')
     def retry_showcase(item_id):
         return response(apply(context(), service.RetryShowcase(body(), target=identifier(item_id))))

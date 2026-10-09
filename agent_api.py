@@ -28,7 +28,6 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
     def agent_commit_candidates(batch_id):
         return response(apply(context(), CommitCandidates(body(), target=identifier(batch_id))))
 
-    @app.post('/api/agent/items/<item_id>/revert')
     @app.post('/api/items/<item_id>/revert')
     def revert_item(item_id):
         return response(apply(context(), RevertItem(body(), target=identifier(item_id))))

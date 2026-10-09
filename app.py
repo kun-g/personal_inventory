@@ -191,13 +191,11 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         return jsonify([dict(row) for row in db().execute('''SELECT l.*, COUNT(i.id) AS count FROM locations l
                       LEFT JOIN items i ON i.location_id=l.id GROUP BY l.id ORDER BY l.created_at,l.code''')])
 
-    @app.post('/api/agent/locations')
     @app.post('/api/locations')
     def create_location():
         from inventory.locations.service import CreateLocation
         return operation_response(apply(operation_context(), CreateLocation(body())))
 
-    @app.patch('/api/agent/locations/<loc_id>')
     @app.patch('/api/locations/<loc_id>')
     def rename_location(loc_id):
         from inventory.locations.service import RenameLocation
@@ -235,7 +233,6 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         b = body()
         return operation_response(transaction_item(db(), b, b))
 
-    @app.put('/api/agent/items/<item_id>')
     @app.put('/api/items/<item_id>')
     def update_item(item_id):
         b = body()
@@ -264,6 +261,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_showcase_processing(app)
     from item_showcase import install as install_item_showcase
     install_item_showcase(app, body, now)
+    from operation_http import install_agent_routes
+    install_agent_routes(app)
     return app
 
 

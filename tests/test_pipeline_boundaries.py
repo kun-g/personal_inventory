@@ -29,6 +29,7 @@ def photo_bytes():
 @pytest.fixture
 def http_app(tmp_path):
     app = create_app(tmp_path / 'data', password='test', testing=True)
+    (app.config['DATA_DIR'] / 'access-code.txt').write_text('test')
     client = app.test_client()
     client.post('/api/login', json={'password': 'test'}, headers=H)
     location = uid()
@@ -204,3 +205,93 @@ def test_impossible_batch_retry_does_not_tell_client_to_wait(http_app):
     retry = client.post(f'/api/batches/{batch["id"]}/retry', headers=H)
     assert retry.status_code == 409
     assert retry.json == {'code': 'invalid_state', 'error': '这批照片已有整理结果', 'retry': 'never'}
+
+
+def test_every_inventory_write_route_has_one_agent_entry(http_app):
+    import re
+    app, _, _, _ = http_app
+    writes = {'POST', 'PUT', 'PATCH', 'DELETE'}
+    def shape(rule):
+        return re.sub(r'<([^<>:]+:)?[^<>]+>', lambda m: '<' + (m[1] or '') + '>', rule)
+    routes = list(app.url_map.iter_rules())
+    for route in routes:
+        if (not route.rule.startswith('/api/') or route.rule.startswith('/api/agent/')
+                or route.rule in {'/api/login', '/api/logout'}):
+            continue
+        agent = '/api/agent/' + route.rule[len('/api/'):]
+        for method in route.methods & writes:
+            matches = [r for r in routes if shape(r.rule) == shape(agent) and method in r.methods]
+            assert len(matches) == 1, (route.rule, method, matches)
+            # Only these commands have distinct agent payload contracts.
+            if route.endpoint not in {'create_item', 'create', 'commit', 'start'}:
+                assert app.view_functions[matches[0].endpoint] is app.view_functions[route.endpoint]
+
+
+def test_mcp_reorganize_feedback_receipt_is_labelled_mcp(http_app):
+    app, browser, location, photo = http_app
+    batch = browser.post('/api/batches', json={'id': uid(), 'location_id': location, 'photos': [photo]}, headers=H).json
+    batch = browser.post(f'/api/batches/{batch["id"]}/manual', headers=H).json
+    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
+    async def run():
+        return await create_server(client).call_tool('request_reorganize', {
+            'batch_id': batch['id'], 'candidate_ids': [batch['candidates'][0]['id']],
+            'opinion': '重新核对型号', 'request_key': 'feedback-actor'})
+    try:
+        asyncio.run(run())
+    finally:
+        client.close()
+    with app.app_context():
+        assert app.db().execute("SELECT actor FROM operations WHERE kind='batch.feedback'").fetchone()['actor'] == 'mcp'
+
+
+def test_video_push_uses_agent_commands_for_every_batch_write(http_app, tmp_path, monkeypatch):
+    from scripts.video_intake import push
+    import batches
+    app, _, _, photo = http_app
+    video = tmp_path / 'example.mp4'
+    video.write_bytes(b'test video namespace')
+    output = tmp_path / 'video-output'
+    output.mkdir()
+    (output / 'segments.json').write_text(json.dumps([
+        {'id': 'seg1', 'start': 0, 'end': 1, 'location_said': '', 'narration': []}]))
+    (output / 'candidates.json').write_text(json.dumps([
+        {'segment': 'seg1', 'name': '电阻', 'frame_files': ['fake-frame.jpg'], 'frame_times': [0]}]))
+    monkeypatch.setattr('sys.argv', ['push.py', str(video), str(output)])
+    monkeypatch.setattr(push, 'configuration', lambda _: ('http://inventory.test', app.config['DATA_DIR']))
+    def client_factory(url, data):
+        client = InventoryClient(url, data, httpx.WSGITransport(app))
+        # Frame extraction/upload is outside this routing test; use a real stored photo.
+        client.upload = lambda _: photo
+        return client
+    monkeypatch.setattr(push, 'InventoryClient', client_factory)
+    observed = []
+    original = batches.apply
+    def observe(ctx, command):
+        observed.append((command.kind, ctx.actor))
+        return original(ctx, command)
+    monkeypatch.setattr(batches, 'apply', observe)
+    push.main()
+    push.main()  # Stable agent collection receipt; draft saves still see the current version.
+    assert observed == [('batch.manual', 'mcp'), ('batch.save', 'mcp')] * 2
+    with app.app_context():
+        assert app.db().execute("SELECT actor FROM operations WHERE kind='agent_collect'").fetchone()['actor'] == 'mcp'
+        assert app.db().execute('SELECT COUNT(*) FROM batches').fetchone()[0] == 1
+        assert app.db().execute('SELECT COUNT(*) FROM items').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('prefix,actor', [('/api', 'web'), ('/api/agent', 'mcp')])
+def test_revert_reason_prefix_follows_actor(http_app, prefix, actor):
+    _, client, location, photo = http_app
+    item = client.post('/api/items', json={'id': uid(), 'operation_id': uid(), 'location_id': location,
+                                          'photos': [photo], 'identity': 'confirmed'}, headers=H).json
+    changed = client.put('/api/items/' + item['id'], headers=H,
+                         json={**item, 'operation_id': uid(), 'reason': '改名', 'name': '新名'}).json
+    history = client.get('/api/items/' + item['id'] + '/history').json[0]
+    response = client.post(prefix + '/items/' + item['id'] + '/revert', headers=H,
+                           json={'operation_id': uid(), 'version': changed['version'],
+                                 'history_id': history['id'], 'reason': '还原'})
+    assert response.status_code == 200
+    newest = client.get('/api/items/' + item['id'] + '/history').json[0]
+    assert newest['actor'] == actor
+    expected = ('[agent] ' if actor == 'mcp' else '') + f'还原 (revert #{history["id"]})'
+    assert newest['reason'] == expected

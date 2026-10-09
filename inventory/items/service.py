@@ -7,7 +7,6 @@ import json
 
 from inventory import _operations_impl as operations
 from inventory.commands import Command
-from inventory.actors import reason_for_actor
 from inventory.context import Context
 from inventory.errors import NOT_FOUND_MESSAGE, DomainError
 from inventory.values import identifier, now, text, photo_id as validate_photo_id
@@ -164,9 +163,6 @@ class RevertItem(Command):
         conn, b = ctx.conn, self.payload
         item_id = identifier(self.target)
         reason = operations._reason(ctx, b.get('reason'))
-        # The original revert endpoint always labelled its visible reason as agent.
-        # Preserve that text contract; authorization uses the separately stored actor.
-        reason = reason_for_actor(reason, 'mcp')
         history_id = b.get('history_id')
         if type(history_id) is not int or history_id < 1:
             raise DomainError('invalid', '历史编号无效')
