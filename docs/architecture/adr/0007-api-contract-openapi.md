@@ -1,6 +1,6 @@
 # ADR-0007 API 契约：由 schema 生成 OpenAPI
 
-- 状态：提议（2026-10-09，待用户确认）
+- 状态：已接受（2026-10-09，用户在 #13 批复）
 - 相关：[assessment.md](../assessment.md) 第 10、11 节；[target.md](../target.md) 迁移第 10、11、12 步
 
 ## 背景
