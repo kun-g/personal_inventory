@@ -1,0 +1,246 @@
+/* ============================================================
+   有物 · 位置管理
+   复用 app.css 设计 token 与组件类，局部样式写在此处。
+   ============================================================ */
+
+/* ---------- 页头 ---------- */
+.loc-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+.loc-head__titles { min-width: 0; }
+.loc-head__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.loc-list { padding-bottom: var(--sp-3); }
+
+/* ---------- 树 ---------- */
+.loc-root,
+.loc-children {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.loc-children {
+  margin-top: var(--sp-2);
+  margin-left: var(--sp-4);
+  padding-left: var(--sp-3);
+  border-left: 1px solid var(--line);
+}
+
+/* ---------- 行 ---------- */
+.loc-row {
+  display: flex;
+  align-items: stretch;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+.loc-browse {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: var(--tap-min);
+  min-width: 0;
+  padding: var(--sp-3) var(--sp-4);
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-1) var(--ease);
+}
+.loc-browse:active { background: var(--surface-2); }
+
+.loc-code {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+}
+.loc-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.loc-count {
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.loc-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) 0;
+  border-left: 1px solid var(--line);
+}
+.loc-action {
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--sp-3);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+  border-radius: var(--r-sm);
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.loc-action:active { background: var(--surface-2); color: var(--ink); }
+.loc-action--accent { color: var(--accent-strong); }
+
+/* ---------- 弹层内状态与操作 ---------- */
+.loc-status {
+  margin-top: var(--sp-3);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+.loc-status[data-kind="error"] { color: var(--danger); }
+.loc-status[data-kind="busy"] { color: var(--ink-2); }
+.loc-status[data-kind="ok"] { color: var(--accent-strong); }
+
+.loc-edit-danger {
+  display: flex;
+  gap: var(--sp-2);
+  margin-top: var(--sp-6);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line);
+}
+.loc-edit-danger .btn { flex: 1; }
+
+/* ---------- 打印标签选择 ---------- */
+.loc-print-body { padding-top: var(--sp-3); }
+.loc-print-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+.loc-print-count {
+  margin-right: auto;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.loc-print-list {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+.loc-print-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: var(--tap-min);
+  padding: var(--sp-2) var(--sp-4);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.loc-print-row + .loc-print-row { border-top: 1px solid var(--line); }
+.loc-print-row input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+  flex: none;
+}
+.loc-print-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.loc-sheet-foot {
+  padding: var(--sp-3) var(--sp-4) calc(var(--sp-4) + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+/* ---------- 标签卡片（屏幕预览 + 打印） ---------- */
+.loc-label-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  padding: var(--sp-3);
+}
+.loc-label-card__code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+.loc-label-card__name {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+  text-align: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.loc-label-card__qr { width: 96px; height: 96px; }
+.loc-label-card__brand { font-size: var(--fs-2xs); color: var(--ink-3); }
+
+/* ---------- 打印区域 ---------- */
+.loc-print { display: none; }
+
+@media print {
+  body > #login,
+  body > .shell,
+  body > #sheet-root,
+  body > #toast {
+    display: none !important;
+  }
+  .loc-print { display: block; }
+  .loc-print__grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8mm;
+  }
+  .loc-label-card {
+    width: 100%;
+    border: 0.4mm solid #000;
+    border-radius: 2mm;
+    padding: 3mm;
+    gap: 1.5mm;
+    page-break-inside: avoid;
+    color: #000;
+  }
+  .loc-label-card__code { font-size: 10mm; }
+  .loc-label-card__name { font-size: 5mm; color: #000; }
+  .loc-label-card__qr { width: 20mm; height: 20mm; }
+  .loc-label-card__brand { font-size: 3.5mm; color: #444; }
+}
+
+@page { margin: 10mm; }

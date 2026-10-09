@@ -1,0 +1,80 @@
+/* ============================================================
+   有物 · 收集视图样式
+   复用 app.css 的 token 与组件类，只补本视图需要的布局。
+   ============================================================ */
+
+.collect { display: flex; flex-direction: column; gap: var(--sp-4); }
+
+/* 拍照 / 相册 动作行 */
+.collect-photo-actions { display: flex; gap: var(--sp-3); }
+.collect-photo-actions .btn { flex: 1; cursor: pointer; }
+
+.collect-count { margin-top: var(--sp-4); }
+
+/* 缩略图网格 */
+.collect-photos {
+  margin-top: var(--sp-3);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: var(--sp-2);
+}
+.collect-thumb {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--surface-2);
+  box-shadow: var(--shadow-1);
+}
+.collect-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.collect-thumb-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(24, 22, 17, .6);
+  color: #fff;
+  font-size: 16px;
+  line-height: 1;
+  -webkit-tap-highlight-color: transparent;
+}
+.collect-thumb-remove:active { background: rgba(24, 22, 17, .88); }
+
+/* 收集页内的空态更紧凑 */
+.collect .empty { padding: var(--sp-6) var(--sp-4); }
+
+/* 状态行 */
+.collect-status {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  min-height: 1.4em;
+}
+
+/* 冲突提示与保留说明 */
+.conflict-box,
+.recovered-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  align-items: flex-start;
+  padding: var(--sp-4);
+  border-radius: var(--r-md);
+}
+.conflict-box { background: var(--amber-soft); }
+.conflict-text { color: var(--ink); font-size: var(--fs-sm); }
+.recovered-box { background: var(--surface-2); }
+.recovered-box .field-label { margin: 0; }
+.recovered-box .textarea { min-height: 72px; }
+
+/* 说明区字数提示 */
+.collect-note-meta {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--sp-2);
+}

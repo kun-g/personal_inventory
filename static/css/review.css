@@ -1,0 +1,285 @@
+/* ============================================================
+   有物 · 待整理队列视图样式
+   复用 app.css 的设计 token 与组件类（btn / field / input / select /
+   textarea / card / badge / sheet / empty / error-box / spinner）。
+   仅定义 review 视图的局部布局。
+   ============================================================ */
+
+/* ---------- 筛选分段控件 ---------- */
+.review-tabs {
+  display: flex;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-4) var(--sp-3);
+}
+.review-tab {
+  flex: 1;
+  min-height: var(--tap-min);
+  border-radius: var(--r-full);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+  background: var(--surface-2);
+  border: 1px solid transparent;
+  transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  -webkit-tap-highlight-color: transparent;
+}
+.review-tab.active {
+  background: var(--ink);
+  color: var(--surface);
+}
+
+/* ---------- 批量操作条 ---------- */
+.review-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 var(--sp-4) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-1);
+}
+.review-selected {
+  margin-right: auto;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+/* ---------- 列表与批次分组 ---------- */
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.review-batch {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+.review-batch--flash {
+  animation: review-flash 1.6s var(--ease);
+}
+@keyframes review-flash {
+  0% { box-shadow: 0 0 0 3px var(--accent-soft); }
+  100% { box-shadow: var(--shadow-1); }
+}
+.review-located {
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-xs);
+  color: var(--info);
+  background: var(--info-soft);
+}
+
+/* ---------- 候选行 ---------- */
+.review-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 64px;
+  padding: var(--sp-2) var(--sp-4);
+  cursor: pointer;
+  border-bottom: 1px solid var(--line);
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-1) var(--ease);
+}
+.review-row:last-child { border-bottom: 0; }
+.review-row:active { background: var(--surface-2); }
+.review-check {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--accent);
+  flex: none;
+}
+.review-thumb {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--surface-2);
+  display: grid;
+  place-items: center;
+}
+.review-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.review-thumb-empty { color: var(--ink-3); font-size: 20px; opacity: .5; }
+.review-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.review-name {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-meta {
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-loc {
+  font-size: var(--fs-2xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-chevron {
+  color: var(--ink-3);
+  font-size: var(--fs-lg);
+  flex: none;
+  min-width: 24px;
+  text-align: center;
+}
+
+/* ---------- 批次处理进度 ---------- */
+.review-progress {
+  padding: var(--sp-4);
+  border-bottom: 1px solid var(--line);
+}
+.review-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.review-progress-sub {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+.review-progress-actions {
+  margin-top: var(--sp-3);
+  display: flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.review-error {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--danger);
+}
+
+/* ---------- 反馈 / 重新整理状态 ---------- */
+.review-job {
+  padding: var(--sp-3) var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  border-bottom: 1px solid var(--line);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--fs-sm);
+}
+.review-job--failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.review-job-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-weight: 600;
+}
+.review-job-opinion {
+  font-size: var(--fs-xs);
+  color: inherit;
+  opacity: .85;
+  word-break: break-word;
+}
+
+/* ---------- 核对弹层 ---------- */
+.review-sheet .sheet__body {
+  flex: 1;
+  min-height: 0;
+}
+.review-photos {
+  display: flex;
+  gap: var(--sp-2);
+  overflow-x: auto;
+  padding-bottom: var(--sp-2);
+  margin-bottom: var(--sp-3);
+  -webkit-overflow-scrolling: touch;
+}
+.review-photo {
+  width: 72px;
+  height: 72px;
+  flex: none;
+  padding: 0;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  -webkit-tap-highlight-color: transparent;
+}
+.review-photo img { width: 100%; height: 100%; object-fit: cover; }
+
+.review-qty {
+  display: flex;
+  gap: var(--sp-2);
+}
+.review-qty .select { flex: 0 0 76px; min-width: 0; }
+.review-qty #rf-quantity { flex: 1; min-width: 0; }
+.review-qty #rf-unit { flex: 0 0 64px; min-width: 0; }
+.review-set-one { margin-top: var(--sp-2); }
+
+.review-status {
+  margin-top: var(--sp-3);
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  min-height: 1.2em;
+}
+
+.review-history {
+  padding: var(--sp-3);
+  background: var(--surface-2);
+  border-radius: var(--r-md);
+  margin-bottom: var(--sp-3);
+  font-size: var(--fs-sm);
+}
+.review-history strong { display: block; margin-bottom: var(--sp-1); }
+.review-history p { margin: 0; }
+
+.review-sheet-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  padding-bottom: calc(var(--sp-3) + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.review-sheet-foot-secondary {
+  display: flex;
+  gap: var(--sp-2);
+}
+.review-sheet-foot-secondary .btn { flex: 1; }
+.review-sheet-foot-main {
+  display: flex;
+  gap: var(--sp-2);
+}
+.review-sheet-foot-main .btn { flex: 1; }
+
+/* 照片大图 */
+.sheet--zoom .sheet__body {
+  display: grid;
+  place-items: center;
+  padding: var(--sp-4);
+}
+.review-zoom-img {
+  max-width: 100%;
+  max-height: 68vh;
+  object-fit: contain;
+  border-radius: var(--r-md);
+}
