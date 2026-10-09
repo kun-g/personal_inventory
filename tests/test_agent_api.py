@@ -153,7 +153,8 @@ def test_agent_candidate_id_collision_is_structured_and_atomic(app, client, loca
 
 def test_agent_collect_receipt_tracks_existing_batch(client, location):
     data = payload(client, location)
-    batch = client.post('/api/batches', json={'id': uid(), 'photos': data['photos'], 'location_id': location}, headers=H).json
+    batch = client.post('/api/batches', json={'id': uid(), 'photos': data['photos'], 'location_id': location,
+        'note': '  原样保留\n', 'photo_notes': {data['photos'][0]: '特写'}}, headers=H).json
     args = dict(id=uid(), operation_id=uid(), photos=data['photos'], location_id=location,
                 reason='收集照片', note='  原样保留\n', photo_notes={data['photos'][0]: '特写'})
     result = client.post('/api/agent/batches', json=args, headers=H)
