@@ -829,7 +829,10 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     @tool(annotations=WRITE)
     def move_stock(item_id: str, location_id: str, quantity: float, reason: str, request_key: str) -> dict:
-        """把部分库存移到另一位置，生成独立份额。重试沿用 request_key，新动作换键。"""
+        """把部分库存移到另一位置，生成独立份额。重试沿用 request_key，新动作换键。
+        失败显示 HTTP 状态和原因；对应 HTTP 错误为 error/code/retry/details，available 在 details 内，
+        版本冲突为 details.entity=item、details.current=当前物品版本；重新查看后用新键提交。
+        """
         require_request_key(request_key)
         item_id, location_id = str(uuid.UUID(item_id)), str(uuid.UUID(location_id))
         reason = reason_text(reason)
@@ -843,7 +846,9 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     @tool(annotations=WRITE, description='管理项目的预留、领用、归还和消耗。'
           'action 为 create、intend、clear_intent、reserve、release、checkout、return、consume、undo、close、reopen，'
           '或只读的 list、get、availability。checkout 另给 disposition=hold 或 consume；undo 给出该物品最新一条 movement_id。'
-          '写操作需要 reason 和非空 request_key，自动读取版本。相同参数重放同一回执，再次执行请换 request_key。409 后重新查看。')
+          '写操作需要 reason 和非空 request_key，自动读取版本。相同参数重放同一回执，再次执行请换 request_key。'
+          '失败显示 HTTP 状态和原因；对应 HTTP 错误为 error/code/retry/details，数量上下限位于 details。'
+          'version_conflict 的 details.entity 为 item 或 project，details.current 是该实体当前版本；重新查看后用新键提交。')
     def project_stock(action: str, request_key: str = '', project_id: str | None = None, name: str = '',
                       goal: str = '', item_id: str | None = None, quantity: float | None = None,
                       disposition: str | None = None, movement_id: int | None = None, reason: str = '') -> dict:

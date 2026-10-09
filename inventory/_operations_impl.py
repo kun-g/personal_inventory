@@ -58,9 +58,12 @@ def _reason(ctx, value, *, default=None, message='请填写修改原因'):
     return ctx._audit_reason
 
 
-def _expect_version(actual, expected, message, *, strict=False, code='version_conflict'):
+def _expect_version(actual, expected, message, *, strict=False, code='version_conflict', entity=None):
     if (strict and type(expected) is not int) or expected != actual:
-        raise DomainError(code, message, details={'current': actual})
+        details = {'current': actual}
+        if entity is not None:
+            details['entity'] = entity
+        raise DomainError(code, message, details=details)
 
 
 def _record_history(ctx, target, before, after, reason, *, table='history', kind=None, version=None):

@@ -70,6 +70,7 @@ def subtract(left, right):
 
 
 def bucket_sum(conn, item_id, bucket, project_id=None, unit=None):
+    """Keep exact Decimal totals for comparisons; serialize or validate only at the boundary."""
     sql = 'SELECT quantity FROM stock_commitments WHERE item_id=? AND bucket=?'
     args = [item_id, bucket]
     if bucket == 'consumed':
@@ -82,7 +83,7 @@ def bucket_sum(conn, item_id, bucket, project_id=None, unit=None):
         sql += ' AND project_id=?'
         args.append(project_id)
     # inventory-sql: allow-dynamic stock_commitments,stock_consumption -- fixed SELECT clauses above; item/project/unit are bound
-    return float(sum((Decimal(str(row[0])) for row in conn.execute(sql, args)), Decimal(0)))
+    return sum((Decimal(str(row[0])) for row in conn.execute(sql, args)), Decimal(0))
 
 
 def assert_item_edit(conn, before, fields):
@@ -97,10 +98,10 @@ def assert_item_edit(conn, before, fields):
     if fields['precision'] != 'exact' or fields['unit'] != before['unit']:
         fail('stock_committed', '该物品仍有项目预留或占用，不能改成非精确数量或更换单位')
     quantity = fields['quantity']
-    if quantity is None or quantity < reserved:
-        fail('stock_committed', '现存量不能少于仍有效的预留', reserved=reserved)
-    if held > 0 and quantity > before['quantity']:
-        fail('stock_committed', '有项目占用时不能上调现存量；请先归还')
+    minimum = reserved + held
+    if not same_number(quantity, before['quantity']) and (quantity is None or Decimal(str(quantity)) < minimum):
+        fail('stock_committed', '修改后的现存量不能少于有效预留与项目占用之和',
+             reserved=float(reserved), held=float(held), minimum=float(minimum))
     if fields['condition'] in ('disposed', 'incoming') and (reserved > 0 or held > 0):
         fail('stock_committed', '仍有预留或项目占用时不能标成已处理或待到货')
 
@@ -223,7 +224,7 @@ def share_state(conn, project_id, item):
         (project_id, item['id']))}
     return dict(quantity=number(item['quantity']), precision=item['precision'], unit=item['unit'],
                 version=item['version'], reserved=number(rows.get('reserved') or 0),
-                held=number(rows.get('held') or 0), consumed=bucket_sum(conn, item['id'], 'consumed', project_id, item['unit']),
+                held=number(rows.get('held') or 0), consumed=number(bucket_sum(conn, item['id'], 'consumed', project_id, item['unit'])),
                 intent='intent' in rows)
 
 
@@ -325,7 +326,8 @@ def perform_stock(ctx, project_id, payload):
 
     project = project_row(conn, project_id)
     whole_version(payload.get('project_version'), '项目版本无效')
-    operations._expect_version(project['version'], payload['project_version'], '项目已被修改，请重新查看', strict=True)
+    operations._expect_version(project['version'], payload['project_version'], '项目已被修改，请重新查看',
+                               strict=True, entity='project')
     open_project(project, action)
     if action == 'close':
         if project['status'] == 'closed':
@@ -346,7 +348,8 @@ def perform_stock(ctx, project_id, payload):
 
     item = load_item(conn, item_id)
     whole_version(payload.get('item_version'), '物品版本无效')
-    operations._expect_version(item['version'], payload['item_version'], '记录已被修改，请重新查看', strict=True)
+    operations._expect_version(item['version'], payload['item_version'], '物品已被修改，请重新查看',
+                               strict=True, entity='item')
     if 'unit' in payload and payload['unit'] not in (None, item['unit']):
         fail('unit_mismatch', '单位必须与物品一致，不能换算', unit=item['unit'])
     quantity = None
@@ -397,20 +400,21 @@ def change_stock(ctx, project, item, action, quantity, disposition, before):
     conn = ctx.conn
     project_id, item_id = project['id'], item['id']
     if action == 'reserve':
-        free = subtract(item['quantity'], bucket_sum(conn, item_id, 'reserved'))
-        if quantity > free:
-            fail('insufficient_available', '可用量不足', available=free, requested=quantity)
+        free = Decimal(str(item['quantity'])) - bucket_sum(conn, item_id, 'reserved')
+        if Decimal(str(quantity)) > free:
+            fail('insufficient_available', '可用量不足', available=float(free), requested=quantity)
         set_bucket(conn, project_id, item_id, 'reserved', add(before['reserved'], quantity), item['unit'])
     elif action == 'release':
         if quantity > before['reserved']:
             fail('insufficient_reserved', '预留量不足', reserved=before['reserved'], requested=quantity)
         set_bucket(conn, project_id, item_id, 'reserved', subtract(before['reserved'], quantity), item['unit'])
     elif action == 'checkout':
-        others = subtract(bucket_sum(conn, item_id, 'reserved'), before['reserved'])
-        limit = subtract(item['quantity'], others)
-        if quantity > limit:
+        own_reserved = Decimal(str(before['reserved']))
+        others = bucket_sum(conn, item_id, 'reserved') - own_reserved
+        limit = Decimal(str(item['quantity'])) - others
+        if Decimal(str(quantity)) > limit:
             fail('insufficient_available', '不能领用其他项目已预留的数量',
-                 available=subtract(limit, before['reserved']), reserved=before['reserved'], requested=quantity)
+                 available=float(limit - own_reserved), reserved=before['reserved'], requested=quantity)
         released = min(quantity, before['reserved'])
         set_bucket(conn, project_id, item_id, 'reserved', subtract(before['reserved'], released), item['unit'])
         change_stock_quantity(ctx, item, subtract(item['quantity'], quantity))
@@ -452,9 +456,13 @@ def undo_movement(ctx, project, item, payload, current):
     if not same_state(current, after):
         fail('movement_not_reversible', '物品在这条变动之后又被修改，请用释放或归还')
     before = json.loads(movement['before_json'])
+    reduces_on_hand = (before['quantity'] is not None and current['quantity'] is not None
+                       and before['quantity'] < current['quantity'])
     if project['status'] == 'closed' and (before['reserved'] > current['reserved']
+                                         or before['held'] > current['held']
+                                         or reduces_on_hand
                                          or before['intent'] and not current['intent']):
-        fail('project_closed', '请先重新打开项目，再撤销会恢复预留或意向的变动')
+        fail('project_closed', '请先重新打开项目，再撤销会增加预留或占用、减少现存量或恢复意向的变动')
     apply_buckets(conn, project['id'], item, before)
     change_stock_quantity(ctx, item, before['quantity'])
     fresh = load_item(conn, item['id'])

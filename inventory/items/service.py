@@ -4,6 +4,7 @@ transaction_item is a temporary compatibility shim for the original kernel API;
 HTTP uses CreateItem/UpdateItem and CLI uses NormalizeCategory through apply.
 """
 import json
+from decimal import Decimal
 
 from inventory import _operations_impl as operations
 from inventory.commands import Command
@@ -294,12 +295,13 @@ class MoveStock(Command):
         operations._reason(ctx, self.payload.get('reason'))
         conn, payload = ctx.conn, self.payload
         source = load_item(conn, self.target)
-        operations._expect_version(source['version'], payload.get('version'), '记录已被修改，请重新查看', strict=True)
+        operations._expect_version(source['version'], payload.get('version'), '物品已被修改，请重新查看',
+                                   strict=True, entity='item')
         require_formal(source)
         quantity = positive_quantity(payload.get('quantity'))
-        free = subtract(source['quantity'], bucket_sum(conn, source['id'], 'reserved'))
-        if quantity > free:
-            raise DomainError('insufficient_available', '只能移动未预留的现存量', details=dict(available=free))
+        free = Decimal(str(source['quantity'])) - bucket_sum(conn, source['id'], 'reserved')
+        if Decimal(str(quantity)) > free:
+            raise DomainError('insufficient_available', '只能移动未预留的现存量', details=dict(available=float(free)))
         location_id = identifier(payload.get('location_id'))
         require_location(conn, location_id)
         location = conn.execute('SELECT * FROM locations WHERE id=?', (location_id,)).fetchone()

@@ -42,12 +42,13 @@ def test_consumption_does_not_block_restock_or_recount_and_keeps_original_units(
                 movement_id=consumed.json['movement_id']).status_code == 409
 
 
-@pytest.mark.parametrize('action', ['checkout', 'release', 'clear_intent'])
-def test_closed_project_undo_cannot_recreate_reservation_or_intent(client, location, action):
+@pytest.mark.parametrize('action', ['checkout', 'release', 'clear_intent', 'return', 'consume'])
+def test_closed_project_undo_cannot_restore_commitments_or_reduce_on_hand(client, location, action):
     item, project = make_item(client, location, quantity=3), create_project(client)
-    prep = 'intend' if action == 'clear_intent' else 'reserve'
-    first = move(client, project, prep, item, None if prep == 'intend' else 1)
-    changed = move(client, first.json['project'], action, item, None if action == 'clear_intent' else 1, disposition='hold')
+    prep = 'intend' if action == 'clear_intent' else 'checkout' if action in ('return', 'consume') else 'reserve'
+    first = move(client, project, prep, item, None if prep == 'intend' else 1, disposition='hold')
+    changed = move(client, first.json['project'], action, current_item(client, item),
+                   None if action == 'clear_intent' else 1, disposition='hold')
     assert changed.status_code == 200, changed.json
     closed = move(client, changed.json['project'], 'close')
     before = client.get(f"/api/projects/{project['id']}").json
@@ -61,6 +62,81 @@ def test_closed_project_undo_cannot_recreate_reservation_or_intent(client, locat
     reopened = move(client, closed.json['project'], 'reopen')
     allowed = move(client, reopened.json['project'], 'undo', current, movement_id=changed.json['movement_id'])
     assert allowed.status_code == 200
+
+
+@pytest.mark.parametrize('action,own_reserved', [('reserve', 0), ('checkout', 0), ('checkout', 1e8), ('move', 0)])
+def test_comparison_only_balances_keep_tiny_other_reservation(client, location, action, own_reserved):
+    item = make_item(client, location, quantity=1e9)
+    owner, other = create_project(client, '微量预留'), create_project(client, '另一个项目')
+    assert move(client, owner, 'reserve', item, 1e-9).status_code == 200
+    if own_reserved:
+        reserved = move(client, other, 'reserve', item, own_reserved)
+        assert reserved.status_code == 200, reserved.json
+        other = reserved.json['project']
+    dest = client.post('/api/locations', headers=H, json=dict(id=uid(), code='TINY', name='移动目标')).json
+
+    def submit(quantity, operation_id):
+        if action == 'move':
+            return client.post(f"/api/items/{item['id']}/move", headers=H, json=dict(
+                version=item['version'], operation_id=operation_id, reason='测试比较精度',
+                location_id=dest['id'], quantity=quantity))
+        return move(client, other, action, item, quantity, disposition='hold', operation_id=operation_id)
+
+    denied_id = uid()
+    denied = submit(1e9, denied_id)
+    assert denied.status_code == 409 and denied.json['code'] == 'insufficient_available', denied.json
+    assert 'available' in denied.json['details'] and 'available' not in denied.json
+    assert client.get(f'/api/agent/operations/{denied_id}').status_code == 404
+    operation_id = uid()
+    result = submit(1, operation_id)
+    assert result.status_code == 200, result.json
+    assert submit(1, operation_id).json == result.json
+    assert current_item(client, item)['quantity'] == (1e9 if action == 'reserve' else 1e9 - 1)
+    commitments = client.get(f"/api/projects/{owner['id']}").json['commitments']
+    assert [(row['bucket'], row['quantity']) for row in commitments] == [('reserved', 1e-9)]
+
+
+@pytest.mark.parametrize('reserved', [0, 1, 1e-9])
+def test_restock_with_holds_requires_reserved_plus_held(client, location, reserved):
+    item, project = make_item(client, location, quantity=10), create_project(client)
+    checked = move(client, project, 'checkout', item, 5, disposition='hold')
+    consumed = move(client, checked.json['project'], 'consume', current_item(client, item), 3)
+    assert consumed.status_code == 200
+    if reserved:
+        assert move(client, consumed.json['project'], 'reserve', current_item(client, item), reserved).status_code == 200
+    before = current_item(client, item)
+    assert before['quantity'] == 5
+    denied = edit(client, item, quantity=2 if reserved else 1)
+    assert denied.status_code == 409 and denied.json['code'] == 'stock_committed', denied.json
+    assert denied.json['details'] == dict(reserved=reserved, held=2, minimum=reserved + 2)
+    assert '预留与项目占用之和' in denied.json['error']
+    assert current_item(client, item) == before
+    restocked = edit(client, item, quantity=15)
+    assert restocked.status_code == 200, restocked.json
+    view = client.get(f"/api/items/{item['id']}").json['availability']
+    assert (view['on_hand'], view['held'], view['consumed']) == (15, 2, 3)
+    assert edit(client, item, quantity=reserved + 2).status_code == 200
+
+
+def test_metadata_edit_does_not_apply_restock_minimum(client, location):
+    item, project = make_item(client, location, quantity=5), create_project(client)
+    assert move(client, project, 'checkout', item, 5, disposition='hold').status_code == 200
+    note = edit(client, item, notes='全部已经领走，只补备注')
+    assert note.status_code == 200 and note.json['quantity'] == 0
+
+
+@pytest.mark.parametrize('entity', ['item', 'project'])
+def test_project_version_conflicts_identify_entity_in_details(client, location, entity):
+    item, project = make_item(client, location, quantity=5), create_project(client)
+    if entity == 'item':
+        assert edit(client, item, notes='推进物品版本').status_code == 200
+    else:
+        assert move(client, project, 'intend', item).status_code == 200
+    response = move(client, project, 'reserve', item, 1)
+    assert response.status_code == 409 and response.json['code'] == 'version_conflict'
+    assert response.json['retry'] == 'refresh'
+    assert response.json['details'] == {'entity': entity, 'current': 2}
+    assert 'current' not in response.json
 
 
 def test_reads_tolerate_float_precision_for_single_and_same_model_totals(client, app, location):

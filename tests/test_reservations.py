@@ -90,10 +90,10 @@ def test_design_example_keeps_global_available(client, location):
     history = client.get(f"/api/items/{first['id']}/history").json
     assert history[0]['reason'].startswith('[agent] ')
 
-    # The shelf edit cannot resurrect the held board or erase the remaining reservation.
+    # A shelf recount cannot fall below the sum of reservations and holds.
     stale = current_item(client, first)
     blocked = client.put(f"/api/items/{first['id']}", headers=H, json={
-        **stale, 'quantity': 2, 'version': stale['version'], 'operation_id': uid(), 'reason': '盘点上调'})
+        **stale, 'quantity': 0, 'version': stale['version'], 'operation_id': uid(), 'reason': '盘点下调'})
     assert blocked.status_code == 409 and blocked.json['code'] == 'stock_committed'
     note = client.put(f"/api/items/{first['id']}", headers=H, json={
         **stale, 'notes': '只改备注', 'version': stale['version'], 'operation_id': uid(), 'reason': '补备注'})
