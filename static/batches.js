@@ -66,6 +66,7 @@ function renderBatchPhotos(){
  $('batch-picker-label').textContent=batchUpload.photos.length?'继续添加照片':'从相册添加';$('batch-clear').classList.toggle('hidden',!batchUpload.photos.length);
  document.querySelectorAll('[data-batch-remove]').forEach(b=>b.onclick=async()=>{if(batchBusy||!batchRestored)return;clearBatchConflict();batchUpload.photos.splice(Number(b.dataset.batchRemove),1);renderBatchPhotos();await persistBatchUpload();});
  $('batch-upload-status').textContent=`已选 ${batchUpload.photos.length} / 20 张，照片草稿保留在本机`;
+ if(typeof setCollectPending==='function')setCollectPending(batchUpload.photos.length>0);
 }
 async function addBatchPhotos(e){
  if(batchBusy||!batchRestored)return;const files=[...e.target.files];if(!files.length)return;batchBusy=true;
