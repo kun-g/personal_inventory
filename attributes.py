@@ -79,6 +79,8 @@ def _expand(entry):
     if any(not isinstance(name, str) or not name.strip() for name in capabilities) or len(capabilities) != len(set(capabilities)):
         raise AttributesInvalid('属性模式的能力词无效或重复')
     expanded = {'capabilities': capabilities, 'parameters': parameters}
+    if 'completion' in entry:
+        expanded['completion'] = copy.deepcopy(entry['completion'])
     if entry.get('shared_with'):
         expanded['shared_with'] = entry['shared_with']
     return expanded

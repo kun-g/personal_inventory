@@ -9,6 +9,7 @@ from categories import normalize_model_result, prompt_categories
 from flask import current_app, has_app_context, jsonify, request
 from recognition import ModelOutputError, recognition_error, vision_json
 from inventory.operations import apply
+from inventory.items.completion import PHOTO_PROMPT, normalize_assessments
 from inventory.batches import service as batch_service
 from operation_http import context as operation_context, response as operation_response
 
@@ -31,7 +32,7 @@ from inventory.batches.candidates import (NOTE_START, NOTE_END, without_source_n
 
 
 def recognize_groups(paths, feedback=None, originals=None, *, note='', photo_notes=None, normalization=None):
-    prompt = PROMPT
+    prompt = PROMPT + PHOTO_PROMPT
     if feedback:
         prompt_originals=[{k:without_source_notes(v) if k=='notes' else v for k,v in r.items()
                            if k not in ('quantity_evidence','quantity_locked')} for r in (originals or [])]
@@ -88,6 +89,11 @@ def normalize_groups(value, count, *, batch=None, photos=None, used_quotes=None,
         # Raw model fields never cross this boundary. Only a grounded extraction is retained.
         quantity=normalize_quantity(r,batch,[photos[i-1] for i in valid],originals or [],used_quotes) if batch is not None else {}
         extra={'attributes':r['attributes']} if isinstance(r.get('attributes'),dict) else {}
+        if photos:
+            assessments = [p for p in normalize_assessments(r.get('photo_assessments'), photos)
+                           if p['photo_id'] in [photos[i-1] for i in valid]]
+            if assessments:
+                extra['photo_assessments'] = assessments
         kept.append({**{k:(r[k] if isinstance(r.get(k),str) else '') for k in TEXT_LIMITS},**quantity,'photo_indices':valid,**extra})
     covered={i for r in kept for i in r['photo_indices']}
     missing=[i for i in range(1,count+1) if i not in covered]

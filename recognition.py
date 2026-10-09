@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from attributes import accept_extraction, extraction_prompt, schema_for
 from categories import normalize_model_result, prompt_categories
+from inventory.items.completion import PHOTO_PROMPT, normalize_assessments
 from flask import abort, jsonify
 
 MODEL = 'claude-sonnet-5-5'
@@ -121,13 +122,16 @@ def vision_json(paths, prompt, max_tokens=1800):
         raise ModelOutputError(result) from None
 
 def recognize(paths):
-    value = vision_json(paths, PROMPT)
+    value = vision_json(paths, PROMPT + PHOTO_PROMPT, 2600)
     limits = {'name':150, 'category':80, 'model':150, 'evidence':1500, 'uses':1500, 'uncertainty':1500, 'confidence':10}
     if not isinstance(value, dict) or any(not isinstance(value.get(k), str) for k in limits):
         raise ValueError('识别结果格式无效')
     if value['confidence'] not in ('low', 'medium', 'high'):
         raise ValueError('置信度无效')
     result = normalize_model_result({k:value[k] for k in limits}, 'uncertainty', limits)
+    assessments = normalize_assessments(value.get('photo_assessments'), [path.name for path in paths])
+    if assessments:
+        result['photo_assessments'] = assessments
     raw = value.get('attributes')
     if isinstance(raw, dict):
         document = accept_extraction(result['category'], raw)

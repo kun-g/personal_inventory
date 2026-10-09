@@ -88,6 +88,8 @@ def validate_candidates(ctx, b, rows):
         fields_by_id[rid]=fields
         photos=json.loads(fields['photos'])
         trusted={k:original[rid][k] for k in ('quantity_locked','quantity_evidence') if rid in original and k in original[rid]}
+        from inventory.items.service import bound_assessments
+        trusted['photo_assessments']=bound_assessments(original.get(rid, {}).get('photo_assessments'), photos)
         trusted['quantity_locked']=quantity_locked({'photos':photos,**trusted},b)
         # Keep the server's extraction for display. Commit does not write it onto the item.
         if isinstance(original.get(rid, {}).get('attributes'), dict):

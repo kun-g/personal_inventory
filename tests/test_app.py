@@ -284,7 +284,7 @@ def test_cloud_paths_send_only_resized_oriented_previews(app, client, location, 
     assert result.status_code == 202
     assert app.run_batch_job()
     assert client.get('/api/batches/'+batch['id']).json['feedback'][0]['status'] == 'ready'
-    assert [body['max_tokens'] for body in calls] == [1800, 5000, 5000]
+    assert [body['max_tokens'] for body in calls] == [2600, 5000, 5000]
     for body in calls[1:]:
         prompt = body['messages'][0]['content'][0]['text']
         assert prompt.count('整批合成卡片') == prompt.count('合成红色正面') == 1
@@ -778,7 +778,7 @@ def test_batch_notes_survive_recognition_feedback_and_commit(app, client, locati
         assert note in row['notes'] and photo_notes[ids[0]] in row['notes'] and photo_notes[ids[2]] in row['notes']
         assert photo_notes[ids[1]] not in row['notes'] and photo_notes[ids[1]] in ungrouped['notes']
     else:
-        assert calls[0][1]==batches.PROMPT and row['notes']=='模型证据'
+        assert calls[0][1]==batches.PROMPT + batches.PHOTO_PROMPT and row['notes']=='模型证据'
     assert calls[0][2]==5000
     opinion='这两张是同一件的正反面，请重新整理'
     feedback=client.post('/api/batches/'+b['id']+'/feedback',json=dict(
@@ -967,9 +967,9 @@ def test_whitespace_notes_remain_stored_without_prompt_or_candidate_blocks(app, 
     monkeypatch.setattr(batches,'vision_json',lambda paths,prompt,tokens:prompts.append(prompt) or {'items':[dict(name='物品',category='其他',notes='证据',photo_indices=[1])]})
     assert app.run_batch_job()
     b=client.get('/api/batches/'+body['id']).json
-    assert prompts==[batches.PROMPT] and b['candidates'][0]['notes']=='证据'
+    assert prompts==[batches.PROMPT + batches.PHOTO_PROMPT] and b['candidates'][0]['notes']=='证据'
     batches.recognize_groups([Path(pid)],note=body['note'],photo_notes=body['photo_notes'])
-    assert prompts[-1]==batches.PROMPT
+    assert prompts[-1]==batches.PROMPT + batches.PHOTO_PROMPT
     assert b['note']==body['note'] and b['photo_notes']==body['photo_notes']
 
 

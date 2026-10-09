@@ -793,7 +793,7 @@ const state = {
   sheet: null,
   leaving: [],
   popId: null,
-  adviceOpen: true,
+  adviceOpen: false,
   from: "list",
   lastNav: ""
 };
@@ -899,19 +899,18 @@ function removeSuggestion(item, suggestion, after) {
 }
 function writeHash() {
   let hash = "#/";
-  if (state.view === "audit") hash = "#/audit";
-  else if (state.view === "detail" && state.itemId) {
+  if (state.view === "detail" && state.itemId) {
     hash = "#/item/" + state.itemId;
     if (state.sheet) hash += "/" + state.sheet.action + "/" + state.sheet.suggestionId;
   }
   if (location.hash !== hash) history.replaceState(null, "", hash);
 }
 function go(view, id) {
-  if (view === "detail" && state.view !== "detail") state.from = state.view === "audit" ? "audit" : "list";
+  if (view === "detail" && state.view !== "detail") state.from = "list";
   state.view = view;
   state.itemId = view === "detail" ? id : null;
   state.sheet = null;
-  if (view === "detail") state.adviceOpen = true;
+  if (view === "detail") state.adviceOpen = false;
   writeHash();
   render();
 }
@@ -938,7 +937,7 @@ function resetDemo() {
   state.sheet = null;
   state.leaving = [];
   state.popId = null;
-  state.adviceOpen = true;
+  state.adviceOpen = false;
   state.from = "list";
   writeHash();
   render();
@@ -947,15 +946,11 @@ function readHash() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const [a, b, c, d] = parts;
   state.sheet = null;
-  if (a === "audit") {
-    state.view = "audit";
-    return;
-  }
   const item = b && itemById(b);
   if (a === "item" && item) {
     state.view = "detail";
     state.itemId = b;
-    state.adviceOpen = true;
+    state.adviceOpen = false;
     const suggestion = d && item.suggestions.find((entry) => entry.id === d);
     const action = suggestion && suggestion.kind === "photo" ? "shoot" : "fill";
     if (suggestion && (c === "shoot" || c === "fill")) {
@@ -966,26 +961,6 @@ function readHash() {
   state.view = "list";
 }
 
-function badge(count, pop) {
-  if (!count) return null;
-  return h("span", { class: pop ? "badge pop" : "badge", "data-badge": "1", "data-count": count }, ["可补全 " + count]);
-}
-function segment() {
-  return h("div", { class: "segment", role: "tablist" }, [
-    h("button", {
-      type: "button",
-      role: "tab",
-      "aria-selected": state.view === "list" ? "true" : "false",
-      onclick: () => go("list")
-    }, ["库存"]),
-    h("button", {
-      type: "button",
-      role: "tab",
-      "aria-selected": state.view === "audit" ? "true" : "false",
-      onclick: () => go("audit")
-    }, ["体检"])
-  ]);
-}
 function footer() {
   return h("div", {}, [
     h("p", { class: "foot" }, ["假数据，只活在这个页面里。"]),
@@ -1030,13 +1005,10 @@ function noteBlock(item) {
   return h("div", { class: "note", "data-note": "1" }, kids);
 }
 function renderList() {
-  const pendingItems = state.items.filter((item) => item.suggestions.length).length;
   return h("div", { "data-view": "list" }, [
     h("div", { class: "head" }, [
-      h("div", {}, [h("p", { class: "eyebrow" }, ["有物 · 原型"]), h("h1", {}, ["库存"])]),
-      h("div", { class: "count" }, [h("strong", {}, [String(pendingItems)]), h("span", {}, ["件可补"])])
+      h("div", {}, [h("p", { class: "eyebrow" }, ["有物 · 原型"]), h("h1", {}, ["库存"])])
     ]),
-    segment(),
     ...state.items.map((item) => h("button", {
       class: "card",
       type: "button",
@@ -1047,39 +1019,8 @@ function renderList() {
       h("span", { class: "card-copy" }, [
         h("h2", {}, [item.name]),
         h("p", {}, [item.category.replace("/", " · ")])
-      ]),
-      badge(item.suggestions.length, state.popId === item.id)
-    ])),
-    footer()
-  ]);
-}
-function renderAudit() {
-  const rows = state.items
-    .filter((item) => item.suggestions.length)
-    .slice()
-    .sort((a, b) => b.suggestions.length - a.suggestions.length || a.name.localeCompare(b.name, "zh"));
-  const quiet = state.items.filter((item) => !item.suggestions.length).map((item) => item.name);
-  return h("div", { "data-view": "audit" }, [
-    h("div", { class: "head" }, [
-      h("div", {}, [h("p", { class: "eyebrow" }, ["有物 · 原型"]), h("h1", {}, ["体检"])]),
-      h("div", { class: "count" }, [h("strong", { "data-total": openCount() }, [String(openCount())]), h("span", {}, ["条建议"])])
-    ]),
-    segment(),
-    h("p", { class: "lede" }, ["照片、属性和位置，缺得越多越靠前。"]),
-    ...rows.map((item) => h("button", {
-      class: "audit-row",
-      type: "button",
-      "data-audit-item": item.id,
-      "data-count": item.suggestions.length,
-      onclick: () => go("detail", item.id)
-    }, [
-      h("span", { class: "n" }, [String(item.suggestions.length)]),
-      h("span", {}, [
-        h("h2", {}, [item.name]),
-        h("p", { class: "bits" }, [item.suggestions.map((suggestion) => suggestion.title).join(" · ")])
       ])
     ])),
-    quiet.length ? h("p", { class: "foot" }, [quiet.join("、") + " 已齐，不在这张单上。"]) : null,
     footer()
   ]);
 }
@@ -1090,8 +1031,7 @@ function renderDetail() {
   const advice = h("details", { class: "advice", "data-advice": "1" }, [
     h("summary", {}, [
       h("span", { class: "twist", "aria-hidden": "true" }),
-      "补全建议",
-      badge(item.suggestions.length, state.popId === item.id)
+      "补全建议"
     ]),
     noteBlock(item),
     rows.length ? h("div", { class: "rows" }, rows.map((suggestion) => suggestionRow(item, suggestion))) : h("p", { class: "done", "data-empty": "1" }, ["没有要补的"])
@@ -1111,7 +1051,7 @@ function renderDetail() {
     h("p", { class: "meta" }, [item.category.replace("/", " · ")]),
     place,
     item.facts.length ? h("div", { class: "facts" }, item.facts.map((fact) => h("span", { class: "fact", "data-fact": fact.label }, [h("b", {}, [fact.label + " "]), fact.value]))) : null,
-    item.suggestions.length || item.noteText || (item.pending && item.pending.length) ? advice : h("p", { class: "done", "data-empty": "1" }, ["没有要补的"]),
+    advice,
     h("p", { class: "kicker" }, ["已有照片"]),
     h("div", { class: "shots" }, item.photos.map((photo) => h("figure", { class: "shot" }, [
       art(item.id),
@@ -1242,7 +1182,7 @@ function render() {
   const app = document.getElementById("app");
   const phone = h("div", { class: "phone" });
   const scroll = h("div", { class: "scroll" });
-  const view = state.view === "audit" ? renderAudit() : state.view === "detail" ? renderDetail() : renderList();
+  const view = state.view === "detail" ? renderDetail() : renderList();
   scroll.append(view);
   phone.append(scroll);
   renderSheet(phone);
