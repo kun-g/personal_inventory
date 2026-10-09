@@ -3,8 +3,7 @@
 Confirming a place, recording usage, placing a found item, reverting an audit, and
 deciding an idle candidate are commands. HTTP and MCP only build the command and
 call inventory.operations.apply. Audit tables are written here. Item rows and
-history go through the items service inside the same transaction. Intent rows on
-an audit-created item are cleared through the projects service in that transaction.
+history go through the items service inside the same transaction.
 """
 import json
 import uuid
@@ -17,7 +16,6 @@ from inventory.errors import NOT_FOUND_MESSAGE, DomainError
 from inventory.items.service import (USAGE_CODES, apply_item_changes, ensure_usage_frequency,
                                      insert_item, item_dict, usage_label)
 from inventory.locations.service import SYSTEM_TYPES
-from inventory.projects.service import clear_item_intents
 from inventory.values import identifier, now, text
 
 LINE_FIELDS = {'item_id', 'result', 'note', 'usage'}
@@ -199,19 +197,9 @@ def _open_missing_ids(conn, loc_id):
     return {row['item_id'] for row in rows}
 
 
-def _project_busy_ids(conn):
-    """Reservations and holds. An intent row does not take the item off the idle list."""
-    if not conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_commitments'").fetchone():
-        return set()
-    rows = conn.execute(
-        "SELECT item_id FROM stock_commitments WHERE bucket IN ('reserved', 'held')").fetchall()
-    return {row['item_id'] for row in rows}
-
-
-def _idle_of(item, stamp, missing_ids, busy_ids=()):
-    """Present, rarely used, idle for one default cycle, and not reserved or held."""
-    if (item['id'] in missing_ids or item['id'] in busy_ids
+def _idle_of(item, stamp, missing_ids):
+    """Present, rarely used, and idle for one default cycle."""
+    if (item['id'] in missing_ids
             or item['condition'] in ('disposed', 'incoming')):
         return None
     usage = item.get('usage_frequency')
@@ -227,9 +215,8 @@ def _idle_of(item, stamp, missing_ids, busy_ids=()):
 
 def _idle_candidates(conn, loc_id, stamp):
     missing_ids = _open_missing_ids(conn, loc_id)
-    busy_ids = _project_busy_ids(conn)
     return [row for item in _expected_items(conn, loc_id)
-            if (row := _idle_of(item, stamp, missing_ids, busy_ids))]
+            if (row := _idle_of(item, stamp, missing_ids))]
 
 
 def _note_with(notes, prefix, line):
@@ -646,7 +633,6 @@ class RevertLocationAudit(Command):
             (audit_id, audit_id)).fetchall()
         disposed = []
         for row in created:
-            clear_item_intents(conn, row['item_id'])
             current = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (row['item_id'],)).fetchone())
             apply_item_changes(ctx, current, {'condition': 'disposed'}, reason=reason)
             disposed.append(row['item_id'])
@@ -757,7 +743,7 @@ class DecideIdleCandidate(Command):
         if item['condition'] == 'disposed':
             _fail('idle_already_settled', '这件已经处理。要改去向请先撤销那次处理；系统不会自动再写一次。')
         if item['location_id'] != loc_id or _idle_of(
-                item, stamp, _open_missing_ids(conn, loc_id), _project_busy_ids(conn)) is None:
+                item, stamp, _open_missing_ids(conn, loc_id)) is None:
             _fail('idle_not_candidate', '这件现在不是这个位置的闲置候选。')
         if action == 'keep':
             notes = _note_with(item['notes'], KEEP_PREFIX, f'复盘：{stamp[:10]} 保留')

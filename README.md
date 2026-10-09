@@ -15,9 +15,9 @@
 - Obsidian 只读导入，保留原文和来源，重复导入跳过已有记录。
 - SQLite 与原照片备份、恢复检查、访问口令登录。
 
-已实现项目记录、预留/领用/归还/消耗及精确数量的部分移动，HTTP/MCP 接口与最小项目页面见 [项目库存](docs/features/reservations.md)。物品详情显示可用、预留和项目占用。
+精确数量支持部分移动到另一位置，生成独立库存份额，见 [库存份额移动](docs/features/stock-moves.md)。
 
-尚未实现：项目推荐与自动配料、完整项目操作界面、完整离线浏览同步。AI 建议需人工核对后保存。无图片的历史条目可查询编辑，新录入需要照片。
+尚未实现：完整离线浏览同步。AI 建议需人工核对后保存。无图片的历史条目可查询编辑，新录入需要照片。
 
 ## 启动
 
@@ -227,7 +227,7 @@ orca terminal create --worktree current --command 'codex' --json
 
 | 工具 | 用途 |
 | --- | --- |
-| `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含可用/预留/项目占用、历史及识别状态 |
+| `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含物品字段、历史及识别状态 |
 | `list_locations`、`list_review_queue` | 位置和待整理候选；指定 `batch_id` 可查询收集、重新整理的进展 |
 | `list_consumables` | 耗材属性的补货、动态临期和干燥剂提醒清单 |
 | `update_consumable` | 记录总余量、已补货、已更换干燥剂；属性版本、回执与可撤销历史 |
@@ -243,9 +243,7 @@ orca terminal create --worktree current --command 'codex' --json
 | `record_location_audit` | 提交一次位置巡检，或撤销该位置最近一次。周期由服务端计算；可以顺手记使用频率 |
 | `decide_idle_candidate` | 确认巡检小结里的一条闲置候选：保留、送人、卖掉或丢弃 |
 | `get_item_attributes`、`search_attributes`、`set_item_attributes` | 按分类读取或整份替换属性，并按能力、参数精确筛选。值和证据默认打码，`reveal=true` 才看原文。写回打码值会保留原值。`set_item_attributes` 必须带 `request_key`。属性撤销走 `revert_change` 且 `entity=attributes` |
-| `get_project` | 只读项目列表；指定 project_id 查看用料、意向、预留、占用、逐单位消耗及变动 |
-| `project_stock` | 项目创建、预留/释放、领用、归还、消耗、关闭/重开与撤销；兼容 `list/get/availability`。规则见 [项目库存](docs/features/reservations.md) |
-| `move_stock` | 将未预留的精确库存原子移动到另一个位置的新份额；自动读版本，重试复用 request_key |
+| `move_stock` | 将精确库存原子移动到另一个位置的新份额；自动读版本，重试复用 request_key |
 | `get_showcase_candidates`、`get_showcase_image` | 只读展示图候选与图片 |
 | `submit_showcase_candidate`、`set_item_showcase`、`request_item_cutout` | 提交/选择展示图候选或重新抠图 |
 
@@ -271,7 +269,7 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 
 使用持久操作回执的工具以 `replayed: true` 标记历史回执（包括并发重叠后由服务端返回的回执），不代表本次刚写入或仍然生效；正常写入返回 `replayed: false`。`start_recognition` 重放另附 `current_job`，表示物品最新识别任务（可能是后续任务）；其他当前状态用 `get_item` 或 `list_review_queue` 查询。位置复用稳定 id，重新整理复用反馈 id。`revert_change` 撤销物品或位置都必须提供非空 `request_key`，每次新的撤销使用新值、重试复用原值；它会覆盖目标历史之后的字段修改，并新增历史。撤销 agent 新建或候选入库时标记 `disposed`，不物理删除物品或照片。
 
-候选合并用 `revert_change(entity="candidate_merge", item_id=merge_id, history_id=0, reason=..., request_key=...)` 整次撤销，恢复物品、属性并将候选退回待核对；后续变动仍须先撤回，项目预留/占用冲突会整笔拒绝。合并会按取舍写入识别属性（包括序列号，响应保持打码），普通确认入库只保留候选属性。
+候选合并用 `revert_change(entity="candidate_merge", item_id=merge_id, history_id=0, reason=..., request_key=...)` 整次撤销，恢复物品、属性并将候选退回待核对；后续变动仍须先撤回。合并会按取舍写入识别属性（包括序列号，响应保持打码），普通确认入库只保留候选属性。
 
 `create_location`、`collect_photos`、`start_recognition` 不写入物品 history；请求中的 `[agent]` 原因不构成物品历史审计。`request_reorganize` 的意见保存在批次反馈中。位置编辑、归档、删除和撤销写入独立 `location_history`，见下方位置管理。
 
@@ -291,7 +289,6 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
   "mcp__inventory-local__list_missing_findings",
   "mcp__inventory-local__get_item_attributes",
   "mcp__inventory-local__search_attributes",
-  "mcp__inventory-local__get_project",
   "mcp__inventory-local__get_showcase_candidates",
   "mcp__inventory-local__get_showcase_image"
 ]}}
@@ -301,11 +298,11 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 
 验证命令：`.venv/bin/python -m pytest -q` 和 `node --test tests/`。`tests/test_inventory_mcp.py` 使用临时目录、随机端口和固定假识别器，通过真实 stdio 子进程验证完整收集、核对、撤销、重试流程；不依赖实时模型，也不访问 8765。
 
-## 项目库存（#36）
+## 库存份额移动与项目下线（#58）
 
-精确数量的可用量 = 现存量 − 有效预留；领用在同一事务内扣现存并释放本项目预留，可回收部分记为占用，消耗单独记账；归还只从占用移回原份额。估计和未知数量只能标注意向。历史消耗保留原单位，不阻止结清后的补货和重新盘点。物品详情显示「可用 / 预留 / 项目占用」，项目页提供简单列表、创建和用料查看。
+`move_stock` / `POST /api/items/:id/move` 将精确现存量拆到另一位置的新份额，源份额数量减少，目标份额数量增加，历史和回执一起提交。项目记录、项目库存动作、可用量投影与两个项目 MCP 工具已移除；当前 MCP 共 38 个工具。
 
-HTTP 提供 `/api/projects`、项目库存动作和物品可用量接口，并保留 `/api/agent/` 别名；MCP 提供 `get_project`、`project_stock` 与 `move_stock`。所有写入通过统一 `inventory.operations.apply`，校验原因和版本，保存审计及幂等回执。规则、接口和数据升级说明见 [docs/features/reservations.md](docs/features/reservations.md)，本轮验证见 [docs/validation/2026-10-09-issue-36.md](docs/validation/2026-10-09-issue-36.md)。
+已有数据首次启动会自动备份数据库到 `data/backups/before-remove-projects-*.sqlite3`，随后事务删除项目专用表；照片、物品、历史、回执、移动和候选合并事件保留。维护时可先运行 `manage.py remove-projects --data <目录> --dry-run`，再以 `--apply` 执行。此数据库备份只用于该迁移回退；完整照片备份仍使用 `manage.py backup`。详见 [库存份额移动与升级](docs/features/stock-moves.md)。
 
 ## 位置管理（#29）
 
@@ -329,7 +326,7 @@ MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delet
 
 ## 耗材补货与临期（#35）
 
-「库存 → 补货清单」查看补货、临期和干燥剂待办，可跳转物品详情核对属性。完整卡片与购物清单交互留给前端选型。耗材余量、阈值、有效期、防潮及干燥剂更换日期都存入 #32 的耗材属性，不解析备注，不修改项目库存数量。
+「库存 → 补货清单」查看补货、临期和干燥剂待办，可跳转物品详情核对属性。完整卡片与购物清单交互留给前端选型。耗材余量、阈值、有效期、防潮及干燥剂更换日期都存入 #32 的耗材属性，不解析备注，不修改物品库存数量。
 
 `GET /api/consumables` / MCP `list_consumables` 支持 `filter=attention/all/restock/expiry/moisture`，显示预计可用天数和速度来源。有效余量下降段累积满 7 天时估算历史速度，否则先用名称和单位匹配的默认值；同日更正和撤销会修正观测序列，重复记录相同余量仍保留日期。当前估计量随距上次观测的天数递减，用完日固定，临期包含缓冲天数；不能估计时才用 `days` 临期窗口（默认 30）。防潮按上次更换干燥剂满 30 天提醒，卡片固定提示「打印前先烘干」。
 
@@ -339,13 +336,13 @@ MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delet
 
 ## 位置巡检（#37）
 
-打开一个位置（扫码仍是 `/?location=<位置 id>`，或从位置列表选中）后，`GET /api/locations/:id/audit` 给出**直接**放在这里的应有物品，不含子位置，也不含已处理（`disposed`）和待到货（`incoming`）。用户逐件标 `present`（在）或 `missing`（不在），可以跳过使用频率，并列出多出来的东西。`POST /api/locations/:id/audits` 一次写完：清单必须和当前应有物品一致，否则 `409 audit_stale` 并返回当前编号。不在只新增一条待查，不删除、不改实物状态、不改位置。频率没填或没变时不写物品 history；频率变了才写。多出来的物品带上已上传的实拍预览编号才入库（身份待确认、数量未知，history 原因即本次巡检原因）；没有照片只记待拍照，下次带同一 `observation_id` 和照片再入库。相同 `operation_id` 和相同的原因、清单、多出物品返回原回执。`POST .../audits/:audit_id/revert` 只能撤销该位置最近一次，把这次新建且仍未被修改的物品标为已处理，并清掉这些新建物品上的项目意向；把这次写下且之后没再改过的频率恢复回去，并重新打开这次关掉的待查。撤销回执包含位置，同一个 `operation_id` 换位置不会当成重放。
+打开一个位置（扫码仍是 `/?location=<位置 id>`，或从位置列表选中）后，`GET /api/locations/:id/audit` 给出**直接**放在这里的应有物品，不含子位置，也不含已处理（`disposed`）和待到货（`incoming`）。用户逐件标 `present`（在）或 `missing`（不在），可以跳过使用频率，并列出多出来的东西。`POST /api/locations/:id/audits` 一次写完：清单必须和当前应有物品一致，否则 `409 audit_stale` 并返回当前编号。不在只新增一条待查，不删除、不改实物状态、不改位置。频率没填或没变时不写物品 history；频率变了才写。多出来的物品带上已上传的实拍预览编号才入库（身份待确认、数量未知，history 原因即本次巡检原因）；没有照片只记待拍照，下次带同一 `observation_id` 和照片再入库。相同 `operation_id` 和相同的原因、清单、多出物品返回原回执。`POST .../audits/:audit_id/revert` 只能撤销该位置最近一次，把这次新建且仍未被修改的物品标为已处理；把这次写下且之后没再改过的频率恢复回去，并重新打开这次关掉的待查。撤销回执包含位置，同一个 `operation_id` 换位置不会当成重放。
 
 巡检周期不由调用方指定。默认 90 天；该位置在 30 天内有 5 次及以上物品搬入、搬出或在此新建时，缩短为 30 天。计划上的 `interval_days`、`change_count` 和 `next_due_at` 按这个规则现算。`GET /api/audits/due` 只列出到期或从未巡检的位置。未定位和随身 / 在用没有周期，也不出现在待巡检里。没有推送。
 
 `GET /api/audits/findings` 是待查清单。`POST /api/audits/findings/:id/place` 一次把物品放到指定位置并关闭这件上所有未关闭的待查；位置有变化时返回 `history_id`，位置没变时不写物品 history。未定位不能作为归位处。超过 180 天才在清单上提示确认处理，不改 `condition`。已处理的物品不能靠归位自动恢复。
 
-提交结果里的 `idle_candidates` 是本位置的闲置候选：使用频率为很少或没用过，入库已满 90 天，这次又在位，并且没有项目预留或占用。`POST /api/audits/idle` 在用户确认后写入保留、送人、卖掉或丢弃。送人、卖掉、丢弃都是现有的 `disposed`，去向写在备注一行里。备注或状态有变化时返回的 `history_id` 可以用物品撤销恢复；同一天重复保留且没有变化时不写 history。不记录上次使用时间。
+提交结果里的 `idle_candidates` 是本位置的闲置候选：使用频率为很少或没用过，入库已满 90 天，这次又在位。`POST /api/audits/idle` 在用户确认后写入保留、送人、卖掉或丢弃。送人、卖掉、丢弃都是现有的 `disposed`，去向写在备注一行里。备注或状态有变化时返回的 `history_id` 可以用物品撤销恢复；同一天重复保留且没有变化时不写 history。不记录上次使用时间。
 
 确认位置、记使用频率、归位、撤销和闲置处理都通过 `inventory.operations.apply` 写入。物品列仍由物品领域在同一事务里更新，不另开一条回执。
 

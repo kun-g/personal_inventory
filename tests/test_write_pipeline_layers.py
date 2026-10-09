@@ -8,11 +8,11 @@ import pytest
 from inventory import operations
 
 ROOT = Path(__file__).resolve().parents[1]
-DOMAINS = {'items', 'locations', 'batches', 'showcase', 'projects', 'audits'}
+DOMAINS = {'items', 'locations', 'batches', 'showcase', 'audits'}
 OWNERS = {
-    'projects': 'inventory/projects/', 'stock_commitments': 'inventory/projects/',
-    'stock_movements': 'inventory/projects/', 'stock_consumption': 'inventory/projects/',
-    'project_schema': 'inventory/projects/', 'stock_item_events': 'inventory/items/',
+    'projects': 'inventory/migrations/remove_projects.py', 'stock_commitments': 'inventory/migrations/remove_projects.py',
+    'stock_movements': 'inventory/migrations/remove_projects.py', 'stock_consumption': 'inventory/migrations/remove_projects.py',
+    'project_schema': 'inventory/migrations/remove_projects.py', 'stock_item_events': 'inventory/items/',
     'stock_transfers': 'inventory/items/', 'item_version_restorations': 'inventory/items/',
     'book_lookups': 'inventory/items/',
     # F6 consumable actions reuse the item attribute documents/history; no new table.
@@ -63,10 +63,9 @@ def owned_nodes(tree):
 SQL_TOKENS = re.compile(r'''(?P<quoted>'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\])|(?P<comment>--[^\n]*|/\*.*?\*/)''', re.S)
 DDL = re.compile(r'\b(?P<kind>DROP\s+TABLE(?:\s+IF\s+EXISTS)?|ALTER\s+TABLE)\s*'
                  r'(?P<table>' + IDENT + r'(?:\s*\.\s*' + IDENT + r')?)', re.I)
-# Existing additive startup migrations only; DROP/RENAME/other ALTER are never
-# allowed on protected tables, including inside their owning domain.
+# Existing additive migrations plus the fixed #58 project-table retirement.
+# All other DROP/RENAME/ALTER operations on protected tables remain forbidden.
 SCHEMA_ADDITIONS = {
-    ('inventory/projects/service.py', 'initialize'): {'stock_movements'},
     ('batches.py', 'install'): {'batches'},
     ('inventory/locations/service.py', 'initialize'): {'locations'},
     ('inventory/migrations/audit.py', 'migrate'): {'history', 'location_history', 'showcase_history', 'operations'},
@@ -109,10 +108,13 @@ def ddl_tables(sql):
         if table in OWNERS:
             addition = (match['kind'].upper().startswith('ALTER')
                         and re.match(r'\s+ADD\s+COLUMN\b', sql[match.end():], re.I))
-            yield table, bool(addition)
+            yield table, bool(addition), match['kind'].upper().startswith('DROP')
 
 
-def schema_addition_allowed(path, owner, table, addition):
+def schema_addition_allowed(path, owner, table, addition, drop=False):
+    if path == 'inventory/migrations/remove_projects.py' and owner == 'migrate':
+        return drop and table in {'projects', 'stock_commitments', 'stock_consumption',
+                                          'stock_movements', 'project_schema'}
     return addition and table in SCHEMA_ADDITIONS.get((path, owner), set())
 
 def write_allowed(path, owner, table):
@@ -191,8 +193,8 @@ def violations(source, path):
             for table in sql_tables(node.value):
                 if not write_allowed(path, owner, table):
                     problems.append(f'write outside owner: {table}')
-            for table, addition in ddl_tables(node.value):
-                if not schema_addition_allowed(path, owner, table, addition):
+            for table, addition, drop in ddl_tables(node.value):
+                if not schema_addition_allowed(path, owner, table, addition, drop):
                     problems.append(f'schema change forbidden: {table}')
         if (isinstance(node, ast.Call)
                 and qualified(node.func).rsplit('.', 1)[-1] in {'execute', 'executemany', 'executescript'}
@@ -210,7 +212,7 @@ def violations(source, path):
                     ddl = re.search(r'\b(DROP|ALTER)\s+TABLE\b', fragments, re.I)
                     addition = ddl and ddl[1].upper() == 'ALTER' and re.search(r'\bADD\s+COLUMN\b', fragments, re.I)
                     for table in annotation[1].split(','):
-                        if ddl and not schema_addition_allowed(path, owner, table, addition):
+                        if ddl and not schema_addition_allowed(path, owner, table, addition, ddl[1].upper() == 'DROP'):
                             problems.append(f'schema change forbidden: {table}')
                         if table not in OWNERS or not write_allowed(path, owner, table):
                             problems.append(f'dynamic SQL outside owner: {table}')
@@ -335,7 +337,7 @@ def test_receipt_comparison_and_candidate_id_rule_have_one_owner():
 
 
 def test_http_routes_cannot_notify_workers_and_all_mcp_tools_use_guard():
-    for filename in ('app.py', 'agent_api.py', 'locations.py', 'batches.py', 'item_showcase.py', 'recognition.py', 'reservations.py'):
+    for filename in ('app.py', 'agent_api.py', 'locations.py', 'batches.py', 'item_showcase.py', 'recognition.py'):
         tree = ast.parse((ROOT / filename).read_text())
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef) or not fn.decorator_list:
@@ -396,3 +398,15 @@ def test_schema_exception_only_allows_existing_additive_migrations():
 def test_cross_domain_private_attributes_cannot_hide_behind_module_alias(source):
     assert 'private inventory access' in violations(source, 'inventory/batches/service.py')
     assert violations(source, 'inventory/items/service.py') == []
+
+
+def test_retirement_ddl_exception_only_drops_legacy_project_tables():
+    path = 'inventory/migrations/remove_projects.py'
+    for table in ('projects', 'stock_commitments', 'stock_movements', 'stock_consumption', 'project_schema'):
+        source = 'def migrate(conn):\n    conn.execute("DROP TABLE ' + table + '")'
+        assert violations(source, path) == []
+        rename = 'def migrate(conn):\n    conn.execute("ALTER TABLE ' + table + ' RENAME TO other")'
+        assert f'schema change forbidden: {table}' in violations(rename, path)
+    for table in ('items', 'history', 'stock_item_events', 'stock_transfers'):
+        source = 'def migrate(conn):\n    conn.execute("DROP TABLE ' + table + '")'
+        assert f'schema change forbidden: {table}' in violations(source, path)

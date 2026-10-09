@@ -1,5 +1,7 @@
 # 库存助理原型：F1–F3 试跑记录
 
+> 2026-10-10 #58：本文保留当时的提案/试跑记录。F3 项目点子与配料、F7 项目预留领用现已下线，当前 skill 不再包含 F3；F8 的通用部分移动保留，见 [库存份额移动](stock-moves.md)。
+
 2026-10-09，对应 Issue #14 第二步。功能提案见 PR #15 的 `docs/features/proposals.md`，排序尚未经用户确认，本原型只用于让用户看到前三名的实际效果。
 
 原型是一份 skill：[.agents/skills/inventory-assistant/SKILL.md](../../.agents/skills/inventory-assistant/SKILL.md)。它通过 `inventory_mcp.py` 读写库存，没有改应用代码。

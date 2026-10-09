@@ -1,6 +1,7 @@
 """Atomic item side of candidate merge, composed by the batch command."""
 import copy
 import json
+from decimal import InvalidOperation
 
 from inventory.items.attribute_schema import mask_document, normalize_document, AttributesInvalid
 from inventory import _operations_impl as operations
@@ -101,7 +102,7 @@ def merge(ctx, candidate, payload, *, reason):
         else:
             try:
                 quantity = quantity_value(add(before['quantity'], candidate['quantity']))
-            except ValueError:
+            except (ValueError, InvalidOperation):
                 raise DomainError('invalid_quantity', '合并后的数量超出有效范围') from None
             fields.update(quantity=quantity, precision='estimate' if 'estimate' in (before['precision'], candidate['precision']) else 'exact')
     document = _merged_document(current, candidate.get('attributes') or {}, choices)

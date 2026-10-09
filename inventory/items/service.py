@@ -95,9 +95,6 @@ def require_location(conn, location_id):
 
 def _write(ctx, item_id, fields, *, before=None, reason):
     conn = ctx.conn
-    if before is not None:
-        from inventory.projects.service import assert_item_edit
-        assert_item_edit(conn, before, {**dict(before), **fields})
     if 'location_id' in fields:
         require_location(conn, fields['location_id'])
     if before is None:
@@ -320,7 +317,7 @@ def _record_stock_history(ctx, item_id, before, after, kind):
                      (item_id, after['version'], history_id, ctx._operation_id, ctx.actor, kind))
 
 
-def change_stock_quantity(ctx, item, quantity, *, kind='project_stock'):
+def change_stock_quantity(ctx, item, quantity, *, kind):
     if item['quantity'] == quantity:
         return item
     try:
@@ -348,29 +345,41 @@ def assert_item_revert(conn, current, history):
     previous = before.get('version', 0) if before else 0
     if (history['id'] in events.values() or
             active_events(current['version'], links, events) != active_events(previous, links, events)):
-        raise DomainError('stock_committed', '这条历史跨过库存变动，请使用项目释放、归还或整次合并撤销；盘点请编辑并记录原因')
-
+        raise DomainError('stock_committed', '这条历史跨过库存移动或候选合并，请整次撤销合并；盘点或移回库存请另记操作')
 
 
 class MoveStock(Command):
-    """Split unreserved exact stock into a new share in another physical location."""
+    """Split exact stock into a new share in another physical location."""
     uuid_target = True
     kind = 'item.move'
     fields = frozenset({'version', 'quantity', 'location_id', 'target_item_id', 'reason'})
 
     def _execute(self, ctx):
-        from inventory.projects.service import (require_formal, positive_quantity, bucket_sum,
-                                                 load_item, availability)
         operations._reason(ctx, self.payload.get('reason'))
         conn, payload = ctx.conn, self.payload
-        source = load_item(conn, self.target)
+        source = conn.execute('SELECT * FROM items WHERE id=?', (self.target,)).fetchone()
+        if source is None:
+            raise DomainError('not_found', '物品不存在')
         operations._expect_version(source['version'], payload.get('version'), '物品已被修改，请重新查看',
                                    strict=True, entity='item')
-        require_formal(source)
-        quantity = positive_quantity(payload.get('quantity'))
-        free = Decimal(str(source['quantity'])) - bucket_sum(conn, source['id'], 'reserved')
-        if Decimal(str(quantity)) > free:
-            raise DomainError('insufficient_available', '只能移动未预留的现存量', details=dict(available=float(free)))
+        if source['condition'] in ('disposed', 'incoming'):
+            raise DomainError('not_on_hand', '已处理或待到货的物品不能移动份额')
+        if source['precision'] != 'exact':
+            raise DomainError('quantity_unconfirmed', '请先确认精确数量再移动份额')
+        try:
+            quantity = quantity_value(payload.get('quantity'))
+            if quantity <= 0:
+                raise ValueError()
+        except ValueError:
+            raise DomainError('invalid', '请填写有效的正数数量') from None
+        try:
+            quantity_value(source['quantity'])
+        except ValueError:
+            raise DomainError('invalid_quantity', '现存数量无效，请重新盘点') from None
+        # Decimal comparison is exact and performs no subtraction or context rounding.
+        if Decimal(str(quantity)) > Decimal(str(source['quantity'])):
+            raise DomainError('insufficient_available', '移动数量不能超过现存量',
+                              details={'available': source['quantity']})
         location_id = identifier(payload.get('location_id'))
         require_location(conn, location_id)
         location = conn.execute('SELECT * FROM locations WHERE id=?', (location_id,)).fetchone()
@@ -392,35 +401,13 @@ class MoveStock(Command):
         conn.execute('''INSERT INTO stock_transfers(operation_id,source_id,target_id,quantity,unit,actor,reason,created_at)
                         VALUES(?,?,?,?,?,?,?,?)''',
                      (ctx._operation_id, source['id'], target_id, quantity, source['unit'], ctx.actor, ctx._audit_reason, now()))
-        return dict(source=item_dict(fresh), target=item_dict(target),
-                    source_availability=availability(conn, fresh), target_availability=availability(conn, target))
+        return dict(source=item_dict(fresh), target=item_dict(target))
 
 
 def initialize_stock(conn):
-    """Add physical-stock tables; project initialization controls the one-time upgrade."""
-    conn.execute('''CREATE TABLE IF NOT EXISTS stock_item_events(
-        item_id TEXT NOT NULL REFERENCES items(id), version INTEGER NOT NULL,
-        history_id INTEGER REFERENCES history(id), operation_id TEXT NOT NULL,
-        actor TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(item_id,version))''')
-    conn.execute('''CREATE TABLE IF NOT EXISTS stock_transfers(
-        operation_id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES items(id),
-        target_id TEXT NOT NULL REFERENCES items(id), quantity REAL NOT NULL CHECK(quantity>0),
-        unit TEXT NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL)''')
-
-
-def backfill_stock_events(conn):
-    """Upgrade earlier project history once, linking events to the authoritative history rows."""
-    for movement in conn.execute('SELECT * FROM stock_movements WHERE item_id IS NOT NULL'):
-        before, after = json.loads(movement['before_json']), json.loads(movement['after_json'])
-        if before.get('quantity') != after.get('quantity'):
-            history = conn.execute('''SELECT id FROM history WHERE item_id=? AND
-                json_extract(after_json,'$.version')=? ORDER BY id LIMIT 1''',
-                (movement['item_id'], after['version'])).fetchone()
-            conn.execute('''INSERT INTO stock_item_events(item_id,version,history_id,operation_id,actor,kind)
-                VALUES(?,?,?,?,?,?) ON CONFLICT(item_id,version) DO UPDATE SET
-                history_id=COALESCE(stock_item_events.history_id,excluded.history_id),actor=excluded.actor''',
-                (movement['item_id'], after['version'], history['id'] if history else None,
-                 movement['operation_id'], movement['actor'], 'project_stock'))
+    """Install shared movement/merge event tables through their idempotent migration."""
+    from inventory.migrations.item_stock import migrate
+    migrate(conn)
 
 
 def candidate_duplicates(conn, candidate, photo_directory=None):

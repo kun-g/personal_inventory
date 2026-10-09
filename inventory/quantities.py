@@ -28,7 +28,10 @@ def exact_result(value):
 
 
 def _arithmetic(left, right, operation):
+    from inventory.errors import DomainError
     left, right = Decimal(str(left)), Decimal(str(right))
+    if not left.is_finite() or not right.is_finite():
+        raise DomainError('invalid_quantity', '数量必须是有限数值')
     # Align both operands' least significant places, with one extra digit for
     # carry. Never round away a change before exact_result can check storage.
     with localcontext() as arithmetic:
