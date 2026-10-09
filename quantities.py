@@ -17,20 +17,29 @@ def quantity_value(value):
         raise ValueError() from exc
 
 
-# Consume the whole numeric run so Chinese/Arabic suffixes cannot become smaller counts.
-NUMBER = re.compile(r'[0-9零〇一二两三四五六七八九十百千万亿点几多.+\-]+')
-APPROXIMATE = re.compile(r'大概|大约|约|左右|上下|差不多')
-VAGUE = re.compile(r'几|一些|若干|数十|数百|多于|少于|至少|至多|以上|以下|超过|不到|余')
-SENTENCE_END = re.compile(r'[。！？!?；;\n]|(?<![0-9])\.|\.(?![0-9])')
-MONEY = re.compile(r'块\s*钱|元(?!件|器|素)|人民币|售价|价格|价钱|金额|花了|花费|[¥￥$]')
-ASSIGNMENT = re.compile(r'数量.{0,8}(?:设为|设置|改为|改成|填为|填入)')
-MEASURES = {'米', '厘米', '毫米', '千米', '毫升', '升', '寸', '英寸', '英尺',
-            '克', '千克', '公斤', '斤', '吨', '瓦', '伏', '安', '毫安', '毫安时',
-            'm', 'cm', 'mm', 'km', 'ml', 'l', 'g', 'kg', 'w', 'v', 'a', 'mah',
-            'gb', 'tb', 'mb', '元', '块钱', '美元', '角', '分'}
 ZH_DIGITS = {word: value for value, word in enumerate('零一二三四五六七八九')}
 ZH_DIGITS.update({'〇': 0, '两': 2})
-COUNT_UNITS = set('件块个袋根本台只张盒包套对双条瓶罐支枚颗把卷片组束捆串节部辆盘筒管桶盏盆棵份箱副套打粒把册')
+COUNT_UNITS = set('件块个袋根本台只张盒包套对双条瓶罐支枚颗把卷片组束捆串节部辆盘筒管桶盏盆棵份箱副打粒册')
+OTHER_UNITS = {'米', '厘米', '毫米', '千米', '毫升', '升', '寸', '英寸', '英尺',
+               '克', '千克', '公斤', '斤', '吨', '瓦', '伏', '安', '毫安', '毫安时',
+               '元', '块钱', '美元', '角', '分', '个月', '月', '天', '年', '小时', '分钟', '秒', '岁',
+               'm', 'cm', 'mm', 'km', 'ml', 'l', 'g', 'kg', 'w', 'v', 'a', 'mah', 'gb', 'tb', 'mb'}
+NUMERAL = r'[+-]?(?:[0-9]+(?:\.[0-9]+)?|[零〇一二两三四五六七八九十百千万亿点几]+)(?:多|余)?'
+UNIT = '|'.join(re.escape(u) for u in sorted(COUNT_UNITS | OTHER_UNITS, key=lambda u: (-len(u), u)))
+# Only numbers immediately followed by a unit are counts. Numeric characters in names are not tokens.
+PAIR = re.compile(r'(?<![A-Za-z0-9零〇一二两三四五六七八九十百千万亿点几.+\-])'
+                  r'(?P<number>' + NUMERAL + r')\s*(?P<modifier>来)?\s*(?P<unit>' + UNIT + r')', re.I)
+RANGE = re.compile(r'(?<![A-Za-z0-9零〇一二两三四五六七八九十百千万亿点几.+\-])'
+                   r'(?P<left>' + NUMERAL + r')\s*(?P<left_unit>' + UNIT + r')?\s*'
+                   r'(?:、|到|至|~|～|或(?:者)?|[-–—])\s*(?P<right>' + NUMERAL + r')\s*(?P<right_unit>' + UNIT + r')?', re.I)
+APPROXIMATE = re.compile(r'大概|大约|约莫|约|左右|上下|差不多|估计|将近|接近|近|可能|应该|大致|出头')
+VAGUE = re.compile(r'几|一些|若干|数十|数百|多于|少于|至少|至多|以上|以下|超过|不到|[0-9十百千万亿](?:多|余)')
+CLAUSE_END = re.compile(r'[，,、。！？!?；;\n]|(?<![0-9])\.|\.(?![0-9])')
+MONEY = re.compile(r'块\s*(?:钱|[0-9一二两三四五六七八九])|人民币|售价|价格|价钱|金额|花了|花费|[¥￥$]')
+VERB = r'(?:设为|设置(?:为)?|改为|改成|记为|写成|写为|填(?:入|为|成)?|写)'
+ASSIGNMENT = re.compile(r'数量.{0,8}' + VERB + r'|' + VERB + r'\s*(?:数量\s*)?(?:' + NUMERAL + r'|大概|大约|约)')
+NEGATION = re.compile(r'不是|并非|非\s*[0-9零〇一二两三四五六七八九十百]|没有|不够|不足|不止')
+UNCLEAR = re.compile(r'数量.{0,8}(?:未知|不详|不清|不确定)|数不清|没数过|不知道.*(?:数量|几个|多少)')
 
 
 def chinese_integer(text):
@@ -53,62 +62,94 @@ def chinese_integer(text):
     return None
 
 
-def sentence_at(text, position):
+def clause_at(text, position):
     start = 0
-    for end in SENTENCE_END.finditer(text):
+    for end in CLAUSE_END.finditer(text):
         if position < end.start():
             return text[start:end.start()]
         start = end.end()
     return text[start:]
 
 
-def parse_quote(quote, unit):
-    """Find exactly one concrete number followed by its unit; never infer specs or money."""
-    if VAGUE.search(quote) or MONEY.search(quote) or ASSIGNMENT.search(quote):
-        return None
-    if unit.casefold() in MEASURES or unit not in COUNT_UNITS:
-        return None
-    # '一共' is a count introduction, not a second number.
-    numbers = [m for m in NUMBER.finditer(quote) if not (m[0] == '一' and quote[m.end():].startswith('共'))]
-    if len(numbers) != 1:
-        return None
-    match = numbers[0]
-    token = match[0]
-    if re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', token):
-        value = Decimal(token)
-    else:
-        value = chinese_integer(token)
-        if value is None:
-            return None
-    after = quote[match.end():].lstrip()
-    if not after.startswith(unit):
-        return None
-    if after[len(unit):].lstrip().startswith('钱'):
-        return None
-    precision = 'estimate' if APPROXIMATE.search(quote) else 'exact'
-    return value, precision, match.span()
+def mentions(text):
+    for match in PAIR.finditer(text):
+        # 零件 is an item name; the explicit count 零 件 / 零个 is still supported.
+        if match['number'] == '零' and match['unit'] == '件' and match.end('number') == match.start('unit'):
+            continue
+        yield match
 
 
-def grounded_quantity(quote, unit, quantity, precision, sources):
-    parsed = parse_quote(quote, unit)
-    if parsed is None:
+def is_count(text, match):
+    unit = match['unit']
+    if unit not in COUNT_UNITS:
+        return False
+    tail = text[match.end():].lstrip()
+    if tail.startswith(('装', '套装')) or (unit == '件' and tail.startswith('套')):
+        return False
+    if unit == '个' and tail.startswith(('月', '小时', '年', '天')):
+        return False
+    if unit == '张' and tail.startswith(('照片', '相片', '图片', '截图')):
+        return False
+    return not MONEY.search(clause_at(text, match.start()))
+
+
+def count_ranges(text):
+    # Detect ranges before splitting clauses: the comma-like 、 is also a range separator.
+    for match in RANGE.finditer(text):
+        left, right = match['left_unit'], match['right_unit']
+        if left and right and left != right:
+            continue
+        if (right or left) and (right or left) not in COUNT_UNITS:
+            continue
+        yield match.span()
+
+
+def has_quantity_information(text):
+    """Distinguish absent counts (default one) from counts that must remain unknown."""
+    if ASSIGNMENT.search(text) or UNCLEAR.search(text) or any(count_ranges(text)):
+        return True
+    matches = list(mentions(text))
+    if any(is_count(text, m) for m in matches):
+        return True
+    # Amounts, dimensions, durations and photo counts do not turn a default into unknown.
+    remaining = list(text)
+    for match in matches:
+        remaining[match.start():match.end()] = ' ' * (match.end() - match.start())
+    return bool(VAGUE.search(''.join(remaining)))
+
+
+def parsed_count(text, match):
+    if not is_count(text, match):
         return None
-    value, expected_precision, number_span = parsed
-    if value != Decimal(str(quantity)) or precision != expected_precision:
+    if any(start <= match.start('number') < end for start, end in count_ranges(text)):
         return None
-    for source in sources:
-        # Examine every occurrence; an earlier occurrence may be part of a longer number.
+    clause = clause_at(text, match.start())
+    if VAGUE.search(clause) or ASSIGNMENT.search(clause) or NEGATION.search(clause):
+        return None
+    token = match['number']
+    value = Decimal(token) if re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', token) else chinese_integer(token)
+    if value is None:
+        return None
+    precision = 'estimate' if match['modifier'] or APPROXIMATE.search(clause) else 'exact'
+    return value, precision
+
+
+def grounded_quantity(quote, unit, quantity, precision, sources, used=()):
+    matches = [m for m in mentions(quote) if is_count(quote, m)]
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    parsed = parsed_count(quote, match)
+    if match['unit'] != unit or parsed != (Decimal(str(quantity)), precision):
+        return None
+    for source_id, source in sources:
+        source_matches = list(mentions(source))
         for occurrence in re.finditer(re.escape(quote), source):
-            start, end = (occurrence.start() + offset for offset in number_span)
-            if not any(m.span() == (start, end) for m in NUMBER.finditer(source)):
+            start, end = (occurrence.start() + offset for offset in match.span('number'))
+            full = next((m for m in source_matches if m.span('number') == (start, end) and m['unit'] == unit), None)
+            if full is None or parsed_count(source, full) != parsed:
                 continue
-            sentence = sentence_at(source, start)
-            if VAGUE.search(sentence) or MONEY.search(sentence) or ASSIGNMENT.search(sentence):
-                continue
-            if ('estimate' if APPROXIMATE.search(sentence) else 'exact') != precision:
-                continue
-            if source[end:].lstrip().startswith(unit + '钱'):
-                continue
-            # A canonical source sentence also prevents varying quote lengths from reusing a count.
-            return ['quote:' + re.sub(r'\s+', '', quote), 'sentence:' + re.sub(r'\s+', '', sentence)]
+            evidence = f'{source_id}:{start}:{end}'
+            if evidence not in used:
+                return [evidence]
     return None

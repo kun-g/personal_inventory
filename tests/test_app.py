@@ -511,7 +511,7 @@ def test_batch_review_commit_atomic_and_retry_safe(app, client, location):
     assert app.run_batch_job()
     batch=client.get('/api/batches/'+bid).json
     assert len(batch['candidates'])==2 and batch['status']=='ready'
-    assert all(r['quantity'] is None and not r['selected'] for r in batch['candidates'])
+    assert all(r['quantity'] == 1 and r['precision'] == 'exact' and not r['selected'] for r in batch['candidates'])
     # Invalid second row must not partially commit the valid first one.
     import copy
     invalid=copy.deepcopy(batch['candidates']);invalid[0]['selected']=True;invalid[1]['location_id']=uid()
@@ -767,7 +767,7 @@ def test_batch_notes_survive_recognition_feedback_and_commit(app, client, locati
     assert b['status']=='ready'
     row,ungrouped=b['candidates']
     assert row['photos']==[ids[2],ids[0]] and ungrouped['photos']==[ids[1]]
-    assert row['quantity'] is None and row['precision']=='unknown'
+    assert (row['quantity'],row['precision']) == ((1,'exact') if kind=='absent' else (None,'unknown'))
     if annotations:
         assert calls[0][1].startswith(batches.PROMPT) and calls[0][1].endswith(batches.NOTE_REMINDER)
         escaped=json.dumps(note,ensure_ascii=False)[1:-1]
@@ -798,14 +798,14 @@ def test_batch_notes_survive_recognition_feedback_and_commit(app, client, locati
         assert photo_notes[ids[1]] not in row['notes']
     else:
         assert batches.NOTE_PROMPT not in calls[1][1] and row['notes']=='模型证据'
-    assert row['quantity'] is None and row['precision']=='unknown'
+    assert (row['quantity'],row['precision']) == ((1,'exact') if kind=='absent' else (None,'unknown'))
     assert not row['selected'] and not row['saved'] and client.get('/api/items').json==[]
     row['selected']=True
     committed=client.post('/api/batches/'+b['id']+'/commit',json=dict(
         version=b['version'],operation_id=uid(),candidates=b['candidates']),headers=H)
     assert committed.status_code==200
     item=client.get('/api/items').json[0]
-    assert item['quantity'] is None and item['precision']=='unknown'
+    assert (item['quantity'],item['precision']) == ((1,'exact') if kind=='absent' else (None,'unknown'))
     if annotations:assert note in item['notes'] and photo_notes[ids[0]] in item['notes']
     assert client.get('/api/batches').json[0]['photo_notes']==annotations.get('photo_notes',{})
     with app.app_context():

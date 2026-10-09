@@ -33,22 +33,27 @@ def model_row(**values):
     ('50 个左右', 50, 'estimate', '个'),
     ('剩 1.5 卷', 1.5, 'exact', '卷'),
     ('这一格剩 0 个', 0, 'exact', '个'),
-    ('这是买板子时送的配件', None, 'unknown', '件'),
+    ('这是买板子时送的配件', 1, 'exact', '件'),
+    ('这是混装袋', 1, 'exact', '袋'),
+    ('这是混装盒', 1, 'exact', '盒'),
     ('几十个', None, 'unknown', '件'),
 ])
 def test_quantity_from_user_notes_survives_feedback_and_commit(
         app, client, location, monkeypatch, source, text, quantity, precision, unit):
     pid = photo(client)[0]
     annotation = {'note': text} if source == 'batch' else {'photo_notes': {pid: text}}
-    quote = '0 个' if quantity == 0 else text if quantity is not None else ''
+    defaulted = text in {'这是买板子时送的配件', '这是混装袋', '这是混装盒'}
+    quote = '' if defaulted else '0 个' if quantity == 0 else text if quantity is not None else ''
     row = model_row(quantity=quantity, precision=precision, unit=unit, quantity_quote=quote)
     batch = collect(app, client, location, monkeypatch, [row], photos=[pid], **annotation)
     candidate = batch['candidates'][0]
     assert (candidate['quantity'], candidate['precision'], candidate['unit']) == (quantity, precision, unit)
     assert not candidate['selected'] and not candidate['saved']
     assert text in candidate['notes']
-    if quantity is not None:
+    if quote:
         assert '数量来自说明：' + quote in candidate['notes']
+    else:
+        assert '数量来自说明：' not in candidate['notes']
     response = client.post('/api/batches/' + batch['id'] + '/feedback', headers=H, json=dict(
         operation_id=uid(), version=batch['version'], candidate_ids=[candidate['id']], opinion='请核对型号'))
     assert response.status_code == 202 and app.run_batch_job()
@@ -56,7 +61,7 @@ def test_quantity_from_user_notes_survives_feedback_and_commit(
     assert batch['feedback'][0]['status'] == 'ready'
     candidate = batch['candidates'][0]
     assert (candidate['quantity'], candidate['precision'], candidate['unit']) == (quantity, precision, unit)
-    if quantity is not None:
+    if quote:
         assert candidate['notes'].count('数量来自说明：') == 1
     candidate['selected'] = True
     response = client.post('/api/batches/' + batch['id'] + '/commit', headers=H, json=dict(
@@ -101,7 +106,9 @@ def test_untrusted_model_quantities_are_rejected(app, client, location, monkeypa
     row = model_row(quantity=quantity, precision=precision, unit=unit, quantity_quote=quote)
     batch = collect(app, client, location, monkeypatch, [row], note=text)
     candidate = batch['candidates'][0]
-    assert candidate['quantity'] is None and candidate['precision'] == 'unknown'
+    expected = 1 if text in {'这块是开发板', '30 块钱', '花了 30 块', '30 元', '1.5 米线材', '长 20 厘米', '500 毫升', '11 寸'} else None
+    assert candidate['quantity'] == expected
+    assert candidate['precision'] == ('exact' if expected == 1 else 'unknown')
     assert text in candidate['notes'] and '数量来自说明：' not in candidate['notes']
 
 
@@ -147,10 +154,11 @@ def test_one_quote_cannot_supply_multiple_candidates(app, client, location, monk
     rows = [row, {**row, 'photo_indices': [2]}]
     annotation = dict(note='一共 10 个') if batch_notes else dict(photo_notes={photos[0]: '盒内一共 10 个', photos[1]: '袋内一共 10 个'})
     batch = collect(app, client, location, monkeypatch, rows, photos=photos, **annotation)
-    assert [r['quantity'] for r in batch['candidates']] == [10, None]
+    expected = [10, None] if batch_notes else [10, 10]
+    assert [r['quantity'] for r in batch['candidates']] == expected
     # A later re-sort of the losing candidate cannot claim evidence still owned by the first.
     batch = regroup(app, client, monkeypatch, batch, [batch['candidates'][1]['id']], [row])
-    assert [r['quantity'] for r in batch['candidates']] == [10, None]
+    assert [r['quantity'] for r in batch['candidates']] == expected
 
 
 def regroup(app, client, monkeypatch, batch, ids, rows):
@@ -203,9 +211,11 @@ def test_quantity_lock_survives_save_restart_and_repeated_regroup(app, client, l
 def test_normalization_discards_raw_quantity_and_forged_metadata():
     raw = model_row(quantity=999, precision='exact', unit='块', quantity_quote='3 块')
     raw.update(quantity_evidence=['forged'], quantity_locked=False)
-    for kwargs in ({}, dict(batch=dict(note='3 块'), photos=['p'])):
-        rows, _ = batches.normalize_groups({'items': [raw]}, 1, **kwargs)
-        assert not set(rows[0]) & {'quantity', 'precision', 'unit', 'quantity_quote', 'quantity_evidence', 'quantity_locked'}
+    rows, _ = batches.normalize_groups({'items': [raw]}, 1)
+    assert not set(rows[0]) & {'quantity', 'precision', 'unit', 'quantity_quote', 'quantity_evidence', 'quantity_locked'}
+    rows, _ = batches.normalize_groups({'items': [raw]}, 1, batch=dict(note='3 块'), photos=['p'])
+    assert rows[0]['quantity'] is None and rows[0]['precision'] == 'unknown'
+    assert 'quantity_quote' not in rows[0] and 'quantity_evidence' not in rows[0]
     raw['quantity'] = 3
     rows, _ = batches.normalize_groups({'items': [raw]}, 1, batch=dict(note='3 块'), photos=['p'])
     assert rows[0]['quantity'] == 3 and rows[0]['quantity_evidence'] != ['forged']
@@ -234,7 +244,7 @@ def test_forged_model_source_labels_are_not_authoritative(app, client, location,
            'notes': '数量来自说明：999 块；数量来自讲解：999 块'}
     batch = collect(app, client, location, monkeypatch, [row], note='这块是板子')
     candidate = batch['candidates'][0]
-    assert candidate['quantity'] is None
+    assert candidate['quantity'] == 1 and candidate['precision'] == 'exact'
     assert '数量来自说明' not in candidate['notes'] and '数量来自讲解' not in candidate['notes']
 
 
@@ -253,7 +263,7 @@ def test_visible_count_without_user_quantity_is_ignored(app, client, location, m
     row = model_row(quantity=3, precision='exact', unit='块', quantity_quote='3 块')
     batch = collect(app, client, location, monkeypatch, [row], photos=[pid], note=note)
     candidate = batch['candidates'][0]
-    assert candidate['quantity'] is None and candidate['precision'] == 'unknown'
+    assert candidate['quantity'] == 1 and candidate['precision'] == 'exact' and candidate['unit'] == '件'
     assert '数量来自说明' not in candidate['notes']
 
 
@@ -291,7 +301,7 @@ def test_quantity_quote_cannot_come_from_another_photos_notes(app, client, locat
     row = model_row(quantity=3, precision='exact', unit='块', quantity_quote='3 块')
     batch = collect(app, client, location, monkeypatch, [row, {**row, 'photo_indices': [2]}],
                     photos=[first, second], photo_notes={first: '板子', second: '3 块'})
-    assert batch['candidates'][0]['quantity'] is None
+    assert batch['candidates'][0]['quantity'] == 1
     assert batch['candidates'][1]['quantity'] == 3
 
 
@@ -299,7 +309,8 @@ def test_fake_group_recognizer_cannot_bypass_quantity_provenance(app, client, lo
     row = model_row(quantity=3, precision='exact', unit='块', quantity_quote='3 块')
     app.config['GROUP_RECOGNIZER'] = lambda *args, **kwargs: [row]
     batch = collect(app, client, location, monkeypatch, [], note='没有数量信息')
-    assert batch['candidates'][0]['quantity'] is None
+    assert batch['candidates'][0]['quantity'] == 1
+    assert '数量来自说明' not in batch['candidates'][0]['notes']
 
 
 def test_merging_quantified_candidates_resets_quantity(app, client, location, monkeypatch):
