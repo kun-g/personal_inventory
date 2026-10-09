@@ -186,6 +186,8 @@
         ]
       },
       "parameters": {
+        "title": {"label": "书名", "required": false, "capture": "封面或版权页上的完整书名"},
+        "edition": {"label": "版次", "required": false, "capture": "版权页上的版次，不把印次当版次"},
         "author": {"label": "作者", "required": true, "capture": "封面或版权页上的作者"},
         "publisher": {"label": "出版社", "required": false, "capture": "版权页上的出版社"},
         "published_year": {"label": "出版年", "required": false, "capture": "版权页上的出版年"},

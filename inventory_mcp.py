@@ -539,7 +539,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
     mcp = FastMCP('inventory', instructions=RULES + RETRY +
                  '用户已允许 agent 直接核对和写入；逐次确认由客户端权限决定。'
-                 '展示图选择例外：必须先获得用户对具体候选的明确确认；生成图仅用户要求时生成，永久标注 AI 生成。'
+                 '展示图选择和书籍 ISBN 补全例外：必须先获得用户对具体候选的明确确认；生成图仅用户要求时生成，永久标注 AI 生成。'
                  '展示图工作流先读 inventory://showcase。delete_location 可物理删除无引用的空位置并通过历史恢复；物品不提供物理删除。'
                  + LOCATION_RETRY,
                  host=host, port=port, max_request_body_size=HTTP_MAX_BODY_BYTES,
@@ -910,6 +910,23 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         payload.update(submitted_notes)
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
+
+    @tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    def lookup_book_isbn(item_id: str, isbn: str) -> dict:
+        """按 ISBN 查询书目，查不到时识别已有封面/版权页照片，返回待核对候选及各来源结果。仅保存候选；请先向用户展示候选值、来源和不确定点，等待用户选定字段。"""
+        item_id = str(uuid.UUID(item_id))
+        return client.json('POST', f'/api/agent/items/{item_id}/book-lookup', json={'isbn': isbn}, timeout=300)
+
+    @tool(annotations=WRITE)
+    def apply_book_candidate(item_id: str, lookup_id: str, candidate_index: int,
+                             fields: list[str], reason: str, request_key: str) -> dict:
+        """用户核对并明确选择候选字段后写入书籍属性。fields 填用户选定的属性键（含 isbn），保留原来源和置信度；不改书名显示、型号、数量或身份。重试复用 request_key，撤销用 revert_change(entity=attributes)。"""
+        require_request_key(request_key, ATTRIBUTE_RETRY)
+        item_id, lookup_id = str(uuid.UUID(item_id)), str(uuid.UUID(lookup_id))
+        reason = reason_text(reason)
+        payload = {'lookup_id': lookup_id, 'candidate_index': candidate_index, 'fields': fields, 'reason': reason}
+        return client.write('apply_book_candidate', [item_id, payload], request_key,
+                            lambda op: ('POST', f'/api/agent/items/{item_id}/book-lookup/apply', payload))
 
     @tool(annotations=WRITE, description='提交一次位置巡检，或撤销该位置最近一次。lines 正好覆盖 get_location_audit 的应有物品，result 为 present 或 missing。每行可以带 usage：常用、偶尔、很少、没用过，不填表示这次跳过，不会清空已有频率，也不记录上次使用时间。频率和当前值不同时，走物品写入并留下 history。不在只记待查，不删除、不改实物状态、不改位置。周期由服务端决定，不要传间隔。extras 是多出来的：photos 为已上传实拍预览编号时才建档，没有照片只记待拍照。结果里的 idle_candidates 是本位置的闲置候选，只读，不要在这次调用里处置。每次新巡检或撤销使用新 request_key，重试复用原值。撤销时只传 revert_audit_id。新建物品若已被另行修改，或这次记下的频率之后又被改过，撤销会拒绝。新建物品上的意向会在撤销时清掉。同一个 request_key 换到另一个位置会冲突，不会返回旧回执。清单与当前位置不一致时返回 audit_stale，需重新读取计划。' + RETRY)
     def record_location_audit(location_id: str, reason: str, request_key: str, lines: list[dict] | None = None,

@@ -41,7 +41,7 @@ def _record(conn, item_id, before, after, reason):
 
 
 def _present(item, document, version, history_id=None):
-    from attributes import gap_report, mask_document
+    from inventory.items.attribute_schema import gap_report, mask_document
     payload = {
         'item_id': item['id'],
         'name': item['name'],
@@ -93,7 +93,7 @@ class SetAttributes(Command):
 
 def replace_document(ctx, item_id, document, version, reason):
     """Compose an attribute replacement inside the caller's apply transaction."""
-    from attributes import AttributesInvalid
+    from inventory.items.attribute_schema import AttributesInvalid
     if type(version) is not int or version < 0:
         raise DomainError('invalid', '版本号无效')
     reason = operations._reason(ctx, reason)
@@ -101,7 +101,7 @@ def replace_document(ctx, item_id, document, version, reason):
     current, current_version = _stored(ctx.conn, item_id)
     operations._expect_version(current_version, version, '属性已被修改，请重新查看', strict=True)
     try:
-        from attributes import keep_masked_originals, normalize_document
+        from inventory.items.attribute_schema import keep_masked_originals, normalize_document
         document = keep_masked_originals(
             normalize_document(item['category'], document, item['model']), current)
     except AttributesInvalid as exc:

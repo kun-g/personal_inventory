@@ -120,12 +120,12 @@ def test_tool_catalog_rules_and_defaults(tmp_path):
             'start_recognition', 'create_item', 'collect_photos', 'revert_change',
             'submit_showcase_candidate', 'set_item_showcase', 'request_item_cutout',
             'record_location_audit', 'place_found_item', 'decide_idle_candidate',
-            'set_item_attributes', 'project_stock', 'move_stock', 'update_consumable'}
+            'set_item_attributes', 'project_stock', 'move_stock', 'lookup_book_isbn', 'apply_book_candidate', 'update_consumable'}
         for tool in tools:
             assert tool.annotations.readOnlyHint == (tool.name in readonly)
-            assert tool.annotations.idempotentHint is True
+            assert tool.annotations.idempotentHint == (tool.name != 'lookup_book_isbn')
             assert tool.annotations.destructiveHint is not None
-            assert tool.annotations.openWorldHint == (tool.name in ('create_item', 'collect_photos', 'submit_showcase_candidate'))
+            assert tool.annotations.openWorldHint == (tool.name in ('create_item', 'collect_photos', 'submit_showcase_candidate', 'lookup_book_isbn'))
         resources = await server.list_resources()
         assert {str(r.uri) for r in resources} == {
             'inventory://classification', 'inventory://taxonomy', 'inventory://context',
@@ -460,7 +460,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
 
     async def workflow():
         async with mcp_session(url, app.config['DATA_DIR']) as session:
-            assert len((await session.list_tools()).tools) == 36
+            assert len((await session.list_tools()).tools) == 38
             taxonomy = await session.read_resource('inventory://taxonomy')
             assert '开发板与模块' in taxonomy.contents[0].text
             location = await call(session, 'create_location', name='测试盒', code='M1')

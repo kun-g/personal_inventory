@@ -75,7 +75,7 @@ def test_normalize_rejects_bad_pairs_unknown_keys_and_unconfirmed_models():
         normalize_document('配饰', document(), '帽子')
     report = gap_report('书籍与资料/书籍', {'capabilities': [], 'parameters': {}})
     assert [slot['key'] for slot in report['missing']] == ['author']
-    assert report['optional_missing'][0]['key'] == 'publisher'
+    assert {slot['key'] for slot in report['optional_missing']} == {'title', 'edition', 'publisher', 'published_year', 'isbn'}
 
 
 def test_write_is_idempotent_and_invisible_to_the_item_payload(client, location):
