@@ -159,6 +159,7 @@ async function saveAttributes() {
     attributeView = await api('/api/items/' + editItem.id + '/attributes?reveal=1');
     pendingCandidateAttributes = null;
     renderAttributes();
+    if (typeof loadCompletion === 'function') loadCompletion(editItem.id);
     toast('属性已保存');
   } catch (e) {
     toast(e.message);

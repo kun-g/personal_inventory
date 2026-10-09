@@ -291,6 +291,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_location_audits(app, body, now)
     from attributes import install as install_attributes
     install_attributes(app, body, identifier, now)
+    from completion import install as install_completion
+    install_completion(app)
     from operation_http import install_agent_routes
     install_agent_routes(app)
     return app

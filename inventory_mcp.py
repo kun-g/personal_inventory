@@ -921,6 +921,11 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                             lambda op: ('POST', '/api/agent/audits/idle', payload))
 
     @tool(annotations=READ)
+    def get_completion(item_id: str) -> dict:
+        """读取一件物品的展示改善、补拍角度和参数补充建议。"""
+        return client.json('GET', f'/api/items/{uuid.UUID(item_id)}/completion')
+
+    @tool(annotations=READ)
     def get_item_attributes(item_id: str, reveal: bool = False) -> dict:
         """读取该物品的属性、版本、历史和缺口。打码字段的值和证据默认只留末四位；只有用户明确要求看完整值时才传 reveal=true。"""
         extra = {'params': {'reveal': '1'}} if reveal else {}

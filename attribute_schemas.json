@@ -1,6 +1,21 @@
 {
   "templates": {
     "garment": {
+      "completion": {
+        "fields": [],
+        "photos": [
+          {
+            "angle": "front",
+            "label": "主体全貌",
+            "tip": "放在干净的纯色背景上，完整拍下主体正面。"
+          },
+          {
+            "angle": "label",
+            "label": "吊牌或洗标",
+            "tip": "展开洗标，拍清尺码和材质；避开折痕与反光。"
+          }
+        ]
+      },
       "parameters": {
         "size": {"label": "尺码", "required": true, "capture": "吊牌或洗标上的尺码"},
         "color": {"label": "颜色", "required": true, "capture": "平铺或挂拍能看清的颜色"},
@@ -8,6 +23,23 @@
       }
     },
     "digital": {
+      "completion": {
+        "fields": [
+          "model"
+        ],
+        "photos": [
+          {
+            "angle": "front",
+            "label": "主体全貌",
+            "tip": "放在干净的纯色背景上，完整拍下主体正面。"
+          },
+          {
+            "angle": "label",
+            "label": "机身或包装标签",
+            "tip": "拍清机身背面或包装上的型号与规格标签。"
+          }
+        ]
+      },
       "parameters": {
         "color": {"label": "颜色", "required": false, "capture": "机身颜色"},
         "storage": {"label": "存储容量", "required": false, "capture": "包装或关于本机上的容量"},
@@ -15,6 +47,23 @@
       }
     },
     "computer": {
+      "completion": {
+        "fields": [
+          "model"
+        ],
+        "photos": [
+          {
+            "angle": "front",
+            "label": "主体全貌",
+            "tip": "放在干净的纯色背景上，完整拍下主体正面。"
+          },
+          {
+            "angle": "label",
+            "label": "底壳或规格标签",
+            "tip": "翻到底面，拍清型号标签；没有标签时可拍关于本机。"
+          }
+        ]
+      },
       "parameters": {
         "processor": {"label": "处理器", "required": false, "capture": "关于本机或底壳上的处理器"},
         "memory": {"label": "内存", "required": false, "capture": "关于本机或底壳上的内存"},
@@ -23,6 +72,31 @@
       }
     },
     "board": {
+      "completion": {
+        "fields": [
+          "model"
+        ],
+        "photos": [
+          {
+            "angle": "front",
+            "label": "主体全貌",
+            "tip": "放在干净的纯色背景上，完整拍下主体正面。"
+          },
+          {
+            "angle": "label",
+            "label": "主控丝印",
+            "tip": "近拍主控或模组丝印，用侧光避开反光。"
+          },
+          {
+            "angle": "back",
+            "label": "背面版本号",
+            "tip": "翻到背面，用斜光拍清版本号和丝印。",
+            "fields": [
+              "model"
+            ]
+          }
+        ]
+      },
       "capabilities": ["联网", "蓝牙"],
       "parameters": {
         "mcu": {"label": "主控芯片", "required": false, "capture": "丝印上的主控型号"},
@@ -32,12 +106,44 @@
       }
     },
     "component": {
+      "completion": {
+        "fields": [
+          "model"
+        ],
+        "photos": [
+          {
+            "angle": "front",
+            "label": "主体全貌",
+            "tip": "放在干净的纯色背景上，完整拍下主体正面。"
+          },
+          {
+            "angle": "label",
+            "label": "丝印或包装标签",
+            "tip": "近拍器件丝印或包装上的规格，让文字完整入镜。"
+          }
+        ]
+      },
       "parameters": {
         "package": {"label": "封装", "required": false, "capture": "包装或丝印上的封装"},
         "key_parameters": {"label": "关键参数", "required": false, "capture": "阻值、容值、耐压等印字"}
       }
     },
     "consumable": {
+      "completion": {
+        "fields": [],
+        "photos": [
+          {
+            "angle": "front",
+            "label": "主体全貌",
+            "tip": "放在干净的纯色背景上，完整拍下主体正面。"
+          },
+          {
+            "angle": "label",
+            "label": "规格与有效期标签",
+            "tip": "转到包装标签一侧，拍清规格和有效期。"
+          }
+        ]
+      },
       "parameters": {
         "remaining_quantity": {"label": "耗材余量", "required": false, "capture": "非负数，未知时留空；与余量精度和余量单位一起记录"},
         "remaining_precision": {"label": "余量精度", "required": false, "capture": "exact（精确）、estimate（估计）或 unknown（未知）"},
@@ -64,6 +170,21 @@
     "衣物/运动服": {"template": "garment"},
     "衣物/鞋袜": {"template": "garment"},
     "书籍与资料/书籍": {
+      "completion": {
+        "fields": [],
+        "photos": [
+          {
+            "angle": "front",
+            "label": "主体全貌",
+            "tip": "放在干净的纯色背景上，完整拍下主体正面。"
+          },
+          {
+            "angle": "label",
+            "label": "版权页或封底条码",
+            "tip": "拍清版权页，或正对封底条码拍摄，避免书页反光。"
+          }
+        ]
+      },
       "parameters": {
         "author": {"label": "作者", "required": true, "capture": "封面或版权页上的作者"},
         "publisher": {"label": "出版社", "required": false, "capture": "版权页上的出版社"},

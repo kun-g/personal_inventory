@@ -81,6 +81,8 @@ def candidate(photo, location, **values):
 def recognized_candidate(row, batch, photos, location, *, share_note=False):
     entry=candidate(photos[0],location,**row)
     entry['photos']=list(dict.fromkeys(photos))
+    from inventory.items.service import bound_assessments
+    entry['photo_assessments']=bound_assessments(row.get('photo_assessments'), entry['photos'])
     entry.update({k:row[k] for k in ('quantity','precision','unit','quantity_locked','quantity_evidence') if k in row})
     entry['notes']=candidate_notes(entry['notes'],batch,entry['photos'],row.get('quantity_quote',''))
     raw=row.get('attributes') if isinstance(row.get('attributes'), dict) else None
