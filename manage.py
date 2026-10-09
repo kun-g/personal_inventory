@@ -15,6 +15,7 @@ import zipfile
 import yaml
 from werkzeug.exceptions import Conflict, HTTPException
 from app import create_app, now, transaction_item
+from inventory.errors import DomainError
 from categories import category_values, suggest_category
 
 UNLOCATED = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:unlocated'))
@@ -78,6 +79,9 @@ def normalize_categories(data, apply=False, confirmed=None):
                         # transaction_item commits each successful item and rolls back its own failures.
                         transaction_item(conn, payload, {'category': row['suggested_category']}, editing=True)
                         row['applied'] = True
+                    except DomainError as exc:
+                        row['error'] = dict(code='conflict' if exc.status == 409 else 'write_failed',
+                                            message=exc.message)
                     except HTTPException as exc:
                         row['error'] = dict(code='conflict' if isinstance(exc, Conflict) else 'write_failed',
                                             message=exc.description)

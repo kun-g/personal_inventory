@@ -1,6 +1,5 @@
 """Single-user inventory. Run with .venv/bin/python app.py."""
 import argparse
-import hashlib
 import io
 import json
 import math
@@ -10,13 +9,17 @@ import secrets
 import sqlite3
 import threading
 import time
-import uuid
-from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory, session
 from categories import category_table
-from operation_receipts import REPLAY_HEADER, replay
+from inventory import db as inventory_db
+from inventory.errors import DomainError
+from inventory.items import service as items_service
+# Forwarded names: agent_api.py and manage.py still import these from app.
+from inventory.items import item_dict
+from inventory.values import identifier, now, text
+from operation_receipts import REPLAY_HEADER, mark_replayed
 from PIL import Image
 import qrcode
 from pillow_heif import register_heif_opener
@@ -29,69 +32,10 @@ ROOT = Path(__file__).resolve().parent
 Image.MAX_IMAGE_PIXELS = 45_000_000
 
 
-def now():
-    return datetime.now(timezone.utc).isoformat()
-
-
-def identifier(value):
-    try:
-        return str(uuid.UUID(str(value)))
-    except (ValueError, TypeError, AttributeError):
-        abort(400, '记录编号无效')
-
-
-def text(value, limit=200):
-    if not isinstance(value, str) or len(value) > limit:
-        abort(400, '文本格式不正确或过长')
-    return value.strip()
-
-
-def item_dict(row):
-    value = dict(row)
-    value['photos'] = json.loads(value['photos'])
-    value.pop('original', None)
-    return value
-
-
 def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次登记'):
-    """Persist validated fields with the shared version, operation and history rules."""
-    item_id = identifier(b.get('id'))
-    op_id = identifier(b.get('operation_id'))
-    payload_hash = hashlib.sha256(json.dumps(b, sort_keys=True).encode()).hexdigest()
-    with conn:
-        conn.execute('BEGIN IMMEDIATE')
-        previous = replay(conn, op_id, 'edit' if editing else 'create', item_id, payload_hash,
-                          conflict='该操作已经提交，请刷新查看记录')
-        if previous is not None:
-            return previous
-        before = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
-        if editing:
-            if not before:
-                abort(404)
-            if b.get('version') != before['version']:
-                abort(409, '记录已被修改，请重新打开后编辑')
-            reason = text(b.get('reason', ''), 250)
-            if not reason:
-                abort(400, '请填写修改原因')
-            assignments = ','.join(f'{key}=?' for key in fields)
-            conn.execute(f'UPDATE items SET {assignments}, updated_at=?,version=version+1 WHERE id=?',
-                         (*fields.values(), now(), item_id))
-        else:
-            if before:
-                abort(409, '该记录已经存在，请刷新查看')
-            if not json.loads(fields['photos']):
-                abort(400, '请先添加一张照片')
-            names = ','.join(fields)
-            placeholders = ','.join('?' for _ in fields)
-            conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{placeholders},?,?)',
-                         (item_id, *fields.values(), now(), now()))
-            reason = creation_reason
-        after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
-        conn.execute('INSERT INTO history(item_id,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?)',
-                     (item_id, json.dumps(item_dict(before)) if before else None, json.dumps(after), reason, now()))
-        conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
-                     (op_id, 'edit' if editing else 'create', item_id, payload_hash, json.dumps(after), now()))
-    return after
+    """Forwarder kept for existing callers; the rule lives in inventory.items."""
+    return items_service.transaction_item(conn, b, fields, editing, creation_reason=creation_reason,
+                                          on_replay=mark_replayed)
 
 
 def create_app(data_dir=None, password=None, testing=False):
@@ -119,9 +63,7 @@ def create_app(data_dir=None, password=None, testing=False):
 
     def db():
         if 'db' not in g:
-            g.db = sqlite3.connect(data / 'inventory.sqlite3', timeout=20)
-            g.db.row_factory = sqlite3.Row
-            g.db.execute('PRAGMA foreign_keys=ON')
+            g.db = inventory_db.connect(data / 'inventory.sqlite3')
         return g.db
 
     app.db = db
@@ -188,6 +130,10 @@ def create_app(data_dir=None, password=None, testing=False):
     @app.errorhandler(HTTPException)
     def http_error(error):
         return jsonify(error=error.description), error.code
+
+    @app.errorhandler(DomainError)
+    def domain_error(error):
+        return jsonify(error.to_dict()), error.status
 
     @app.errorhandler(sqlite3.IntegrityError)
     def integrity_error(error):

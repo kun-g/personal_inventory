@@ -1,17 +1,16 @@
-"""Shared transactional receipt matching and an additive HTTP replay signal."""
-import json
+"""Flask adapter for receipt replay; the rule itself is inventory.operations.find_receipt."""
+from flask import g, has_request_context
 
-from flask import abort, g, has_request_context
+from inventory.operations import find_receipt
 
 REPLAY_HEADER = 'X-Inventory-Replayed'
 
 
-def replay(conn, operation_id, kind, item_id, digest, *, conflict='操作编号已用于其他修改'):
-    previous = conn.execute('SELECT * FROM operations WHERE id=?', (operation_id,)).fetchone()
-    if previous is None:
-        return None
-    if (previous['kind'], previous['item_id'], previous['payload_hash']) != (kind, item_id, digest):
-        abort(409, conflict)
+def mark_replayed():
+    """Additive HTTP signal: the after_request hook turns this into REPLAY_HEADER."""
     if has_request_context():
         g.operation_replayed = True
-    return json.loads(previous['result'])
+
+
+def replay(conn, operation_id, kind, item_id, digest, *, conflict='操作编号已用于其他修改'):
+    return find_receipt(conn, operation_id, kind, item_id, digest, conflict=conflict, on_replay=mark_replayed)
