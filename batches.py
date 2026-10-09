@@ -6,9 +6,10 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from attributes import AttributesInvalid, accept_extraction, normalize_document, schema_for, store_new_document
 from categories import normalize_model_result, prompt_categories
 from flask import abort, current_app, has_app_context, jsonify, request
-from recognition import ModelOutputError, recognition_error, vision_json
+from recognition import ModelOutputError, extract_attributes, recognition_error, vision_json
 from operation_receipts import replay
 from quantities import grounded_quantity, has_quantity_information, quantity_value
 
@@ -57,6 +58,9 @@ def recognize_groups(paths, feedback=None, originals=None, *, note='', photo_not
         record_model_output(paths,'no item list',value);raise
     normalized=[r if r.get('ungrouped') else normalize_model_result(r, 'notes', TEXT_LIMITS) for r in rows]
     if normalized != rows:problems.append('分类归一或文本截断')
+    photo_names=list(context.get('photos') or [])
+    batch_notes=context.get('batch') or {}
+    normalized=[_accept_row_attributes(r, batch_notes, photo_names) for r in normalized]
     if problems:record_model_output(paths,'; '.join(problems),value)
     if not any(not r.get('ungrouped') for r in rows):raise ValueError('no usable grouping')
     return normalized
@@ -152,7 +156,8 @@ def normalize_groups(value, count, *, batch=None, photos=None, used_quotes=None,
         if not 1<=len(valid)<=8:problems.append(f'第{n}条照片数为 {len(valid)}，已丢弃');continue
         # Raw model fields never cross this boundary. Only a grounded extraction is retained.
         quantity=normalize_quantity(r,batch,[photos[i-1] for i in valid],originals or [],used_quotes) if batch is not None else {}
-        kept.append({**{k:(r[k] if isinstance(r.get(k),str) else '') for k in TEXT_LIMITS},**quantity,'photo_indices':valid})
+        extra={'attributes':r['attributes']} if isinstance(r.get('attributes'),dict) else {}
+        kept.append({**{k:(r[k] if isinstance(r.get(k),str) else '') for k in TEXT_LIMITS},**quantity,'photo_indices':valid,**extra})
     covered={i for r in kept for i in r['photo_indices']}
     missing=[i for i in range(1,count+1) if i not in covered]
     if missing:problems.append(f'照片 {missing} 未被归组')
@@ -167,6 +172,19 @@ def record_model_output(paths, reason, raw):
     if not has_app_context():return
     line=json.dumps({'at':datetime.now(timezone.utc).isoformat(),'photos':[Path(p).name for p in paths],'reason':reason,'raw':raw},ensure_ascii=False)
     with open(current_app.config['DATA_DIR']/'model-output.jsonl','a',encoding='utf-8') as f:f.write(line+'\n')
+
+def _accept_row_attributes(row, batch, photo_names):
+    raw = row.pop('attributes', None) if isinstance(row, dict) else None
+    if not isinstance(row, dict) or row.get('ungrouped') or not isinstance(raw, dict):
+        return row
+    photos = [photo_names[i - 1] for i in row.get('photo_indices', [])
+              if type(i) is int and 1 <= i <= len(photo_names)]
+    document = accept_extraction(row.get('category') or '', raw, note=batch.get('note', ''),
+                                 photo_notes=batch.get('photo_notes'), photos=photos)
+    if document['capabilities'] or document['parameters']:
+        row['attributes'] = document
+    return row
+
 
 def split_photo(path):
     return recognize_groups([path])
@@ -227,6 +245,22 @@ def install(app, validate_item, item_dict, now):
         entry['photos']=list(dict.fromkeys(photos))
         entry.update({k:row[k] for k in ('quantity','precision','unit','quantity_locked','quantity_evidence') if k in row})
         entry['notes']=candidate_notes(entry['notes'],batch,entry['photos'],row.get('quantity_quote',''))
+        category=entry.get('category') or ''
+        raw=row.get('attributes') if isinstance(row.get('attributes'),dict) else None
+        if raw is None and schema_for(category) and has_app_context():
+            extractor=current_app.config.get('ATTRIBUTE_EXTRACTOR')
+            if extractor is not None or not current_app.testing:
+                try:
+                    paths=[current_app.config['DATA_DIR']/'photos'/name for name in entry['photos']]
+                    produced=(extractor or extract_attributes)(paths,category,note=batch.get('note',''),photo_notes=batch.get('photo_notes'),photos=entry['photos'])
+                    raw=produced if isinstance(produced,dict) else None
+                except Exception as exc:
+                    current_app.logger.warning('属性抽取失败（%s）',type(exc).__name__)
+                    raw=None
+        if isinstance(raw,dict):
+            document=accept_extraction(category,raw,note=batch.get('note',''),photo_notes=batch.get('photo_notes'),photos=entry['photos'])
+            if document['capabilities'] or document['parameters']:
+                entry['attributes']=document
         return entry
 
     def grouped_candidates(paths, batch, feedback=None, originals=None, retained=()):
@@ -356,6 +390,13 @@ def install(app, validate_item, item_dict, now):
             photos=json.loads(fields['photos'])
             trusted={k:original[rid][k] for k in ('quantity_locked','quantity_evidence') if rid in original and k in original[rid]}
             trusted['quantity_locked']=quantity_locked({'photos':photos,**trusted},b)
+            if isinstance(r.get('attributes'),dict):
+                try:
+                    document=normalize_document(fields['category'],r['attributes'],fields['model'])
+                except AttributesInvalid:
+                    document=None
+                if document and (document['capabilities'] or document['parameters']):
+                    trusted['attributes']=document
             checked.append({**fields,**trusted,'feedback_history':original.get(rid,{}).get('feedback_history',[]),'id':rid,'photos':photos,'selected':r.get('selected') is True,'saved':False})
         if not set(saved).issubset(seen):abort(400,'已入库条目不能从批次删除')
         return checked, fields_by_id
@@ -374,6 +415,13 @@ def install(app, validate_item, item_dict, now):
             item = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (r['id'],)).fetchone())
             conn.execute('INSERT INTO history(item_id,after_json,reason,created_at) VALUES(?,?,?,?)',
                          (r['id'], json.dumps(item), reason, now()))
+            if isinstance(r.get('attributes'),dict):
+                try:
+                    document=normalize_document(fields['category'],r['attributes'],fields['model'])
+                except AttributesInvalid:
+                    document=None
+                if document and (document['capabilities'] or document['parameters']):
+                    store_new_document(conn,r['id'],document,reason,now)
             r.update(saved=True, selected=False)
 
     app.commit_batch_rows = commit_rows

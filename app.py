@@ -362,8 +362,29 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
 
     @app.get('/api/items')
     def items():
+        from attributes import matches as attribute_matches
+        capability = request.args.get('capability', '').strip()
+        parameter = request.args.get('parameter', '').strip()
+        value = request.args.get('value', '').strip()
+        category = request.args.get('category', '').strip()
+        if bool(parameter) != bool(value):
+            abort(400, '参数筛选需要同时给出 parameter 和 value')
         rows = db().execute('SELECT * FROM items ORDER BY created_at DESC').fetchall()
-        return jsonify([item_dict(row) for row in rows])
+        if not capability and not parameter and not category:
+            return jsonify([item_dict(row) for row in rows])
+        documents = {}
+        if capability or parameter:
+            documents = {row['item_id']: json.loads(row['document'])
+                         for row in db().execute('SELECT item_id, document FROM item_attributes')}
+        found = []
+        for row in rows:
+            if category and row['category'] != category:
+                continue
+            if (capability or parameter) and not attribute_matches(
+                    documents.get(row['id']), capability=capability, parameter=parameter, value=value):
+                continue
+            found.append(item_dict(row))
+        return jsonify(found)
 
     @app.get('/api/items/<item_id>/history')
     def history(item_id):

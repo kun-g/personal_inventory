@@ -5,9 +5,12 @@ import anyio
 import httpx
 import pytest
 
-from attributes import AttributesInvalid, extraction_instructions, gap_report, normalize_document, schema_for
+from attributes import (
+    SCHEMAS, AttributesInvalid, accept_extraction, consumable_traits, extraction_instructions,
+    extraction_prompt, gap_report, masked_serial, normalize_document, schema_for,
+)
 from inventory_mcp import InventoryClient, create_server
-from test_app import H, app, client, location, payload, uid
+from test_app import H, app, client, location, payload, photo, uid
 
 
 def board(client, location, **extra):
@@ -43,9 +46,13 @@ def test_schema_hides_templates_and_limits_extraction():
     assert schema['capabilities'] == []
     assert schema_for('配饰') is None
     text = extraction_instructions('开发板与模块/开发板')
-    assert 'source 固定为 photo' in text
-    assert '不要根据型号查资料' in text
-    assert 'serial_number' in text
+    assert 'photo' in text and 'note' in text and 'narration' in text
+    assert '看不清' in text
+    assert 'serial_number' not in text and '尺码' not in text and 'isbn' not in text
+    phone = extraction_instructions('数码设备/手机与平板')
+    assert 'serial_number' in phone and 'isbn' not in phone and 'mcu' not in phone
+    clothing = extraction_prompt('衣物/上装')
+    assert 'serial_number' not in clothing and 'isbn' not in clothing and 'mcu' not in clothing
     assert 'template' not in json.dumps(schema_for('衣物/上装'), ensure_ascii=False)
 
 
@@ -67,7 +74,7 @@ def test_normalize_rejects_bad_pairs_unknown_keys_and_unconfirmed_models():
         normalize_document('配饰', document(), '帽子')
     report = gap_report('书籍与资料/书籍', {'capabilities': [], 'parameters': {}})
     assert [slot['key'] for slot in report['missing']] == ['author']
-    assert report['optional_missing'][0]['key'] == 'isbn'
+    assert report['optional_missing'][0]['key'] == 'publisher'
 
 
 def test_write_is_idempotent_and_invisible_to_the_item_payload(client, location):
@@ -106,23 +113,29 @@ def test_search_uses_attributes_not_notes_and_revert_restores_gaps(client, locat
     networked = board(client, location)
     plain = board(client, location, name='无无线开发板', model='裸控制板')
     noted = board(client, location, name='备注里写了联网', model='只在备注', notes='这板能联网')
-    assert put_attributes(client, networked, document()).status_code == 200
-    assert put_attributes(client, plain, document(capabilities=[fact('供电')], parameters={
-        'supply_voltage': fact('5V'), 'logic_level': fact('5V')})).status_code == 200
+    saved = put_attributes(client, networked, document())
+    assert saved.status_code == 200
+    assert put_attributes(client, plain, document(capabilities=[fact('蓝牙')])).status_code == 200
     found = client.get('/api/attributes/search', query_string={'capability': '联网', 'category': '开发板与模块/开发板'})
     assert found.status_code == 200
     assert [row['id'] for row in found.json['matches']] == [networked['id']]
-    serial = document(parameters={'serial_number': fact('PROTO-SN-1', 'user', 'confirmed', '')})
-    written = put_attributes(client, networked, serial, version=1)
+    phone = payload(client, location)
+    phone.update(name='手机', model='Pixel', category='数码设备/手机与平板')
+    phone_item = client.post('/api/items', json=phone, headers=H).json
+    serial = {'capabilities': [], 'parameters': {'serial_number': fact('PROTO-SN-1', 'user', 'confirmed', '')}}
+    written = client.put(f'/api/items/{phone_item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '核对序列号', 'document': serial})
     assert written.status_code == 200
+    assert written.json['document']['parameters']['serial_number']['value'] == 'PROTO-SN-1'
+    assert not written.json['history'][0]['reason'].startswith('[agent]')
     by_serial = client.get('/api/attributes/search', query_string={'parameter': 'serial_number', 'value': 'PROTO-SN-1'})
-    assert [row['id'] for row in by_serial.json['matches']] == [networked['id']]
+    assert [row['id'] for row in by_serial.json['matches']] == [phone_item['id']]
     assert client.get('/api/attributes/search', query_string={'capability': '联网'}).json['matches'][0]['id'] == networked['id']
     assert noted['id'] not in [row['id'] for row in client.get('/api/attributes/search', query_string={'capability': '联网'}).json['matches']]
     empty = client.get('/api/attributes/search')
     assert empty.status_code == 400
     reverted = client.post(f'/api/agent/items/{networked["id"]}/attributes/revert', headers=H, json={
-        'operation_id': uid(), 'version': written.json['version'], 'history_id': written.json['history'][-1]['id'],
+        'operation_id': uid(), 'version': saved.json['version'], 'history_id': saved.json['history'][-1]['id'],
         'reason': '撤销第一次资料补全'})
     assert reverted.status_code == 200
     assert reverted.json['version'] == 0
@@ -130,8 +143,8 @@ def test_search_uses_attributes_not_notes_and_revert_restores_gaps(client, locat
     assert [slot['key'] for slot in reverted.json['missing']] == ['supply_voltage', 'logic_level']
     assert client.get('/api/attributes/search', query_string={'capability': '联网'}).json['matches'] == []
     again = client.post(f'/api/agent/items/{networked["id"]}/attributes/revert', headers=H, json={
-        'operation_id': uid(), 'version': written.json['version'],
-        'history_id': written.json['history'][-1]['id'], 'reason': '过期撤销'})
+        'operation_id': uid(), 'version': saved.json['version'],
+        'history_id': saved.json['history'][-1]['id'], 'reason': '过期撤销'})
     assert again.status_code == 409
 
 
@@ -145,7 +158,15 @@ def test_mcp_set_search_and_undo(tmp_path):
 
         async def invoke(tool, **arguments):
             result = await server.call_tool(tool, arguments)
-            return json.loads(result[0].text)
+            if isinstance(result, tuple):
+                structured = result[1]
+                if isinstance(structured, dict) and 'result' in structured:
+                    return structured['result']
+                return structured
+            content = result[0] if isinstance(result, list) else result
+            if isinstance(content, list):
+                content = content[0]
+            return json.loads(content.text)
 
         location = await invoke('create_location', name='属性盒', code='ATTR')
         photo = tmp_path / 'board.png'
@@ -163,6 +184,8 @@ def test_mcp_set_search_and_undo(tmp_path):
         assert replayed['result'] == saved['result']
         found = await invoke('search_attributes', capability='联网')
         assert [row['id'] for row in found['matches']] == [item_id]
+        listed = await invoke('search_items', capability='联网', category='开发板')
+        assert [row['id'] for row in listed] == [item_id]
         undone = await invoke('revert_change', item_id=item_id, history_id=saved['result']['history_id'],
                               reason='撤销属性试写', request_key='attr-undo-1', entity='attributes')
         assert undone['result']['version'] == 0
@@ -172,6 +195,196 @@ def test_mcp_set_search_and_undo(tmp_path):
 
     anyio.run(workflow)
     inventory.close()
+
+
+def test_first_batch_schemas_and_masked_serial():
+    assert set(SCHEMAS) == {
+        '数码设备/手机与平板', '数码设备/音频', '数码设备/影像', '数码设备/配件', '数码设备/可穿戴',
+        '电脑与配件/电脑', '电脑与配件/外设', '电脑与配件/存储',
+        '衣物/上装', '衣物/下装', '衣物/内衣', '衣物/运动服', '衣物/鞋袜',
+        '书籍与资料/书籍',
+        '开发板与模块/开发板', '开发板与模块/功能模块', '开发板与模块/套件',
+        '电子元器件/芯片', '电子元器件/被动元件', '电子元器件/分立器件', '电子元器件/机电元件', '电子元器件/连接器',
+        '电子工具与耗材/耗材',
+    }
+    assert 'model' not in schema_for('数码设备/手机与平板')['parameters']
+    assert schema_for('数码设备/手机与平板')['parameters']['serial_number']['mask'] is True
+    assert schema_for('书籍与资料/书籍')['parameters']['isbn']['identity'] is True
+    assert schema_for('书籍与资料/书籍')['parameters']['isbn']['mask'] is False
+    assert schema_for('电子工具与耗材/耗材')['shared_with'] == '#35'
+    assert schema_for('电子工具与耗材/工具') is None
+    assert masked_serial('ABCDEFGH1234') == '•' * 8 + '1234'
+    assert masked_serial('1234') == '1234'
+
+
+def _read(value, evidence, source='photo'):
+    return {'value': value, 'source': source, 'confidence': 'read', 'evidence': evidence}
+
+
+def test_accept_extraction_drops_unclear_and_keeps_grounded_quotes():
+    category = '书籍与资料/书籍'
+    note = '作者是王小波，ISBN 9787530212345'
+    raw = {'capabilities': [], 'parameters': {
+        'author': _read('王小波', '作者是王小波', 'note'),
+        'isbn': _read('9787530212345', 'ISBN 9787530212345', 'note'),
+        'publisher': {'value': '某社', 'source': 'note', 'confidence': 'inferred', 'evidence': '某社'},
+    }}
+    kept = accept_extraction(category, raw, note=note)
+    assert kept['parameters']['author']['value'] == '王小波'
+    assert kept['parameters']['isbn']['source'] == 'note'
+    assert 'publisher' not in kept['parameters']
+    narrated = accept_extraction(category, {'parameters': {
+        'author': _read('王小波', '作者王小波', 'narration'),
+    }}, photo_notes={'a.jpg': '讲解：作者王小波'}, photos=['a.jpg'])
+    assert narrated['parameters']['author']['source'] == 'narration'
+    dropped = accept_extraction('开发板与模块/开发板', {
+        'capabilities': [
+            {'value': '联网', 'source': 'photo', 'confidence': 'inferred', 'evidence': '好像能联网'},
+            {'value': '联网', 'source': 'datasheet', 'confidence': 'unverified', 'evidence': '规格书'},
+            {'value': '蓝牙', 'source': 'photo', 'confidence': 'inferred', 'evidence': '丝印看不清'},
+        ],
+        'parameters': {'logic_level': _read('3.3V', '看不清电压', 'note')},
+    }, note='没有这句')
+    assert dropped == {'capabilities': [], 'parameters': {}}
+    photo = accept_extraction('开发板与模块/开发板', {
+        'capabilities': [_read('联网', '排针旁印着联网')],
+        'parameters': {'logic_level': _read('3.3V', '逻辑电平 3.3V')},
+    })
+    assert photo['capabilities'][0]['value'] == '联网'
+    assert photo['parameters']['logic_level']['confidence'] == 'read'
+
+
+def test_consumable_traits_share_the_issue_35_spellings(client, location):
+    data = payload(client, location)
+    data.update(name='锡丝', model='0.8mm', category='电子工具与耗材/耗材')
+    item = client.post('/api/items', json=data, headers=H).json
+    body = {'capabilities': [], 'parameters': {
+        'restock_threshold': fact('少于 1 卷', 'user', 'confirmed', ''),
+        'expires_on': fact('2027-01-31', 'user', 'confirmed', ''),
+        'moisture_proof': fact('是', 'user', 'confirmed', ''),
+    }}
+    saved = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '记下耗材属性', 'document': body})
+    assert saved.status_code == 200, saved.json
+    traits = consumable_traits(saved.json['document'])
+    assert traits['threshold'] == {'raw': '少于 1 卷', 'operator': '<', 'quantity': 1, 'unit': '卷'}
+    assert traits['expires_on'] == '2027-01-31' and traits['damp_sensitive'] is True
+    bad = {'capabilities': [], 'parameters': {'restock_threshold': fact('补货：少于 1 卷', 'user', 'confirmed', '')}}
+    rejected = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 1, 'reason': '错误写法', 'document': bad})
+    assert rejected.status_code == 400
+    assert '写法无效' in rejected.json['error']
+
+
+def test_recognition_candidate_is_not_written_until_confirm(app, client, location, monkeypatch):
+    item = board(client, location)
+    candidate = dict(name='ESP32 开发板', category='开发板与模块/开发板', model='ESP32-DevKitC-32E',
+                     evidence='丝印', uses='实验', uncertainty='核对电压', confidence='high')
+    app.config['RECOGNIZER'] = lambda paths: candidate
+    monkeypatch.setattr('recognition.extract_attributes', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('属性模型不应被调用')))
+    assert app.run_recognition_job()
+    job = client.get(f'/api/items/{item["id"]}/recognition').json
+    assert 'attributes' not in job['candidate']
+    assert client.get(f'/api/items/{item["id"]}/attributes').json['version'] == 0
+
+    def extractor(paths, category, **kwargs):
+        return {'capabilities': [_read('联网', '丝印写着联网')], 'parameters': {
+            'supply_voltage': {'value': '5V', 'source': 'photo', 'confidence': 'inferred', 'evidence': '5V'},
+            'logic_level': _read('3.3V', '逻辑电平 3.3V'),
+        }}
+
+    app.config['RECOGNIZER'] = lambda paths: candidate
+    app.config['ATTRIBUTE_EXTRACTOR'] = extractor
+    assert client.post(f'/api/items/{item["id"]}/recognition', headers=H).status_code == 202
+    assert app.run_recognition_job()
+    ready = client.get(f'/api/items/{item["id"]}/recognition').json
+    attrs = ready['candidate']['attributes']
+    assert [row['value'] for row in attrs['capabilities']] == ['联网']
+    assert list(attrs['parameters']) == ['logic_level']
+    assert client.get(f'/api/items/{item["id"]}/attributes').json['version'] == 0
+    confirmed = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '核对识别出的属性', 'document': attrs})
+    assert confirmed.status_code == 200
+    assert confirmed.json['history'][0]['reason'] == '核对识别出的属性'
+    assert confirmed.json['document']['parameters']['logic_level']['value'] == '3.3V'
+
+
+def test_batch_commit_confirms_attributes_and_drops_a_mismatched_category(app, client, location):
+    pid = photo(client)[0]
+    bid = uid()
+    note = '作者是王小波，ISBN 9787530212345。出版社大概是某社。'
+
+    def groups(paths, *args, **kwargs):
+        return [dict(name='黄金时代', model='', category='书籍与资料/书籍', notes='封面',
+                     photo_indices=list(range(1, len(paths) + 1)),
+                     attributes={'capabilities': [], 'parameters': {
+                         'author': _read('王小波', '作者是王小波', 'note'),
+                         'isbn': _read('9787530212345', 'ISBN 9787530212345', 'note'),
+                         'publisher': {'value': '某社', 'source': 'note', 'confidence': 'inferred', 'evidence': '某社'},
+                     }})]
+
+    app.config['GROUP_RECOGNIZER'] = groups
+    assert client.post('/api/batches', json={'id': bid, 'photos': [pid], 'location_id': location, 'note': note}, headers=H).status_code == 201
+    assert app.run_batch_job()
+    batch = client.get('/api/batches/' + bid).json
+    row = batch['candidates'][0]
+    assert row['attributes']['parameters']['author']['value'] == '王小波'
+    assert 'publisher' not in row['attributes']['parameters']
+    assert client.get('/api/items').json == []
+    row['selected'] = True
+    committed = client.post('/api/batches/' + bid + '/commit', json={
+        'version': batch['version'], 'operation_id': uid(), 'candidates': [row]}, headers=H)
+    assert committed.status_code == 200, committed.json
+    item = client.get('/api/items').json[0]
+    view = client.get(f'/api/items/{item["id"]}/attributes').json
+    assert view['document']['parameters']['isbn']['value'] == '9787530212345'
+    assert view['history'][0]['reason'] == '批量整理后确认入库'
+
+    other = uid()
+    app.config['GROUP_RECOGNIZER'] = lambda paths, *args, **kwargs: [dict(
+        name='旧外套', model='', category='衣物/上装', notes='', photo_indices=[1],
+        attributes={'capabilities': [], 'parameters': {'size': _read('L', '吊牌 L')}})]
+    import io
+    from PIL import Image
+    image = io.BytesIO()
+    Image.new('RGB', (80, 60), (20, 40, 80)).save(image, 'JPEG')
+    uploaded = client.post('/api/photos', data={'photo': (io.BytesIO(image.getvalue()), 'coat.jpg')}, headers=H)
+    assert uploaded.status_code == 200
+    while app.run_photo_job():
+        pass
+    assert client.post('/api/batches', json={'id': other, 'photos': [uploaded.json['id']], 'location_id': location}, headers=H).status_code == 201
+    assert app.run_batch_job()
+    pending = client.get('/api/batches/' + other).json
+    clothing = pending['candidates'][0]
+    clothing.update(selected=True, category='配饰')
+    assert client.post('/api/batches/' + other + '/commit', json={
+        'version': pending['version'], 'operation_id': uid(), 'candidates': [clothing]}, headers=H).status_code == 200
+    saved = next(row for row in client.get('/api/items').json if row['name'] == '旧外套')
+    assert saved['category'] == '配饰'
+    assert client.get(f'/api/items/{saved["id"]}/attributes').json['version'] == 0
+
+
+def test_item_list_filters_capabilities_without_leaking_the_document(client, location):
+    networked = board(client, location)
+    noted = board(client, location, name='备注里写了联网', model='只在备注', notes='这板能联网')
+    assert put_attributes(client, networked, document()).status_code == 200
+    phone = payload(client, location)
+    phone.update(name='手机', model='Pixel', category='数码设备/手机与平板', identity='confirmed')
+    phone_item = client.post('/api/items', json=phone, headers=H).json
+    serial = 'SN-ABCDEF1234'
+    body = {'capabilities': [], 'parameters': {'serial_number': fact(serial, 'user', 'confirmed', '')}}
+    assert client.put(f'/api/items/{phone_item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '核对序列号', 'document': body}).status_code == 200
+    listing = client.get('/api/items').json
+    assert all('document' not in row for row in listing)
+    matched = client.get('/api/items', query_string={'capability': '联网'}).json
+    assert [row['id'] for row in matched] == [networked['id']]
+    assert noted['id'] not in [row['id'] for row in matched]
+    by_serial = client.get('/api/items', query_string={'parameter': 'serial_number', 'value': serial}).json
+    assert by_serial[0]['id'] == phone_item['id']
+    assert client.get(f'/api/items/{phone_item["id"]}/attributes').json['document']['parameters']['serial_number']['value'] == serial
+    missing = client.get('/api/items', query_string={'parameter': 'serial_number'})
+    assert missing.status_code == 400
 
 
 def create_app_for(tmp_path):

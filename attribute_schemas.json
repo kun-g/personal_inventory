@@ -2,36 +2,58 @@
   "templates": {
     "garment": {
       "parameters": {
-        "size": {"label": "尺码", "required": true, "capture": "拍吊牌或洗标上的尺码"},
-        "color": {"label": "颜色", "required": true, "capture": "拍平铺或挂拍的正面"},
-        "material": {"label": "材质", "required": false, "capture": "拍洗标成分"}
+        "size": {"label": "尺码", "required": true, "capture": "吊牌或洗标上的尺码"},
+        "color": {"label": "颜色", "required": true, "capture": "平铺或挂拍能看清的颜色"},
+        "material": {"label": "材质", "required": false, "capture": "洗标成分"}
+      }
+    },
+    "digital": {
+      "parameters": {
+        "color": {"label": "颜色", "required": false, "capture": "机身颜色"},
+        "storage": {"label": "存储容量", "required": false, "capture": "包装或关于本机上的容量"},
+        "serial_number": {"label": "序列号", "required": false, "identity": true, "mask": true, "capture": "只记标签或关于本机上看得清的序列号"}
+      }
+    },
+    "computer": {
+      "parameters": {
+        "processor": {"label": "处理器", "required": false, "capture": "关于本机或底壳上的处理器"},
+        "memory": {"label": "内存", "required": false, "capture": "关于本机或底壳上的内存"},
+        "storage": {"label": "存储", "required": false, "capture": "关于本机或底壳上的存储"},
+        "serial_number": {"label": "序列号", "required": false, "identity": true, "mask": true, "capture": "只记底壳或关于本机上看得清的序列号"}
+      }
+    },
+    "board": {
+      "capabilities": ["联网", "蓝牙"],
+      "parameters": {
+        "mcu": {"label": "主控芯片", "required": false, "capture": "丝印上的主控型号"},
+        "supply_voltage": {"label": "供电电压", "required": true, "capture": "电源接口或丝印上的电压"},
+        "logic_level": {"label": "逻辑电平", "required": true, "capture": "丝印或说明上的逻辑电平"},
+        "interfaces": {"label": "接口", "required": false, "capture": "排针和接口丝印"}
+      }
+    },
+    "component": {
+      "parameters": {
+        "package": {"label": "封装", "required": false, "capture": "包装或丝印上的封装"},
+        "key_parameters": {"label": "关键参数", "required": false, "capture": "阻值、容值、耐压等印字"}
+      }
+    },
+    "consumable": {
+      "parameters": {
+        "restock_threshold": {"label": "补货阈值", "required": false, "capture": "写成「少于 1 卷」"},
+        "expires_on": {"label": "有效期", "required": false, "capture": "写成 YYYY-MM-DD"},
+        "moisture_proof": {"label": "是否防潮", "required": false, "capture": "只填是或否"}
       }
     }
   },
   "schemas": {
-    "开发板与模块/开发板": {
-      "capabilities": ["联网", "蓝牙", "显示", "供电"],
-      "parameters": {
-        "supply_voltage": {"label": "供电电压", "required": true, "capture": "拍电源接口或丝印上的电压"},
-        "logic_level": {"label": "逻辑电平", "required": true, "capture": "确认逻辑电平是 3.3V 还是 5V"},
-        "interfaces": {"label": "接口", "required": false, "capture": "拍排针和接口特写"},
-        "serial_number": {"label": "序列号", "required": false, "identity": true, "capture": "只记丝印或标签上看得清的序列号"}
-      }
-    },
-    "开发板与模块/功能模块": {
-      "capabilities": ["测温", "显示", "联网", "蓝牙", "供电"],
-      "parameters": {
-        "interface": {"label": "接口", "required": true, "capture": "拍排针或接口丝印"},
-        "supply_voltage": {"label": "供电电压", "required": true, "capture": "拍丝印上的电压"},
-        "logic_level": {"label": "逻辑电平", "required": false, "capture": "确认逻辑电平是 3.3V 还是 5V"}
-      }
-    },
-    "开发板与模块/套件": {
-      "capabilities": ["联网", "显示", "测温"],
-      "parameters": {
-        "contents": {"label": "套件内容", "required": false, "capture": "拍清单，或把组件摊开拍一张"}
-      }
-    },
+    "数码设备/手机与平板": {"template": "digital"},
+    "数码设备/音频": {"template": "digital"},
+    "数码设备/影像": {"template": "digital"},
+    "数码设备/配件": {"template": "digital"},
+    "数码设备/可穿戴": {"template": "digital"},
+    "电脑与配件/电脑": {"template": "computer"},
+    "电脑与配件/外设": {"template": "computer"},
+    "电脑与配件/存储": {"template": "computer"},
     "衣物/上装": {"template": "garment"},
     "衣物/下装": {"template": "garment"},
     "衣物/内衣": {"template": "garment"},
@@ -39,25 +61,20 @@
     "衣物/鞋袜": {"template": "garment"},
     "书籍与资料/书籍": {
       "parameters": {
-        "author": {"label": "作者", "required": true, "capture": "拍封面或版权页"},
-        "isbn": {"label": "ISBN", "required": false, "capture": "拍封底条码"}
+        "author": {"label": "作者", "required": true, "capture": "封面或版权页上的作者"},
+        "publisher": {"label": "出版社", "required": false, "capture": "版权页上的出版社"},
+        "published_year": {"label": "出版年", "required": false, "capture": "版权页上的出版年"},
+        "isbn": {"label": "ISBN", "required": false, "identity": true, "capture": "封底条码或版权页上的 ISBN"}
       }
     },
-    "数码设备/手机与平板": {
-      "parameters": {
-        "color": {"label": "颜色", "required": false, "capture": "拍正面"},
-        "serial_number": {"label": "序列号", "required": false, "identity": true, "capture": "拍关于本机或背面标签，只记看得清的部分"}
-      }
-    },
-    "数码设备/可穿戴": {
-      "parameters": {
-        "serial_number": {"label": "序列号", "required": false, "identity": true, "capture": "拍表背或关于本机，只记看得清的部分"}
-      }
-    },
-    "电脑与配件/电脑": {
-      "parameters": {
-        "serial_number": {"label": "序列号", "required": false, "identity": true, "capture": "拍底壳标签或关于本机，只记看得清的部分"}
-      }
-    }
+    "开发板与模块/开发板": {"template": "board"},
+    "开发板与模块/功能模块": {"template": "board"},
+    "开发板与模块/套件": {"template": "board"},
+    "电子元器件/芯片": {"template": "component"},
+    "电子元器件/被动元件": {"template": "component"},
+    "电子元器件/分立器件": {"template": "component"},
+    "电子元器件/机电元件": {"template": "component"},
+    "电子元器件/连接器": {"template": "component"},
+    "电子工具与耗材/耗材": {"template": "consumable", "shared_with": "#35"}
   }
 }

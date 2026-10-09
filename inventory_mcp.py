@@ -497,11 +497,16 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     def search_items(query: str = '', name: str = '', model: str = '', category: str = '',
                      location_id: str | None = None, location: str = '',
-                     condition: str | None = None, identity: str | None = None) -> list[dict]:
-        """按名称、型号、分类、位置名称/编号、实物状态、身份状态筛选；query 同时搜索备注。"""
+                     condition: str | None = None, identity: str | None = None,
+                     capability: str = '', parameter: str = '', value: str = '') -> list[dict]:
+        """按名称、型号、分类、位置、状态筛选。capability 是属性能力词，例如「联网」；parameter 与 value 成对精确匹配。"""
+        if bool(parameter) != bool(value):
+            raise InventoryError('参数筛选需要同时给出 parameter 和 value')
+        params = {key: item for key, item in
+                  (('capability', capability), ('parameter', parameter), ('value', value)) if item}
         locations = {r['id']: r for r in client.json('GET', '/api/locations')}
         matches = []
-        for item in client.json('GET', '/api/items'):
+        for item in client.json('GET', '/api/items', params=params):
             loc = locations.get(item['location_id'], {})
             loc_text = f"{loc.get('name', '')} {loc.get('code', '')}"
             if any(value and value.casefold() not in item[field].casefold()
