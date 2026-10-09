@@ -146,13 +146,15 @@ op run --env-file .inventory.secrets.env -- .venv/bin/python app.py --port "$INV
 
 setup 钩子还会复制主 checkout 的 `.inventory.secrets.env`（仅包含 `op://` 引用），新副本权限固定为 `0600`；只在目标 worktree 已将该文件加入 Git 忽略规则时复制，否则提示并跳过。目标已有文件时保留原配置，不复制或落盘解密后的密钥。自动测试使用临时数据目录和假的 HTTP 响应，不调用真实模型；云端连通性实测应单独通过 `op run` 发送合成图片，不使用库存照片。
 
-## MCP（M1：本机 stdio）
+## MCP（本机 stdio / Streamable HTTP）
 
-`inventory_mcp.py` 是独立的 Python 进程，使用[官方 MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)，只通过 HTTP 调用库存应用。先安装锁定依赖并用 `start.command` 启动对应 checkout 的应用，再让客户端启动 MCP。MCP 自身不启动 Flask，也不打开 SQLite。当前固定使用 SDK 1.x 维护线；远程 HTTP MCP、OAuth 和手机客户端属于 #4 的 M2。
+`inventory_mcp.py` 是独立的 Python 进程，使用[官方 MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)，只通过 HTTP 调用库存应用。先安装锁定依赖并用 `start.command` 启动对应 checkout 的应用，再启动 MCP。MCP 自身不启动 Flask，也不打开 SQLite。当前固定使用 SDK 1.x 维护线；M1 提供 stdio，M2 增加仅本机 Streamable HTTP。OAuth、隧道、公网访问和手机客户端接入暂不提供。
 
 地址按 `INVENTORY_URL` → 进程环境变量 `INVENTORY_PORT` → 脚本所在 checkout 的 `.inventory.env` 中 `INVENTORY_PORT` → `http://127.0.0.1:8765` 解析；`--checkout /绝对路径` 可指定配置归属。启动客户端的工作目录不影响选择。隐式回落到 8765 时会向 stderr 明确警告。显式 URL 必须是 HTTP(S) origin；明文 HTTP 仅允许 loopback 地址（含 localhost），其他主机必须使用 HTTPS。口令从同一 checkout 的 `data/access-code.txt` 读取；自定义数据目录用 `INVENTORY_DATA` 指定（环境变量优先于 `.inventory.env`，相对路径相对 checkout）。指定其他 URL 时也要把 `INVENTORY_DATA` 指向该实例的数据目录。服务端启用免口令模式时，通过 `/api/session` 自动识别，无需读取口令文件。请求附带 `X-Inventory-Client: web` 和与服务地址一致的 `Origin`。
 
 开发验证只用 worktree 端口或临时应用。8765 是真实库存，测试不得访问。不要把不同 worktree 的 MCP 注册为同一个名称；下面示例在目标 checkout 中运行，名称 `inventory-local` 可改成该 worktree 的专属名称。
+
+**stdio（默认）**：客户端自动启动 MCP 进程，原有注册方式保持不变。直接运行 `inventory_mcp.py` 与传 `--transport stdio` 等价。
 
 ```sh
 inventory_checkout="$(pwd -P)"
@@ -169,13 +171,32 @@ codex mcp add inventory-local -- \
 
 需要固定实例时，Claude Code 可在 `--transport` 前加 `--env INVENTORY_URL=http://127.0.0.1:8767 INVENTORY_DATA=/绝对路径/data`；Codex 可加 `--env INVENTORY_URL=http://127.0.0.1:8767 --env INVENTORY_DATA=/绝对路径/data`。端口请以目标 checkout 的 `.inventory.env` 为准。命令语法见 [Claude Code MCP](https://code.claude.com/docs/en/mcp) 和 [Codex MCP](https://developers.openai.com/codex/mcp)。
 
-Orca 中的 **Codex / Claude Code 终端会话**使用各自客户端的 MCP 配置。在对应 Orca worktree 终端执行上面的注册命令，然后开启新的对应客户端会话。例如，完成 Codex 注册后：
+**Streamable HTTP（仅本机）**：先在独立终端启动并保持运行，客户端通过 `/mcp` 连接。默认监听 `127.0.0.1:8766`，`--port` 只设置 MCP 端口；库存应用端口仍由上面的 `INVENTORY_URL` / `INVENTORY_PORT` / `.inventory.env` 决定。多个 worktree 同时运行 HTTP MCP 时，分别选不同的空闲 MCP 端口，并使用不同注册名称。
+
+```sh
+# 在目标 checkout 中运行；库存应用须已启动
+.venv/bin/python inventory_mcp.py --transport streamable-http --host 127.0.0.1 --port 8766
+
+# 另开终端，注册到 Claude Code
+claude mcp add --transport http --scope local inventory-http http://127.0.0.1:8766/mcp
+
+# 或注册到 Codex
+codex mcp add inventory-http --url http://127.0.0.1:8766/mcp
+```
+
+也可用 `--host ::1 --port 8766` 启动 IPv6，两个客户端的 URL 相应改为 `http://[::1]:8766/mcp`。监听地址只接受字面值 `127.0.0.1` 或 `::1`；`0.0.0.0`、`::`、局域网地址和主机名均会在启动前被拒绝。客户端须使用与监听地址、端口一致的 URL（不要替换成 `localhost`）；HTTP 请求的 Host 以及出现时的 Origin 必须匹配该地址，防止 DNS 重绑定和其他网站跨源访问。
+
+HTTP MCP 本身不要求登录或 token，同机进程可以调用工具；库存应用的口令由 MCP 进程按上面的配置读取并登录。它面向可信的本机客户端，不能配置反向代理或隧道对外共享。HTTP 注册只保存连接地址，不自动启动服务，也不向服务传递 `INVENTORY_*`；需要固定后端实例时，在启动 MCP 的终端设置这些环境变量。按 Ctrl+C 停止服务；两种传输共用工具、版本检查、history 与持久幂等回执。
+
+Orca 中的 **Codex / Claude Code 终端会话**使用各自客户端的 MCP 配置。在对应 Orca worktree 终端执行相应的 stdio 或 HTTP 注册命令，然后开启新的对应客户端会话；使用 HTTP 时保持服务终端运行。例如，完成 Codex 注册后：
 
 ```sh
 orca terminal create --worktree current --command 'codex' --json
 ```
 
-这条 Orca 命令启动 Codex 会话；MCP 注册仍由 `codex mcp add` 完成。使用 Claude Code 时把命令中的 `codex` 换成 `claude`，并先执行 Claude Code 的注册命令。M1 不提供 Orca 独立 HTTP MCP 地址。
+这条 Orca 命令启动 Codex 会话；MCP 注册仍由 `codex mcp add` 完成。使用 Claude Code 时把命令中的 `codex` 换成 `claude`，并先执行 Claude Code 的注册命令。
+
+本机 HTTP 端到端测试：`.venv/bin/python -m pytest -q tests/test_mcp_http.py`。测试使用临时库存、动态本机端口和官方 MCP HTTP 客户端，验证只读查询、写入回放、进程重启后的幂等及 Host/Origin 拒绝；IPv6 不可用的环境会跳过 IPv6 场景。
 
 | 工具 | 用途 |
 | --- | --- |

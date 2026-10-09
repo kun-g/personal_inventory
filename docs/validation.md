@@ -332,3 +332,14 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `node --test tests/`：28 passed。
 - `.venv/bin/python tests/browser_batch.py`、`.venv/bin/python tests/browser_smoke.py` 均通过。二维码等待保留同时检查加载完成和有效图片宽度的条件。
 - `git diff --check` 通过。测试仅使用临时数据、合成图片、假 HTTP 响应和随机本机端口；未连接真实库存 8765，未调用实时模型。PR #7 保持未合并。
+
+## 2026-10-09 Issue #4 M2：本机 Streamable HTTP
+
+`inventory_mcp.py` 新增 `--transport streamable-http`，默认仍为 stdio。HTTP 默认监听 `127.0.0.1:8766/mcp`，也支持显式 `::1`；其他监听地址启动前拒绝，MCP 端口与库存后端端口分开。复用 SDK 的 Host/Origin 校验，限定为实际监听地址与端口。README 补齐 Claude Code、Codex 和 Orca 终端的注册、IPv6 URL 与仅本机信任边界；本轮不涉及 OAuth、隧道或公网部署。
+
+- `.venv/bin/python -m pytest -q tests/test_mcp_http.py`：12 passed，IPv4/IPv6 均实际执行，无跳过。官方 HTTP 客户端连接独立 CLI 进程，验证工具与资源、只读查询、带口令后端的写入、重复调用和进程重启后的持久幂等；版本与 history 不重复增长。覆盖非本机监听地址拒绝、非法端口及 Host/Origin 拒绝，并验证 SDK 环境变量不能覆盖显式监听配置和关闭校验。
+- `.venv/bin/python -m pytest -q`：324 passed，包含既有 stdio 端到端回归。
+- `node --test tests/`：28 passed。
+- `git diff --check` 通过；CLI `--help` 已核对，客户端注册语法用本机 CLI help 核对。
+
+全部测试使用临时数据目录、合成照片与动态本机端口；未连接 `127.0.0.1:8765`，未读写 worktree 的库存快照，未调用真实模型。桌面客户端会话的手动连接未执行，协议连接由官方 MCP HTTP 客户端验证。

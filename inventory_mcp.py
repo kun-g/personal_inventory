@@ -1,4 +1,4 @@
-"""Local stdio MCP adapter. Inventory access is exclusively through Flask HTTP APIs."""
+"""Local stdio / Streamable HTTP MCP adapter, backed exclusively by Flask HTTP APIs."""
 import argparse
 import base64
 import hashlib
@@ -17,10 +17,13 @@ import uuid
 import anyio
 import httpx
 from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ROOT = Path(__file__).resolve().parent
+MCP_HOSTS = ('127.0.0.1', '::1')
+MCP_PORT = 8766
 MAX_PHOTO_BYTES = 20 * 1024 * 1024
 PHOTO_DOWNLOAD_TIMEOUT = 60
 PHOTO_TOOL_TIMEOUT = 50
@@ -385,9 +388,18 @@ def resolve_photo_notes(notes, photo_ids):
     return resolved
 
 
-def create_server(client):
+def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
+    if host not in MCP_HOSTS:
+        raise InventoryError('MCP 只允许监听 127.0.0.1 或 ::1')
+    if not 1 <= port <= 65535:
+        raise InventoryError('MCP 监听端口必须在 1–65535 之间')
+    authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
     mcp = FastMCP('inventory', instructions=RULES + RETRY +
-                 '用户已允许 agent 直接核对和写入；逐次确认由客户端权限决定。无物理删除工具。')
+                 '用户已允许 agent 直接核对和写入；逐次确认由客户端权限决定。无物理删除工具。',
+                 host=host, port=port,
+                 transport_security=TransportSecuritySettings(
+                     enable_dns_rebinding_protection=True,
+                     allowed_hosts=[authority], allowed_origins=[f'http://{authority}']))
 
     @mcp.resource('inventory://classification', mime_type='text/markdown')
     def classification() -> str:
@@ -579,11 +591,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checkout', type=Path, default=ROOT,
                         help='读取此 checkout 的 .inventory.env 和 data，默认脚本所在目录')
+    parser.add_argument('--transport', choices=('stdio', 'streamable-http'), default='stdio',
+                        help='传输方式，默认 stdio')
+    parser.add_argument('--host', choices=MCP_HOSTS, default='127.0.0.1',
+                        help='MCP HTTP 监听地址，仅限本机，默认 127.0.0.1')
+    parser.add_argument('--port', type=int, default=MCP_PORT,
+                        help=f'MCP HTTP 监听端口，默认 {MCP_PORT}，与库存应用端口无关')
     args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error('MCP 监听端口必须在 1–65535 之间')
     url, data = configuration(args.checkout)
     client = InventoryClient(url, data, checkout=args.checkout)
     try:
-        create_server(client).run(transport='stdio')
+        create_server(client, host=args.host, port=args.port).run(transport=args.transport)
     finally:
         client.close()
 
