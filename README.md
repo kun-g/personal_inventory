@@ -219,6 +219,7 @@ orca terminal create --worktree current --command 'codex' --json
 | `collect_photos`、`request_reorganize` | 收集照片进入后台整理；提交候选修改意见 |
 | `create_location`、`start_recognition` | 创建位置；触发单件识别，复用已有排队、运行或完成任务 |
 | `update_location`、`delete_location`、`archive_location` | 编辑、删除空位置、归档/取消归档；返回位置撤销参数 |
+| `project_stock` | 项目的预留、领用、归还和消耗；`list` / `get` / `availability` 只读。规则见 [项目预留原型](docs/features/reservations.md) |
 
 stdio 下，`create_item` 的 `photos` 接受 `[{"path":"/绝对路径/照片.jpg"}]`、`[{"url":"https://…"}]`、`[{"base64":"…"}]` 或 `[{"photo_id":"<sha256>.preview.jpg"}]`，每张只提供一种来源；最多 8 张，单张 20 MiB。`collect_photos` 用相同结构，最多 20 张。HTTP 下默认仅接受 base64 和 URL 来源；只有显式设置非空 `INVENTORY_PHOTO_DIRS` 才接受白名单内的 path，不接受 photo_id 来源。
 
@@ -255,6 +256,10 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 支持工具审批配置的 Codex 版本可在 `[mcp_servers.inventory-local]` 下设置 `default_tools_approval_mode = "writes"`，使只读工具自动允许、写工具询问；逐工具覆盖见官方 MCP 文档。`enabled_tools` 只控制工具是否暴露，并不表示自动批准。Orca 终端中的会话沿用该客户端权限设置。
 
 验证命令：`.venv/bin/python -m pytest -q` 和 `node --test tests/`。`tests/test_inventory_mcp.py` 使用临时目录、随机端口和固定假识别器，通过真实 stdio 子进程验证完整收集、核对、撤销、重试流程；不依赖实时模型，也不访问 8765。
+
+## 项目预留（#36 原型）
+
+新增项目和库存变动，不改原有物品接口的请求格式。精确数量的可用量 = 现存量 − 有效预留；领用扣减现存并释放本项目的预留，可回收部分记为占用，消耗单独记账；归还只从占用移回同一份额。估计和未知数量只能标注意向。写操作走 `/api/agent/projects`，带幂等编号、版本和 `[agent]` 原因。MCP 用一个 `project_stock` 工具。前端本轮不加入口。取舍、与套装的关系和快照试跑见 [docs/features/reservations.md](docs/features/reservations.md)。
 
 ## 位置管理（#29）
 

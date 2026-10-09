@@ -6,6 +6,7 @@ from flask import abort, jsonify
 
 from app import identifier, text
 from operation_receipts import replay
+from reservations import assert_item_edit
 
 
 def agent_reason(value):
@@ -137,6 +138,7 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
             else:
                 restored = json.loads(history['before_json'])
             fields = validate_item(restored)
+            assert_item_edit(conn, current, fields)
             assignments = ','.join(f'{key}=?' for key in fields)
             conn.execute(f'UPDATE items SET {assignments},updated_at=?,version=version+1 WHERE id=?',
                          (*fields.values(), now(), item_id))

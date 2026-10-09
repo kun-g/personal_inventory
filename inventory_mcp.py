@@ -781,6 +781,47 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                                                          'version': item['version'], 'reason': reason}
         return client.write('revert_change', [item_id, history_id, reason], request_key, prepare)
 
+    @tool(annotations=WRITE, description='管理项目的预留、领用、归还和消耗。'
+          'action 为 create、intend、clear_intent、reserve、release、checkout、return、consume、undo、close、reopen，'
+          '或只读的 list、get、availability。checkout 另给 disposition=hold 或 consume；undo 给出该物品最新一条 movement_id。'
+          '写操作需要 reason 和非空 request_key，自动读取版本。相同参数重放同一回执，再次执行请换 request_key。409 后重新查看。')
+    def project_stock(action: str, request_key: str = '', project_id: str | None = None, name: str = '',
+                      goal: str = '', item_id: str | None = None, quantity: float | None = None,
+                      disposition: str | None = None, movement_id: int | None = None, reason: str = '') -> dict:
+        if action == 'list':
+            return client.json('GET', '/api/agent/projects')
+        if action == 'get':
+            return client.json('GET', f'/api/agent/projects/{uuid.UUID(project_id)}')
+        if action == 'availability':
+            return client.json('GET', f'/api/agent/items/{uuid.UUID(item_id)}/availability')
+        if action not in ('create', 'intend', 'clear_intent', 'reserve', 'release', 'checkout',
+                          'return', 'consume', 'undo', 'close', 'reopen'):
+            raise InventoryError('不支持的项目库存动作')
+        require_request_key(request_key)
+        reason = reason_text(reason)
+        if action == 'create':
+            fields = {'name': name.strip(), 'goal': goal.strip(), 'reason': reason}
+            return client.write('project_stock', ['create', fields], request_key,
+                                lambda op: ('POST', '/api/agent/projects', {**fields, 'id': op}))
+        project_id = str(uuid.UUID(project_id))
+        arguments = [action, project_id, item_id, quantity, disposition, movement_id, reason]
+
+        def prepare(op):
+            project = client.json('GET', f'/api/agent/projects/{project_id}')
+            payload = {'action': action, 'reason': reason, 'project_version': project['project']['version']}
+            if item_id is not None:
+                payload['item_id'] = str(uuid.UUID(item_id))
+                payload['item_version'] = client.item(payload['item_id'])['version']
+            if quantity is not None:
+                payload['quantity'] = quantity
+            if disposition is not None:
+                payload['disposition'] = disposition
+            if movement_id is not None:
+                payload['movement_id'] = movement_id
+            return 'POST', f'/api/agent/projects/{project_id}/stock', payload
+
+        return client.write('project_stock', arguments, request_key, prepare)
+
     return mcp
 
 

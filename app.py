@@ -17,6 +17,7 @@ from flask import Flask, abort, g, jsonify, request, send_file, send_from_direct
 from categories import category_table
 from operation_receipts import REPLAY_HEADER, replay
 from quantities import quantity_value
+from reservations import assert_item_edit
 from PIL import Image
 import qrcode
 from pillow_heif import register_heif_opener
@@ -80,6 +81,7 @@ def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次�
                 abort(404)
             if b.get('version') != before['version']:
                 abort(409, '记录已被修改，请重新打开后编辑')
+            assert_item_edit(conn, before, fields)
             reason = text(b.get('reason', ''), 250)
             if not reason:
                 abort(400, '请填写修改原因')
@@ -377,6 +379,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_batches(app, validate_item, item_dict, now)
     from agent_api import install as install_agent_api
     install_agent_api(app, transaction_item, validate_item, item_dict, body, now)
+    from reservations import install as install_reservations
+    install_reservations(app, body, identifier, text, now, item_dict)
     from showcase_processing import install as install_showcase_processing
     install_showcase_processing(app)
     from item_showcase import install as install_item_showcase
