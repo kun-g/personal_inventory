@@ -7,7 +7,8 @@ import copy
 import json
 from collections import defaultdict
 from datetime import date, datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
+from fractions import Fraction
 
 from attributes import CONSUMABLE_CATEGORY, consumable_traits
 from inventory import _operations_impl as operations
@@ -143,7 +144,7 @@ def _rate(item, traits, observations):
     anchor; replenishment, unit switches and unknown amounts reset it.
     """
     anchor = previous = None
-    used = Decimal(0)
+    used = Fraction(0)
     elapsed = 0
     for stamp, observation, restocked in observations:
         q, _, unit = observation
@@ -157,7 +158,7 @@ def _rate(item, traits, observations):
                 anchor = (stamp, observation)
             elif days >= 7:
                 if unit == traits['unit']:
-                    used += Decimal(str(start_q)) - Decimal(str(q))
+                    used += Fraction(str(start_q)) - Fraction(str(q))
                     elapsed += days
                 anchor = (stamp, observation)
         previous = (stamp, observation)
@@ -165,7 +166,7 @@ def _rate(item, traits, observations):
         return used / elapsed, 'history', elapsed
     for names, units, duration in DEFAULT_RATES:
         if traits['unit'] in units and any(word in item['name'].casefold() for word in names):
-            return Decimal(1) / duration, 'default', 0
+            return Fraction(1, duration), 'default', 0
     return None, 'unavailable', 0
 
 
@@ -181,7 +182,8 @@ def _estimate(document, observations, rate, today):
                    else None)
     age = max(0, (today - observed_on).days) if observed_on else 0
     projected = rate is not None and observed_q is not None and age > 0
-    q = (max(Decimal(0), Decimal(str(observed_q)) - rate * age) if projected else
+    decimal_rate = Decimal(rate.numerator) / rate.denominator if projected else None
+    q = (max(Decimal(0), Decimal(str(observed_q)) - decimal_rate * age) if projected else
          Decimal(str(observed_q)) if observed_q is not None else None)
     return q, observed_on, projected
 
@@ -210,11 +212,13 @@ def _profile(item, document, version, history, horizon, today):
         status.append('low')
         comparison = '低于' if threshold['operator'] == '<' else '不超过'
         reasons.append(f"{'估计' if precision == 'estimate' else ''}余量 {q:.6g} {unit}，{comparison}阈值 {threshold['quantity']:g} {threshold['unit']}")
-    remaining_days = (int((Decimal(str(q)) / rate).to_integral_value(rounding=ROUND_HALF_UP))
-                      if rate is not None and q is not None else None)
-    # Anchor the deadline to the last observation, including after depletion.
-    total_days = (int((Decimal(str(observed_q)) / rate).to_integral_value(rounding=ROUND_HALF_UP))
+    # Round the exact duration once for both the deadline and the countdown.
+    # Subtracting whole calendar days commutes with half-up rounding; dividing
+    # a decayed quantity by an approximate recurring rate can lose the half day.
+    total_days = (int(Fraction(str(observed_q)) / rate + Fraction(1, 2))
                   if rate is not None and observed_q is not None else None)
+    age = max(0, (today - observed_on).days) if observed_on else 0
+    remaining_days = max(0, total_days - age) if total_days is not None else None
     runs_out_on = _shift(observed_on, total_days) if observed_on and total_days is not None else None
     expires_on = traits['expires_on']
     days_left = (date.fromisoformat(expires_on) - today).days if expires_on else None

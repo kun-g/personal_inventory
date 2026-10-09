@@ -466,6 +466,48 @@ def test_no_speed_does_not_invent_daily_usage(app, client, location, monkeypatch
     assert result['runs_out_on'] is None and result['rate_source'] == 'unavailable'
 
 
+@pytest.mark.parametrize('name,unit,amount,total_days,buffer', [
+    ('焊锡', '卷', 0.025, 2, 7),
+    ('焊锡', '卷', 0.024999999999, 1, 7),
+    ('焊锡', '卷', 0.025000000001, 2, 7),
+    ('PLA', '卷', 0.01, 1, 7),
+    ('树脂', '瓶', 0.075, 5, 14),
+    ('胶', '支', 0.0125, 2, 14),
+    ('热缩', '卷', 0.025, 5, 7),
+    ('电池', '节', 0.05, 5, 14),
+])
+def test_half_day_decay_keeps_deadline_and_expiry(app, client, location, monkeypatch,
+                                                name, unit, amount, total_days, buffer):
+    observed = date(2026, 10, 1)
+    set_clock(monkeypatch, observed.isoformat())
+    item = make(client, location, name=name)
+    expiry = observed + timedelta(days=total_days + buffer)
+    attrs(client, item, **remaining(amount, unit=unit, expires_on=expiry.isoformat()))
+    for age in range(total_days + 2):
+        today = observed + timedelta(days=age)
+        result = on_date(app, today.isoformat())
+        expected = max(0, total_days - age)
+        assert result['remaining_days'] == expected
+        assert result['runs_out_on'] == (observed + timedelta(days=total_days)).isoformat()
+        assert result['remind_on'] == (expiry - timedelta(days=expected + buffer)).isoformat()
+        assert 'expiring' in result['status']
+
+
+@pytest.mark.parametrize('start,amount', [(0.15, 0.05), (0.45, 0.15)])
+def test_history_rate_half_day_uses_exact_ratio(app, client, location, monkeypatch, start, amount):
+    set_clock(monkeypatch, '2026-09-24')
+    item = make(client, location, name='树脂')
+    attrs(client, item, **remaining(start, unit='瓶', expires_on='2026-10-19'))
+    dated_action(app, item, monkeypatch, '2026-10-01', quantity=amount, precision='estimate', unit='瓶')
+    for age in range(6):
+        today = date(2026, 10, 1) + timedelta(days=age)
+        result = on_date(app, today.isoformat())
+        assert result['rate_source'] == 'history' and result['rate_sample_days'] == 7
+        assert result['remaining_days'] == max(0, 4 - age)  # 3.5 days, then 2.5, 1.5, 0.5
+        assert result['runs_out_on'] == '2026-10-05'
+        assert 'expiring' in result['status']
+
+
 def test_revert_removes_bad_observation_and_can_redo_branch(app, client, location, monkeypatch):
     set_clock(monkeypatch, '2026-10-01')
     item = make(client, location, name='树脂')
