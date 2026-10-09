@@ -111,7 +111,7 @@ def test_tool_catalog_rules_and_defaults(tmp_path):
         server = create_server(client)
         tools = await server.list_tools()
         readonly = {'search_items', 'get_item', 'list_locations', 'list_review_queue', 'get_photo',
-                    'get_showcase_candidates', 'get_showcase_image'}
+                    'list_consumables', 'get_showcase_candidates', 'get_showcase_image'}
         assert {t.name for t in tools} == readonly | {
             'update_item', 'commit_candidates', 'request_reorganize', 'create_location',
             'update_location', 'delete_location', 'archive_location',
@@ -454,7 +454,7 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
 
     async def workflow():
         async with mcp_session(url, app.config['DATA_DIR']) as session:
-            assert len((await session.list_tools()).tools) == 21
+            assert len((await session.list_tools()).tools) == 22
             taxonomy = await session.read_resource('inventory://taxonomy')
             assert '开发板与模块' in taxonomy.contents[0].text
             location = await call(session, 'create_location', name='测试盒', code='M1')

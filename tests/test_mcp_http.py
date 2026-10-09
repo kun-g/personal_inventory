@@ -131,13 +131,15 @@ def test_streamable_http_end_to_end(inventory, tmp_path, host):
             assert (await http.get(endpoint, headers={'Origin': 'http://127.0.0.1:80.evil.test'})).status_code == 403
             async with session_at(endpoint, http) as (session, get_id):
                 catalog = {tool.name: tool for tool in (await session.list_tools()).tools}
-                assert len(catalog) == 21
+                assert len(catalog) == 22
                 assert catalog['search_items'].annotations.readOnlyHint
                 assert catalog['update_item'].annotations.idempotentHint
                 assert '32 MiB' in catalog['create_item'].description
                 assert 'path 默认禁用' in catalog['collect_photos'].description
                 taxonomy = await session.read_resource('inventory://taxonomy')
                 assert '开发板与模块' in taxonomy.contents[0].text
+                restock = await call(session, 'list_consumables')
+                assert restock['horizon_days'] == 30 and 'summary' in restock and 'items' in restock
                 location = await call(session, 'create_location', name='HTTP 测试盒', code='M2')
                 invalid_write = {'jsonrpc': '2.0', 'id': 90, 'method': 'tools/call',
                     'params': {'name': 'create_location', 'arguments': {'name': '不应写入', 'code': 'DENIED'}}}

@@ -537,6 +537,15 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 if b['status'] != 'ready' or any(not r['saved'] for r in b['candidates'])]
 
     @tool(annotations=READ)
+    def list_consumables(days: int = 30, category: str = '',
+                         filter: Literal['attention', 'all'] = 'attention') -> dict:
+        """耗材补货与临期清单：读取备注里带「补货：少于 <数量><单位>」「有效期：YYYY-MM-DD」「防潮」约定的耗材，按估计余量低于阈值或临近有效期列出并给出原因。只读。"""
+        params = {'days': days, 'filter': filter}
+        if category:
+            params['category'] = category
+        return client.json('GET', '/api/consumables', params=params)
+
+    @tool(annotations=READ)
     def get_photo(photo_id: str) -> Image:
         """返回预览图的 MCP 图片内容。预览处理中或失败时明确报错，稍后重试。"""
         if not PHOTO_ID.fullmatch(photo_id):

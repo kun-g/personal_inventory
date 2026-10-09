@@ -213,6 +213,7 @@ orca terminal create --worktree current --command 'codex' --json
 | --- | --- |
 | `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含历史及识别状态 |
 | `list_locations`、`list_review_queue` | 位置和待整理候选；指定 `batch_id` 可查询收集、重新整理的进展 |
+| `list_consumables` | 耗材补货与临期清单；按备注约定和数量精度给出缺货、临期与防潮条目 |
 | `get_photo` | 将预览作为 MCP 图片交给 agent；未完成预览时提示稍后重试 |
 | `update_item`、`revert_change` | 修改指定字段；按历史编号恢复 before 快照 |
 | `create_item`、`commit_candidates` | 直接新建库存；核对选中候选并原子入库 |
@@ -248,6 +249,7 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
   "mcp__inventory-local__get_item",
   "mcp__inventory-local__list_locations",
   "mcp__inventory-local__list_review_queue",
+  "mcp__inventory-local__list_consumables",
   "mcp__inventory-local__get_photo"
 ]}}
 ```
@@ -275,6 +277,30 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 | POST `/api/locations/:id/revert` | `history_id`；恢复该条历史的 before 快照，仍校验短编号、父位置和环；删除后先撤销最近的删除 |
 
 MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delete_location(location_id, reason, request_key)`、`archive_location(location_id, reason, request_key, archived=true)`，均要求非空 `request_key`，自动取版本、持久重试并添加 `[agent]` 原因。结果的 `undo.arguments` 可传给 `revert_change` 并补 `reason` 和新的 `request_key`；`entity="location"` 时，其兼容参数 `item_id` 填位置 ID，默认仍撤销物品。每次新的位置编辑、归档、取消归档、删除或撤销都使用新 request_key，同一次动作的网络重试复用原值；即使原因相同，也不能将上次动作的键用于下一次状态切换。前端以当前版本和请求内容区分新动作。撤销后缀超过原因长度时截断原因为后缀留位，不拒绝合法撤销。撤销会覆盖目标历史之后的字段修改；父位置已删除或短编号被占用时先解决冲突再恢复。新增工具是写工具，沿用 stdio 客户端审批和 HTTP bearer / Host / Origin 权限规则。
+
+## 耗材补货与临期（#35，原型）
+
+耗材余量沿用物品的数量和精度（`precision` 为 `exact` / `estimate` / `unknown`，估计值保留估计标记），不新增字段。补货阈值、有效期和防潮写在物品备注里，用固定格式，每行一条或分号分隔：
+
+```text
+补货：少于 1 卷
+有效期：2026-12-31
+防潮
+```
+
+阈值支持 `少于 / 低于 / 不足 / <`（严格小于）和 `不超过 / 不多于 / <= / ≤`（小于等于）；阈值单位必须和库存单位一致，不一致会标出 `unit_mismatch` 而不是误判缺货。
+
+新增只读接口 `GET /api/consumables`：
+
+| 参数 | 说明 |
+| --- | --- |
+| `days` | 临期窗口，默认 30，范围 1–365 |
+| `filter` | `attention`（默认，只返回需关注或需防潮的条目）或 `all`（全部受跟踪耗材） |
+| `category` | 分类子串过滤 |
+
+受跟踪耗材：分类里含「耗材」，或备注里出现上述任一约定。每条返回 `threshold`、`expires_on`、`days_left`、`damp_sensitive`、`status`、`needs`、`reason`。`status` 取值：`expired`、`expiring`、`low`、`unverified`（有阈值但余量未知）、`unit_mismatch`、`no_threshold`（耗材未设阈值）、`ok`。规则：余量低于或等于阈值记 `low`；有效期在窗口内记 `expiring`、已过记 `expired`；`防潮` 始终进入 attention。
+
+MCP 对应只读工具 `list_consumables(days, category, filter)`。agent 生成补货清单后，对每个缺货项做 F2 的买前查重（`search_items` 查同款与近似物）再列购物清单；更新余量用 `update_item` 改 `quantity` / `precision`，设置阈值和有效期用 `update_item` 改 `notes`，写入自动带 `[agent]` 原因、版本检查和 history。方案比较与取舍见 [docs/features/consumables.md](docs/features/consumables.md)。
 
 ## 物品展示图（#18）
 
