@@ -1,0 +1,354 @@
+"""Item writes and their validation. No adapter can write an unvalidated item.
+
+transaction_item is a temporary compatibility shim for the original kernel API;
+HTTP uses CreateItem/UpdateItem and CLI uses NormalizeCategory through apply.
+"""
+import json
+from decimal import Decimal
+
+from inventory import _operations_impl as operations
+from inventory.commands import Command
+from inventory.context import Context
+from inventory.errors import NOT_FOUND_MESSAGE, DomainError
+from inventory.values import identifier, now, text, photo_id as validate_photo_id
+from inventory.quantities import quantity_value
+
+ITEM_FIELDS = frozenset(('name', 'location_id', 'quantity', 'precision', 'unit', 'category',
+                         'model', 'condition', 'identity', 'notes', 'photos'))
+
+
+def item_dict(row):
+    value = dict(row)
+    value['photos'] = json.loads(value['photos'])
+    value.pop('original', None)
+    return value
+
+
+def validate_item(ctx, b):
+    precision = b.get('precision', 'unknown')
+    if precision not in ('exact', 'estimate', 'unknown'):
+        raise DomainError('invalid', '数量精度无效')
+    quantity = None
+    if precision != 'unknown':
+        try:
+            quantity = quantity_value(b['quantity'])
+        except (ValueError, TypeError, KeyError):
+            raise DomainError('invalid', '请填写有效的非负数量') from None
+    location = identifier(b.get('location_id'))
+    require_location(ctx.conn, location)
+    photos = b.get('photos', [])
+    if not isinstance(photos, list) or len(photos) > 8:
+        raise DomainError('invalid', '每条记录最多 8 张照片')
+    for photo_id in photos:
+        validate_photo_id(photo_id, message='照片尚未上传完成')
+        if ctx.photo_exists is None or not ctx.photo_exists(photo_id):
+            raise DomainError('invalid', '照片尚未上传完成')
+        if ctx.require_user_photo is None:
+            raise RuntimeError('photo origin validation is required')
+        ctx.require_user_photo(photo_id)
+    condition = b.get('condition', 'untested')
+    identity = b.get('identity', 'pending')
+    if condition not in ('untested', 'usable', 'broken', 'disposed', 'incoming') or identity not in ('pending', 'confirmed'):
+        raise DomainError('invalid', '物品状态无效')
+    unit = text(b.get('unit', '件'), 20)
+    if not unit:
+        raise DomainError('invalid', '请填写单位')
+    return dict(name=text(b.get('name', ''), 150) or '待识别物品', location_id=location,
+                quantity=quantity, precision=precision, unit=unit,
+                category=text(b.get('category', ''), 80), model=text(b.get('model', ''), 150),
+                condition=condition, identity=identity, notes=text(b.get('notes', ''), 5000), photos=json.dumps(photos))
+
+
+def require_location(conn, location_id):
+    if not conn.execute('SELECT 1 FROM locations WHERE id=?', (location_id,)).fetchone():
+        raise DomainError('location_missing', '请选择有效的存放位置')
+
+
+def _write(ctx, item_id, fields, *, before=None, reason):
+    conn = ctx.conn
+    if before is not None:
+        from inventory.projects.service import assert_item_edit
+        assert_item_edit(conn, before, {**dict(before), **fields})
+    if 'location_id' in fields:
+        require_location(conn, fields['location_id'])
+    if before is None:
+        names = ','.join(fields)
+        # inventory-sql: allow-dynamic items -- validated ITEM_FIELDS only; values remain bound parameters
+        conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{",".join("?" for _ in fields)},?,?)',
+                     (item_id, *fields.values(), now(), now()))
+    else:
+        assignments = ','.join(f'{key}=?' for key in fields)
+        # inventory-sql: allow-dynamic items -- validated ITEM_FIELDS only; values remain bound parameters
+        conn.execute(f'UPDATE items SET {assignments},updated_at=?,version=version+1 WHERE id=?',
+                     (*fields.values(), now(), item_id))
+    after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
+    operations._record_history(ctx, item_id, item_dict(before) if before is not None else None, after, reason)
+    return after
+
+
+def create_candidate(ctx, row, batch_photos, *, reason):
+    """Internal composition in a batch operation; owns item insertion and audit."""
+    fields = validate_candidate(ctx, row, batch_photos)
+    return _write(ctx, row['id'], fields, reason=reason)
+
+
+def validate_candidate(ctx, row, batch_photos):
+    fields = validate_item(ctx, row)
+    photos = json.loads(fields['photos'])
+    if not photos or not set(photos).issubset(batch_photos):
+        raise DomainError('invalid', '候选需关联本批次照片')
+    if ctx.conn.execute('SELECT 1 FROM items WHERE id=?', (row['id'],)).fetchone():
+        raise DomainError('id_taken', '候选编号已使用')
+    return fields
+
+
+class CreateItem(Command):
+    uuid_target = True
+    fields = ITEM_FIELDS | {'id', 'reason'}
+    kind = 'create'
+    conflict = '该操作已经提交，请刷新查看记录'
+    replay_status = 201
+    reason_required = False
+
+    def _execute(self, ctx):
+        item_id = identifier(self.target)
+        fields = validate_item(ctx, self.payload)
+        if ctx.conn.execute('SELECT 1 FROM items WHERE id=?', (item_id,)).fetchone():
+            raise DomainError('id_taken', '该记录已经存在，请刷新查看')
+        if not json.loads(fields['photos']):
+            raise DomainError('invalid', '请先添加一张照片', details={'field': 'photos'})
+        reason = operations._reason(ctx, self.payload.get('reason') if self.reason_required else None,
+                                    default=None if self.reason_required else '首次登记')
+        after = _write(ctx, item_id, fields, reason=reason)
+        if after['identity'] == 'pending' and ctx.enqueue_recognition is not None:
+            ctx.enqueue_recognition(ctx.conn, item_id)
+            ctx._notify('recognition')
+        return operations.Result(after, status=201)
+
+
+class AgentCreateItem(CreateItem):
+    reason_required = True
+
+
+class UpdateItem(Command):
+    uuid_target = True
+    fields = ITEM_FIELDS | {'id', 'version', 'reason'}
+    kind = 'edit'
+    conflict = CreateItem.conflict
+
+    def _load_edit(self, ctx):
+        item_id = identifier(self.target)
+        before = ctx.conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
+        if before is None:
+            raise DomainError('not_found', NOT_FOUND_MESSAGE)
+        operations._expect_version(before['version'], self.payload.get('version'), '记录已被修改，请重新打开后编辑')
+        reason = operations._reason(ctx, self.payload.get('reason'))
+        return before, reason
+
+    def _execute(self, ctx):
+        before, reason = self._load_edit(ctx)
+        return _write(ctx, before['id'], validate_item(ctx, self.payload), before=before, reason=reason)
+
+
+class NormalizeCategory(UpdateItem):
+    fields = frozenset(('id', 'version', 'reason', 'category'))
+
+    def _execute(self, ctx):
+        before, reason = self._load_edit(ctx)
+        return _write(ctx, before['id'], {'category': text(self.payload.get('category', ''), 80)}, before=before, reason=reason)
+
+
+class RevertItem(Command):
+    uuid_target = True
+    fields = frozenset(('version', 'reason', 'history_id'))
+    kind = 'revert'
+
+    def _execute(self, ctx):
+        conn, b = ctx.conn, self.payload
+        item_id = identifier(self.target)
+        reason = operations._reason(ctx, b.get('reason'))
+        history_id = b.get('history_id')
+        if type(history_id) is not int or history_id < 1:
+            raise DomainError('invalid', '历史编号无效')
+        current = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
+        if not current:
+            raise DomainError('not_found', '物品不存在')
+        operations._expect_version(current['version'], b.get('version'), '记录已被修改，请重新查看后撤销')
+        history = conn.execute('SELECT * FROM history WHERE id=? AND item_id=?', (history_id, item_id)).fetchone()
+        if not history:
+            raise DomainError('not_found', '该物品没有这条历史')
+        assert_item_revert(conn, current, history)
+        if history['before_json'] is None:
+            if history['actor'] != 'mcp':
+                raise DomainError('invalid', '仅支持撤销 agent 新建记录；其他记录请编辑状态')
+            restored = {**item_dict(current), 'condition': 'disposed'}
+        else:
+            restored = json.loads(history['before_json'])
+        suffix = f' (revert #{history_id})'
+        return _write(ctx, item_id, validate_item(ctx, restored), before=current,
+                      reason=reason[:250 - len(suffix)] + suffix)
+
+
+class RequestRecognition(Command):
+    uuid_target = True
+    fields = frozenset(('reason', 'retry'))
+    kind = 'recognition'
+    replay_status = 200
+
+    def _execute(self, ctx):
+        operations._reason(ctx, self.payload.get('reason'))
+        job = ctx.enqueue_recognition(ctx.conn, identifier(self.target), self.payload.get('retry', False))
+        job.pop('photos', None)
+        job['candidate'] = json.loads(job['candidate']) if job['candidate'] else None
+        ctx._notify('recognition')
+        return operations.Result(job, status=202)
+
+
+class QueueRecognition(Command):
+    fields = frozenset(('retry',))
+    kind = 'recognition.request'
+    required_operation = False
+
+    def _execute(self, ctx):
+        job = ctx.enqueue_recognition(ctx.conn, self.target, self.payload.get('retry', False))
+        ctx._notify('recognition')
+        return job
+
+
+class _LegacyItem(UpdateItem):
+    uuid_target = True
+    fields = ITEM_FIELDS | {'id', 'reason', 'version'}
+    conflict = CreateItem.conflict
+
+    def _execute(self, ctx):
+        item_id = identifier(self.target)
+        if self.kind == 'edit':
+            before, reason = self._load_edit(ctx)
+        else:
+            before = ctx.conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
+            if before is not None:
+                raise DomainError('id_taken', '该记录已经存在，请刷新查看')
+            if not json.loads(self.validated['photos']):
+                raise DomainError('invalid', '请先添加一张照片', details={'field': 'photos'})
+            reason = operations._reason(ctx, self.creation_reason)
+        if set(self.validated) - ITEM_FIELDS:
+            raise DomainError('invalid', '物品字段无效')
+        return _write(ctx, item_id, self.validated, before=before, reason=reason)
+
+
+def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次登记', on_replay=None):
+    """Original prevalidated API retained for downstream branches; use commands in new code."""
+    command = _LegacyItem(b)
+    command.kind = 'edit' if editing else 'create'
+    command.validated = fields
+    command.creation_reason = creation_reason
+    reason = b.get('reason') if editing else creation_reason
+    actor = 'mcp' if isinstance(reason, str) and reason.startswith('[agent] ') else 'web'
+    result = operations.apply(Context(conn, actor=actor), command)
+    if result.replayed and on_replay is not None:
+        on_replay()
+    return result
+
+
+def _record_stock_history(ctx, item_id, before, after, kind):
+    history_id = operations._record_history(ctx, item_id, before, after, ctx._audit_reason)
+    ctx.conn.execute('INSERT INTO stock_item_events(item_id,version,history_id,operation_id,actor,kind) VALUES(?,?,?,?,?,?)',
+                     (item_id, after['version'], history_id, ctx._operation_id, ctx.actor, kind))
+
+
+def change_stock_quantity(ctx, item, quantity, *, kind='project_stock'):
+    if item['quantity'] == quantity:
+        return item
+    try:
+        quantity_value(quantity)
+    except ValueError:
+        raise DomainError('invalid_quantity', '变动后的数量超出有效范围')
+    conn = ctx.conn
+    before = item_dict(item)
+    conn.execute('UPDATE items SET quantity=?, updated_at=?, version=version+1 WHERE id=?',
+                 (quantity, now(), item['id']))
+    after_row = conn.execute('SELECT * FROM items WHERE id=?', (item['id'],)).fetchone()
+    _record_stock_history(ctx, item['id'], before, item_dict(after_row), kind)
+    return after_row
+
+
+def assert_item_revert(conn, current, history):
+    """Field snapshots cannot reverse one side of a stock movement, even after settlement."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_item_events'").fetchone():
+        return
+    before = json.loads(history['before_json']) if history['before_json'] else None
+    event = conn.execute('SELECT MAX(version) FROM stock_item_events WHERE item_id=?',
+                         (current['id'],)).fetchone()[0]
+    if event is not None and (before is None or before.get('version', 0) < event):
+        raise DomainError('stock_committed', '这条历史跨过库存变动，请使用项目释放、归还或库存撤销；盘点请编辑并记录原因')
+
+
+class MoveStock(Command):
+    """Split unreserved exact stock into a new share in another physical location."""
+    uuid_target = True
+    kind = 'item.move'
+    fields = frozenset({'version', 'quantity', 'location_id', 'target_item_id', 'reason'})
+
+    def _execute(self, ctx):
+        from inventory.projects.service import (require_formal, positive_quantity, bucket_sum,
+                                                 subtract, load_item, availability)
+        operations._reason(ctx, self.payload.get('reason'))
+        conn, payload = ctx.conn, self.payload
+        source = load_item(conn, self.target)
+        operations._expect_version(source['version'], payload.get('version'), '物品已被修改，请重新查看',
+                                   strict=True, entity='item')
+        require_formal(source)
+        quantity = positive_quantity(payload.get('quantity'))
+        free = Decimal(str(source['quantity'])) - bucket_sum(conn, source['id'], 'reserved')
+        if Decimal(str(quantity)) > free:
+            raise DomainError('insufficient_available', '只能移动未预留的现存量', details=dict(available=float(free)))
+        location_id = identifier(payload.get('location_id'))
+        require_location(conn, location_id)
+        location = conn.execute('SELECT * FROM locations WHERE id=?', (location_id,)).fetchone()
+        if location['archived']:
+            raise DomainError('location_archived', '请选择未归档的目标位置')
+        if location_id == source['location_id']:
+            raise DomainError('same_location', '请选择不同的目标位置')
+        target_id = identifier(payload.get('target_item_id') or ctx._operation_id)
+        if conn.execute('SELECT 1 FROM items WHERE id=?', (target_id,)).fetchone():
+            raise DomainError('item_exists', '目标份额编号已存在')
+        target = dict(source)
+        target.update(id=target_id, location_id=location_id, quantity=quantity, version=1,
+                      source=None, created_at=now(), updated_at=now())
+        # inventory-sql: allow-dynamic items -- target keys copied from the fixed items schema
+        conn.execute(f'INSERT INTO items({",".join(target)}) VALUES({",".join("?" for _ in target)})',
+                     tuple(target.values()))
+        _record_stock_history(ctx, target_id, None, item_dict(target), 'item.move')
+        fresh = change_stock_quantity(ctx, source, subtract(source['quantity'], quantity), kind='item.move')
+        conn.execute('''INSERT INTO stock_transfers(operation_id,source_id,target_id,quantity,unit,actor,reason,created_at)
+                        VALUES(?,?,?,?,?,?,?,?)''',
+                     (ctx._operation_id, source['id'], target_id, quantity, source['unit'], ctx.actor, ctx._audit_reason, now()))
+        return dict(source=item_dict(fresh), target=item_dict(target),
+                    source_availability=availability(conn, fresh), target_availability=availability(conn, target))
+
+
+def initialize_stock(conn):
+    """Add physical-stock tables; project initialization controls the one-time upgrade."""
+    conn.execute('''CREATE TABLE IF NOT EXISTS stock_item_events(
+        item_id TEXT NOT NULL REFERENCES items(id), version INTEGER NOT NULL,
+        history_id INTEGER REFERENCES history(id), operation_id TEXT NOT NULL,
+        actor TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(item_id,version))''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS stock_transfers(
+        operation_id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES items(id),
+        target_id TEXT NOT NULL REFERENCES items(id), quantity REAL NOT NULL CHECK(quantity>0),
+        unit TEXT NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL)''')
+
+
+def backfill_stock_events(conn):
+    """Upgrade earlier project history once, linking events to the authoritative history rows."""
+    for movement in conn.execute('SELECT * FROM stock_movements WHERE item_id IS NOT NULL'):
+        before, after = json.loads(movement['before_json']), json.loads(movement['after_json'])
+        if before.get('quantity') != after.get('quantity'):
+            history = conn.execute('''SELECT id FROM history WHERE item_id=? AND
+                json_extract(after_json,'$.version')=? ORDER BY id LIMIT 1''',
+                (movement['item_id'], after['version'])).fetchone()
+            conn.execute('''INSERT INTO stock_item_events(item_id,version,history_id,operation_id,actor,kind)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(item_id,version) DO UPDATE SET
+                history_id=COALESCE(stock_item_events.history_id,excluded.history_id),actor=excluded.actor''',
+                (movement['item_id'], after['version'], history['id'] if history else None,
+                 movement['operation_id'], movement['actor'], 'project_stock'))

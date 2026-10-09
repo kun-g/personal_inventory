@@ -1,0 +1,24 @@
+"""Application dependencies for a write; no framework objects enter the kernel."""
+from dataclasses import dataclass, field
+from typing import Callable
+
+
+@dataclass
+class Context:
+    conn: object
+    actor: str = 'web'
+    photo_exists: Callable | None = None
+    photo_origin: Callable | None = None
+    require_user_photo: Callable | None = None
+    enqueue_recognition: Callable | None = None
+    notifications: dict = field(default_factory=dict)
+    showcase_view: Callable | None = None
+    showcase_candidate_view: Callable | None = None
+    showcase_background: Callable | None = None
+    photo_state: Callable | None = None
+    _pending: set = field(default_factory=set, init=False)
+    _operation_id: str | None = field(default=None, init=False)
+    _audit_reason: str | None = field(default=None, init=False)
+
+    def _notify(self, kind):
+        self._pending.add(kind)

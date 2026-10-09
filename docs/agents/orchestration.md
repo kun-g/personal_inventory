@@ -12,6 +12,7 @@
 - 派发前检查文件重叠。`batches.py`、`recognition.py`、`static/` 是热点文件，改到同一处的任务排先后，或者在任务说明里划清各自修改的范围。
 - 每个 worktree 由 `orca.yaml` 的 setup 钩子复制一份 `data/` 快照，并分配固定端口（`.inventory.env`）。agent 只能连自己 worktree 的端口或临时数据目录，不得连接 `127.0.0.1:8765`。
 - 依赖其他 PR 的任务，等被依赖的 PR 合并后再从新的 main 开工。
+- 依赖关系在 GitHub issue 的 Relationships 中标注为 blocked by（`gh api -X POST repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by -F issue_id=<被依赖 issue 的数据库 id>`）。被依赖的 PR 合并、issue 关闭后，依赖关系自动解除，再开工（2026-10-09 用户要求）。
 
 ## 评审
 
@@ -54,4 +55,4 @@
 
 - 用户的决定写进 Issue 评论；跨 Issue 的长期规则写进本文件。
 - 编排状态放在 `.orchestration/<run_id>/`（不进 Git），由 skill 自带的 `orch_state.py` 维护。
-- 阶段性进展同步到 workspace 的 `contexts/projects/personal_inventory/pm.md`，验证结果写进 `docs/validation.md`。
+- 阶段性进展同步到 workspace 的 `contexts/projects/personal_inventory/pm.md`，验证结果写进 `docs/validation/` 下该 issue 自己的文件（`<日期>-issue-<N>.md`），不再追加 `docs/validation.md`。

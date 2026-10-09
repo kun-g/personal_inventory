@@ -10,11 +10,14 @@
 - 分层位置、编辑层级与短编号、归档和空位置删除、可打印二维码，用手机系统相机打开位置内容。
 - IndexedDB 草稿恢复与持久上传队列，重试和并发提交不重复入库。
 - 名称、型号、类别、位置与备注搜索；手动确认身份和实物状态。
+- 按分类记录属性。能按能力和参数筛选；序列号默认只显示后 4 位。
 - 编辑、整条记录移动与数量修正，版本冲突保护和修改历史。
 - Obsidian 只读导入，保留原文和来源，重复导入跳过已有记录。
 - SQLite 与原照片备份、恢复检查、访问口令登录。
 
-尚未实现：项目推荐与配料、部分移动、预留领用归还、完整离线浏览同步。AI 建议需人工核对后保存。无图片的历史条目可查询编辑，新录入需要照片。
+已实现项目记录、预留/领用/归还/消耗及精确数量的部分移动，HTTP/MCP 接口与最小项目页面见 [项目库存](docs/features/reservations.md)。物品详情显示可用、预留和项目占用。
+
+尚未实现：项目推荐与自动配料、完整项目操作界面、完整离线浏览同步。AI 建议需人工核对后保存。无图片的历史条目可查询编辑，新录入需要照片。
 
 ## 启动
 
@@ -211,7 +214,7 @@ orca terminal create --worktree current --command 'codex' --json
 
 | 工具 | 用途 |
 | --- | --- |
-| `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含历史及识别状态 |
+| `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含可用/预留/项目占用、历史及识别状态 |
 | `list_locations`、`list_review_queue` | 位置和待整理候选；指定 `batch_id` 可查询收集、重新整理的进展 |
 | `list_consumables` | 耗材补货与临期清单；按备注约定和数量精度给出缺货、临期与防潮条目 |
 | `get_photo` | 将预览作为 MCP 图片交给 agent；未完成预览时提示稍后重试 |
@@ -220,6 +223,14 @@ orca terminal create --worktree current --command 'codex' --json
 | `collect_photos`、`request_reorganize` | 收集照片进入后台整理；提交候选修改意见 |
 | `create_location`、`start_recognition` | 创建位置；触发单件识别，复用已有排队、运行或完成任务 |
 | `update_location`、`delete_location`、`archive_location` | 编辑、删除空位置、归档/取消归档；返回位置撤销参数 |
+| `get_item_attributes`、`search_attributes`、`set_item_attributes` | 按分类读取或整份替换属性，并按能力、参数精确筛选。值和证据默认打码，`reveal=true` 才看原文。写回打码值会保留原值。`set_item_attributes` 必须带 `request_key`。属性撤销走 `revert_change` 且 `entity=attributes` |
+| `get_project` | 只读项目列表；指定 project_id 查看用料、意向、预留、占用、逐单位消耗及变动 |
+| `project_stock` | 项目创建、预留/释放、领用、归还、消耗、关闭/重开与撤销；兼容 `list/get/availability`。规则见 [项目库存](docs/features/reservations.md) |
+| `move_stock` | 将未预留的精确库存原子移动到另一个位置的新份额；自动读版本，重试复用 request_key |
+| `get_showcase_candidates`、`get_showcase_image` | 只读展示图候选与图片 |
+| `submit_showcase_candidate`、`set_item_showcase`、`request_item_cutout` | 提交/选择展示图候选或重新抠图 |
+
+属性按分类模式写在独立的 `item_attributes` 文档里，不进入物品原有字段。写入走统一写操作管线。模式、来源、置信度和试跑见 [docs/features/attributes.md](docs/features/attributes.md)。`search_items` 额外接受 `capability`，以及成对的 `parameter` 和 `value`。
 
 stdio 下，`create_item` 的 `photos` 接受 `[{"path":"/绝对路径/照片.jpg"}]`、`[{"url":"https://…"}]`、`[{"base64":"…"}]` 或 `[{"photo_id":"<sha256>.preview.jpg"}]`，每张只提供一种来源；最多 8 张，单张 20 MiB。`collect_photos` 用相同结构，最多 20 张。HTTP 下默认仅接受 base64 和 URL 来源；只有显式设置非空 `INVENTORY_PHOTO_DIRS` 才接受白名单内的 path，不接受 photo_id 来源。
 
@@ -241,7 +252,7 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 
 `create_location`、`collect_photos`、`start_recognition` 不写入物品 history；请求中的 `[agent]` 原因不构成物品历史审计。`request_reorganize` 的意见保存在批次反馈中。位置编辑、归档、删除和撤销写入独立 `location_history`，见下方位置管理。
 
-全部工具有 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`。可自动允许 5 个只读工具，写工具是否自动允许由用户决定。Claude Code 可在项目 `.claude/settings.local.json` 中合并以下名单：
+全部工具有 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`。可自动允许只读工具，写工具是否自动允许由用户决定。Claude Code 可在项目 `.claude/settings.local.json` 中合并以下名单：
 
 ```json
 {"permissions":{"allow":[
@@ -250,13 +261,24 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
   "mcp__inventory-local__list_locations",
   "mcp__inventory-local__list_review_queue",
   "mcp__inventory-local__list_consumables",
-  "mcp__inventory-local__get_photo"
+  "mcp__inventory-local__get_photo",
+  "mcp__inventory-local__get_item_attributes",
+  "mcp__inventory-local__search_attributes",
+  "mcp__inventory-local__get_project",
+  "mcp__inventory-local__get_showcase_candidates",
+  "mcp__inventory-local__get_showcase_image"
 ]}}
 ```
 
 支持工具审批配置的 Codex 版本可在 `[mcp_servers.inventory-local]` 下设置 `default_tools_approval_mode = "writes"`，使只读工具自动允许、写工具询问；逐工具覆盖见官方 MCP 文档。`enabled_tools` 只控制工具是否暴露，并不表示自动批准。Orca 终端中的会话沿用该客户端权限设置。
 
 验证命令：`.venv/bin/python -m pytest -q` 和 `node --test tests/`。`tests/test_inventory_mcp.py` 使用临时目录、随机端口和固定假识别器，通过真实 stdio 子进程验证完整收集、核对、撤销、重试流程；不依赖实时模型，也不访问 8765。
+
+## 项目库存（#36）
+
+精确数量的可用量 = 现存量 − 有效预留；领用在同一事务内扣现存并释放本项目预留，可回收部分记为占用，消耗单独记账；归还只从占用移回原份额。估计和未知数量只能标注意向。历史消耗保留原单位，不阻止结清后的补货和重新盘点。物品详情显示「可用 / 预留 / 项目占用」，项目页提供简单列表、创建和用料查看。
+
+HTTP 提供 `/api/projects`、项目库存动作和物品可用量接口，并保留 `/api/agent/` 别名；MCP 提供 `get_project`、`project_stock` 与 `move_stock`。所有写入通过统一 `inventory.operations.apply`，校验原因和版本，保存审计及幂等回执。规则、接口和数据升级说明见 [docs/features/reservations.md](docs/features/reservations.md)，本轮验证见 [docs/validation/2026-10-09-issue-36.md](docs/validation/2026-10-09-issue-36.md)。
 
 ## 位置管理（#29）
 
