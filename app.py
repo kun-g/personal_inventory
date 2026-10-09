@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory, session
 from categories import category_table
+from idle_review import build_report
 from operation_receipts import REPLAY_HEADER, replay
 from quantities import quantity_value
 from PIL import Image
@@ -364,6 +365,11 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     def items():
         rows = db().execute('SELECT * FROM items ORDER BY created_at DESC').fetchall()
         return jsonify([item_dict(row) for row in rows])
+
+    @app.get('/api/idle-review')
+    def idle_review():
+        rows = db().execute('SELECT id,name,category,condition,notes,original FROM items').fetchall()
+        return jsonify(build_report(rows, today=datetime.now(timezone.utc).date()))
 
     @app.get('/api/items/<item_id>/history')
     def history(item_id):

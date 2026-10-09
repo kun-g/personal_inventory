@@ -207,6 +207,7 @@ AI 识别：可手动触发 `POST /api/items/<id>/recognition`，轮询 GET 获�
 | POST | /api/photos/:id/retry | 重试生成预览 |
 | GET | /photos/:id | 预览图；未就绪时返回占位 SVG |
 | GET | /api/items | 全部物品 |
+| GET | /api/idle-review | 只读闲置复盘。使用导入原文里的使用频率、购买日期和价格，不返回备注原文 |
 | POST | /api/items | 新建，需 `id`、`operation_id`、至少一张照片 |
 | PUT | /api/items/:id | 编辑，需 `version`、`operation_id`、`reason` |
 | GET | /api/items/:id/history | 变更历史 |

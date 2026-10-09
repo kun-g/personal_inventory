@@ -212,6 +212,7 @@ orca terminal create --worktree current --command 'codex' --json
 | 工具 | 用途 |
 | --- | --- |
 | `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含历史及识别状态 |
+| `idle_review` | 只读闲置复盘：导入时的使用频率、购买日期和价格，以及同类持有、已处理和花费。不含备注原文。确认后仍用 `update_item` |
 | `list_locations`、`list_review_queue` | 位置和待整理候选；指定 `batch_id` 可查询收集、重新整理的进展 |
 | `get_photo` | 将预览作为 MCP 图片交给 agent；未完成预览时提示稍后重试 |
 | `update_item`、`revert_change` | 修改指定字段；按历史编号恢复 before 快照 |
@@ -240,12 +241,13 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 
 `create_location`、`collect_photos`、`start_recognition` 不写入物品 history；请求中的 `[agent]` 原因不构成物品历史审计。`request_reorganize` 的意见保存在批次反馈中。位置编辑、归档、删除和撤销写入独立 `location_history`，见下方位置管理。
 
-全部工具有 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`。可自动允许 5 个只读工具，写工具是否自动允许由用户决定。Claude Code 可在项目 `.claude/settings.local.json` 中合并以下名单：
+全部工具有 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`。可自动允许下列只读工具，写工具是否自动允许由用户决定。Claude Code 可在项目 `.claude/settings.local.json` 中合并以下名单：
 
 ```json
 {"permissions":{"allow":[
   "mcp__inventory-local__search_items",
   "mcp__inventory-local__get_item",
+  "mcp__inventory-local__idle_review",
   "mcp__inventory-local__list_locations",
   "mcp__inventory-local__list_review_queue",
   "mcp__inventory-local__get_photo"

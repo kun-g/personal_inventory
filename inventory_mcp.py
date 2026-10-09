@@ -524,6 +524,11 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 'recognition': client.json('GET', f"/api/items/{item['id']}/recognition")}
 
     @tool(annotations=READ)
+    def idle_review() -> dict:
+        """只读闲置复盘。依据导入时的使用频率、购买日期和价格，列出长期不用、同类持有、已处理和花费。不含备注原文。确认后再用 update_item 改状态。"""
+        return client.json('GET', '/api/idle-review')
+
+    @tool(annotations=READ)
     def list_locations() -> list[dict]:
         """列出位置 id、名称、短编号、parent_id、archived 归档标记、system_type 系统类型及库存条数。"""
         return client.json('GET', '/api/locations')
