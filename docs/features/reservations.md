@@ -19,7 +19,9 @@
 
 `same_model_available` 和 `same_model_confirmed` 只汇总型号非空、同型号、同单位的精确现存份额；不合并记录、不跨单位换算、不推断不同封装和版本兼容。袋装按袋计算，不能用一袋推断内部器件齐料。
 
-数量运算按十进制进行，取消原型的小数点后六位截断。无法无损写入现有 REAL 字段的变动返回 `quantity_precision`，不会把极小扣减静默变成零；单份额数量仍遵守现有 0–1e9 边界。
+写入使用十进制计算，无法无损写入现有 REAL 字段的变动返回 `quantity_precision`，不会把极小扣减静默变成零；单份额数量仍遵守现有 0–1e9 边界。读取用 Decimal 汇总后投影为 JSON 数值，允许显示浮点近似，不因显示精度拒绝读取。
+
+消耗是历史余额，不阻止补货。仅剩消耗记录时，可以编辑现存、单位或数量精度重新盘点；历史消耗按原单位保存在 `stock_consumption`。availability 的 `consumed` 只汇总当前单位，`consumed_by_unit` 列出全部历史单位；项目用料也逐单位展示，不能混加。仍有预留或占用时继续保护精度和单位。
 
 ## HTTP
 
@@ -49,9 +51,9 @@
 | `undo` | `movement_id` | 反向执行该物品最新一条库存变动；后续字段修改或其他项目变动会阻止撤销 |
 | `close` / `reopen` | 不带物品 | 改变项目状态；关闭不自动释放、归还或清除余额 |
 
-关闭项目仍可释放、归还、消耗和撤销，不能新增意向、预留或领用。数量动作可以附 `unit`，必须与物品一致。
+关闭项目仍可释放、归还、消耗和撤销，不能新增意向、预留或领用；若撤销会恢复预留或意向，必须先重开项目。数量动作可以附 `unit`，必须与物品一致。
 
-部分移动只搬未预留的精确现存，在目标位置新建份额，保留型号、状态和照片，并同时扣源份额。目标必须存在、未归档且与源位置不同。不会自动合并同型号；原份额上的预留、占用、消耗和意向留在原份额，归还仍回原份额。移动错误可从目标做反向移动，不能用字段历史撤销其中一侧。估计/未知数量仍可通过既有编辑接口整条换位置。
+部分移动只搬未预留的精确现存，在目标位置新建份额，保留型号、状态和照片，并同时扣源份额。目标必须存在、未归档且与源位置不同。不会自动合并同型号；原份额上的预留、占用、消耗和意向留在原份额，归还仍回原份额。移动错误可从目标做反向移动，仍会生成新的位置份额，不能用字段历史撤销其中一侧。自动合回既有份额需要明确目标身份、状态和双份额版本契约，本轮保留显式拆分语义。估计/未知数量仍可通过既有编辑接口整条换位置。
 
 同一 operation_id、同一命令返回第一次结果，附 `X-Inventory-Replayed: true`；版本已推进也不重复记账。同键换命令、项目或参数返回 409。摘要只包含声明的命令字段，忽略额外 metadata；原型 raw-payload 回执仍能读取。新动作使用新键，网络重试必须保持原键和原请求体。
 
@@ -66,36 +68,22 @@
 
 所有新写工具要求非空 `request_key` 与原因；重试复用同键，新动作更换键。物品详情显示「可用 / 预留 / 项目占用」及项目名称，未知/估计显示待确认。项目页支持创建、列表和展开当前用料；响应丢失后的同页重试保留操作编号。页面刷新后不恢复未提交的项目表单，完整操作与草稿体验留给前端实验。
 
-## 模块边界与 PR #22 迁移
+## 模块边界与数据升级
 
-本分支开发时 #22 尚未合并，未叠加其未评审分支。`project_operations.apply(Context, Command) -> Result` 是临时适配层，契约对齐 #22 的固定字段 Command、规范化 v2 摘要与 `Result.value/status/replayed`；它承担事务、回执和原因处理，领域命令承担版本、余额与审计。HTTP 不管理事务，MCP 只通过 HTTP。
+所有写操作经 `inventory.operations.apply(ctx, command)`；临时 `project_operations.py` 已删除。`inventory/projects/service.py` 提供 CreateProject、ProjectStock 命令与项目/可用量投影，负责预留、占用、消耗和项目状态；`inventory/items/service.py` 提供 MoveStock，拥有实际数量、物品历史关联事件与跨份额移动。项目动作修改实物数量时只调用 items 的公开组合函数，不能直接写 items 或 history。HTTP 仅构造命令，经统一 `operation_http.context/response` 处理 actor 和回执；MCP 只通过 HTTP。
 
-`reservations.py` 的公开边界：`CreateProject`、`ProjectStock`、`MoveStock` 三种固定字段命令；`availability`、`project_detail` 两个读取；`assert_item_edit`、`assert_item_revert` 两个普通编辑/撤销守卫；`install` 负责装配。其余函数是模块内部实现。`project_operations` 只供本领域使用，不把新的领域接到临时管线。
+领域命令使用内核 `_reason`、`_expect_version` 和 `_record_history`；业务错误是 DomainError，无 Flask 依赖。物品编辑的公共 `_write` 检查有效预留与占用，覆盖网页、agent、兼容入口和分类归一；RevertItem 检查历史是否跨过库存事件。事务、回执查询/比较/保存与 history 写入格式只有 inventory 内核一份。
 
-#22 合并后的删除条件：
+启动在一个写事务中创建/升级领域表。`project_schema` 的版本标记保证旧数据扫描与回填仅执行一次；正式版本化迁移 runner 仍遵循主干后续计划。旧 stock_commitments 中的 consumed 迁往按项目/份额/单位区分的 stock_consumption，原单位和数量不变。无 actor 的旧 stock_movements 按原因前缀迁移，普通网页原因为 web；新动作直接写 ctx.actor。旧库存事件补上 history 关联，history/operations 的 actor、operation_id 与原因经内核升级函数补齐。
 
-1. 命令基类、Context、Result 与 apply 切换到 inventory 内核，命令原因接入内核 `_reason`，历史接入内核 `_record_history`；保持同一 kind、target、v2 摘要和原型回执兼容。
-2. `assert_item_edit` 和 `assert_item_revert` 移到正式物品编辑/撤销的事务内调用位置，迁移边界测试纳入项目与移动命令；不能只删除旧路由挂钩。
-3. 原型 `project_stock` 回执 target 曾为 item_id；读取时同时检查结果中的项目 ID，避免同键跨项目重放。新回执 target 为 project_id。
-4. 全量测试及项目旧库/旧回执回归通过后删除 `project_operations.py`。此期间没有自动探测模块存在与运行时切换路径。
+旧 raw-payload project_stock 回执的 target 曾为 item_id；一次升级将其改为原回执结果中的 project_id，保持原 payload_hash 和结果。之后旧/新回执都使用内核同一比较路径，跨项目同键仍拒绝，不保留项目专用的回执查询或特殊重放分支。
 
-数据新增 projects、stock_commitments、stock_movements、stock_transfers、stock_item_events。后者把库存变动与物品版本、history、actor、operation_id 关联，防止字段级历史恢复跨过库存变动。启动时兼容旧原型表，为旧 stock_movements 补 actor 并回填数量变动事件；不改现有 operations 的列数，避免破坏旧入口的位置式 INSERT。
+读投影批量读取份额与余额；项目用料视图只需四个 SELECT，不为每件物品再次查同型号和余额。物品详情与项目读接口继续在同一个 SQLite 快照中完成。
 
-普通编辑不能降到有效预留以下、不能在仍有占用或消耗时上调现存、不能在未结清时改变单位或精度。字段撤销即使在余额清零后也不能跨越库存事件；之后的新备注编辑仍可撤销。盘点修正继续走有原因、有版本、有历史的物品编辑。
+普通编辑不能降到有效预留以下、不能在仍有占用时上调现存、不能在预留或占用未结清时改变单位或精度。字段撤销即使在余额清零后也不能跨越库存事件；之后的新备注编辑仍可撤销。盘点补货继续走有原因、有版本、有历史的物品编辑，历史消耗不会形成永久锁定。
 
 ## 验收
 
-`tests/test_reservations.py` 与 `tests/test_project_stock.py` 覆盖跨位置同型号、部分移动、预留后领用、部分归还、直接消耗与占用转消耗、重复提交、未知/估计数量、单位隔离、并发争抢、并发同键、注入失败回滚、旧原型迁移与历史保护。`tests/browser_projects.py` 使用合成图片、临时数据库和随机端口，验证 390px / 1365px 页面、用料与意向展示、丢失响应后的幂等创建。所有测试均不连接 8765，不读写 worktree 的 data 快照，不调用云端模型。
+`tests/test_reservations.py`、`tests/test_project_stock.py` 与 `tests/test_project_pipeline.py` 覆盖跨位置同型号、部分移动、预留后领用、部分归还、直接消耗与占用转消耗、重复提交、未知/估计数量、单位隔离、并发争抢、并发同键、注入失败回滚、旧原型迁移与历史保护。`tests/browser_projects.py` 使用合成图片、临时数据库和随机端口，验证 390px / 1365px 页面、用料与意向展示、丢失响应后的幂等创建。所有测试均不连接 8765，不读写 worktree 的 data 快照，不调用云端模型。
 
-ADR-0011 深度记录（本轮）：
-
-| 指标 | 结果 |
-| --- | --- |
-| 写行为入口 | `apply(ctx, command)`，2 个参数；3 种固定字段命令，含 operation_id/目标共 23 字段，最大 11 |
-| 领域公开接口 | 3 种命令、2 个读投影、2 个编辑/撤销守卫、1 个安装入口；后五者参数总数 12 |
-| 模块深度比 | 领域与适配层合计 723 行 ÷（9 个入口 + 37 个参数/字段）≈ 15.7，包含 HTTP 装配代码 |
-| HTTP / MCP | 8 种 HTTP 方法/路径组合（7 组另有 agent 别名）；项目库存工具共 3 个，本轮新增只读 get_project 与 move_stock |
-| 调用方须知时序 | 0；写入口不手动配对锁、回执、版本或审计 |
-| 数量规则副本 | 1，在 reservations.py；前端与 MCP 不重算可用量 |
-
-工具增加的原因：get_project 使项目用料查询具有明确只读标记；move_stock 表达跨两个份额的原子变动，普通 update_item 仍是字段编辑，不能承担单侧扣减。
+ADR-0011 边界记录：项目命令保留 CreateProject / ProjectStock 两种固定 schema，物品域新增 MoveStock；HTTP/MCP 不接受 SQL 或执行回调。库存写入与回执/审计时序均由 apply 及领域组合封装，调用方须知时序为 0。数量规则仅在 projects/items 服务内实现，前端与 MCP 不重算。表归属、跨领域私有访问、唯一回执比较等约束由 `tests/test_write_pipeline_layers.py` 检查，已将新增领域表纳入同一规则，没有为路由开写表例外。

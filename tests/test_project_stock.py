@@ -142,14 +142,15 @@ def test_receipts_bind_project_and_ignore_undeclared_metadata(client, location):
 
 
 def test_stock_and_partial_transfer_roll_back_after_mid_transaction_failure(client, app, location, monkeypatch):
-    import reservations
+    from inventory.projects import service as projects
+    from inventory.items import service as items_service
     item, project = make_item(client, location, quantity=3), create_project(client)
     project = move(client, project, 'reserve', item, 2).json['project']
     op = uid()
     def fail(*args, **kwargs):
         raise sqlite3.OperationalError('simulated write failure')
     with monkeypatch.context() as patch:
-        patch.setattr(reservations, 'record_movement', fail)
+        patch.setattr(projects, 'record_movement', fail)
         with pytest.raises(sqlite3.OperationalError):
             move(client, project, 'checkout', item, 2, disposition='hold', operation_id=op)
     view = availability(client, item)
@@ -159,7 +160,7 @@ def test_stock_and_partial_transfer_roll_back_after_mid_transaction_failure(clie
     assert len(client.get(f"/api/items/{item['id']}/history").json) == 1
     dest = client.post('/api/locations', headers=H, json=dict(id=uid(), code='FAIL', name='B')).json
     with monkeypatch.context() as patch:
-        patch.setattr(reservations, 'set_quantity', fail)
+        patch.setattr(items_service, 'change_stock_quantity', fail)
         with pytest.raises(sqlite3.OperationalError):
             transfer(client, item, dest['id'], 1)
     assert len(client.get('/api/items').json) == 1
@@ -231,10 +232,11 @@ def test_old_prototype_receipts_and_history_migrate(client, app, location):
         conn.execute('UPDATE operations SET payload_hash=?,item_id=? WHERE id=?',
                      (hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest(), item['id'], op))
         conn.execute('DELETE FROM stock_item_events')
+        conn.execute('DELETE FROM project_schema')
+    from app import create_app
+    migrated = create_app(app.config['DATA_DIR'], password='test-password', testing=True)
     again = client.post(f"/api/agent/projects/{project['id']}/stock", headers=H, json=body)
     assert again.json == first.json and again.headers['X-Inventory-Replayed'] == 'true'
-    from app import create_app
-    migrated = create_app(app.config['DATA_DIR'], testing=True)
     with migrated.app_context():
         event = migrated.db().execute('SELECT * FROM stock_item_events WHERE item_id=?', (item['id'],)).fetchone()
         assert event['version'] == current_item(client, item)['version'] and event['operation_id'] == op
