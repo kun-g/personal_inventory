@@ -28,8 +28,24 @@ def audit(client, location_id, lines, extras=None, operation_id=None, **extra):
     return client.post(f'/api/locations/{location_id}/audits', headers=H, json=body), body
 
 
-def line(item, result='present', note=''):
-    return {'item_id': item['id'], 'result': result, 'note': note}
+def line(item, result='present', note='', usage=None):
+    row = {'item_id': item['id'], 'result': result, 'note': note}
+    if usage is not None:
+        row['usage'] = usage
+    return row
+
+
+def backdate_item(app, item_id, days):
+    stamp = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    with app.app_context():
+        app.db().execute('UPDATE items SET created_at=? WHERE id=?', (stamp, item_id))
+        app.db().commit()
+
+
+def decide(client, item, location_id, action, operation_id=None):
+    body = dict(operation_id=operation_id or uid(), reason='用户确认这一件',
+                item_id=item['id'], location_id=location_id, action=action)
+    return client.post('/api/audits/idle', headers=H, json=body), body
 
 
 def save(client, item, **changes):
@@ -396,3 +412,121 @@ def test_same_operation_different_body_conflicts_on_the_message(client):
     other = dict(body, reason='另一次说明')
     conflict = client.post(f'/api/locations/{box["id"]}/audits', headers=H, json=other)
     assert conflict.status_code == 409 and '已用于其他内容' in conflict.json['error']
+
+
+def test_usage_is_optional_and_only_a_change_writes_history(client):
+    box = place(client)
+    kept = add_item(client, box['id'], notes='原备注')
+    skipped = add_item(client, box['id'])
+    skipped_history = client.get(f'/api/items/{skipped["id"]}/history').json
+    recorded, body = audit(client, box['id'], [line(kept, usage='很少'), line(skipped)])
+    assert recorded.status_code == 201, recorded.json
+    assert recorded.json['idle_candidates'] == []
+    changed = next(row for row in recorded.json['lines'] if row['item_id'] == kept['id'])
+    assert changed['usage'] == 'rare' and changed['usage_label'] == '很少' and changed['usage_changed'] is True
+    untouched = next(row for row in recorded.json['lines'] if row['item_id'] == skipped['id'])
+    assert untouched['usage'] is None and untouched['usage_changed'] is False and untouched['history_id'] is None
+    current = next(row for row in client.get('/api/items').json if row['id'] == kept['id'])
+    assert current['usage_frequency'] == 'rare' and current['version'] == kept['version'] + 1
+    assert current['notes'] == '原备注' and current['condition'] == kept['condition']
+    history = client.get(f'/api/items/{kept["id"]}/history').json
+    assert history[0]['reason'] == '巡检这个格子' and len(history) == 2
+    assert client.get(f'/api/items/{skipped["id"]}/history').json == skipped_history
+    replay = client.post(f'/api/locations/{box["id"]}/audits', headers=H, json=dict(
+        body, lines=[line(kept, usage='rare'), line(skipped)]))
+    assert replay.status_code == 200 and replay.headers.get('X-Inventory-Replayed') == 'true'
+    assert replay.json == recorded.json
+    invalid = audit(client, box['id'], [line(current, usage='低'), line(skipped)])[0]
+    assert invalid.status_code == 400 and invalid.json['code'] == 'audit_invalid'
+    same = audit(client, box['id'], [line(current, usage='rare'), line(skipped)])[0]
+    assert same.status_code == 201, same.json
+    assert next(row for row in same.json['lines'] if row['item_id'] == kept['id'])['usage_changed'] is False
+    quiet = next(row for row in client.get('/api/items').json if row['id'] == kept['id'])
+    assert quiet['version'] == current['version'] and len(client.get(f'/api/items/{kept["id"]}/history').json) == 2
+    omitted = audit(client, box['id'], [line(quiet), line(skipped)])[0]
+    assert omitted.status_code == 201, omitted.json
+    still = next(row for row in client.get('/api/items').json if row['id'] == kept['id'])
+    assert still['usage_frequency'] == 'rare' and still['version'] == quiet['version']
+    assert plan(client, box['id'])['expected'][0]['usage'] == 'rare'
+    assert plan(client, box['id'])['expected'][0]['usage_label'] == '很少'
+
+
+def test_idle_candidates_actions_and_revert(app, client):
+    box = place(client)
+    rare = add_item(client, box['id'], notes='袖口起球')
+    unused = add_item(client, box['id'], notes='旧话\n处置：送人')
+    often = add_item(client, box['id'])
+    young = add_item(client, box['id'])
+    missing = add_item(client, box['id'])
+    for item, days in ((rare, 90), (unused, 120), (often, 400), (missing, 200)):
+        backdate_item(app, item['id'], days)
+    backdate_item(app, young['id'], 89)
+    recorded = audit(client, box['id'], [
+        line(rare, usage='很少'), line(unused, usage='unused'), line(often, usage='常用'),
+        line(young, usage='没用过'), line(missing, 'missing', usage='很少')])[0]
+    assert recorded.status_code == 201, recorded.json
+    found = {row['item_id']: row for row in recorded.json['idle_candidates']}
+    assert set(found) == {rare['id'], unused['id']}
+    assert found[rare['id']]['usage'] == 'rare' and found[rare['id']]['held_days'] >= 90
+    assert found[rare['id']]['actions'] == [
+        {'action': 'keep', 'label': '保留'}, {'action': 'give', 'label': '送人'},
+        {'action': 'sell', 'label': '卖掉'}, {'action': 'discard', 'label': '丢弃'}]
+    assert {row['item_id'] for row in plan(client, box['id'])['idle_candidates']} == set(found)
+    missing_item = next(row for row in client.get('/api/items').json if row['id'] == missing['id'])
+    assert missing_item['usage_frequency'] == 'rare'
+    assert decide(client, rare, UNLOCATED, 'sell')[0].status_code == 400
+    assert decide(client, young, box['id'], 'give')[0].json['code'] == 'idle_not_candidate'
+    assert decide(client, missing, box['id'], 'discard')[0].json['code'] == 'idle_not_candidate'
+    assert decide(client, often, box['id'], 'keep')[0].json['code'] == 'idle_not_candidate'
+    kept, keep_body = decide(client, rare, box['id'], 'keep')
+    assert kept.status_code == 201, kept.json
+    assert kept.json['condition'] == rare['condition'] and kept.json['action'] == 'keep'
+    assert '袖口起球' in kept.json['notes'] and kept.json['notes'].endswith('保留')
+    assert kept.json['notes'].splitlines()[-1].startswith('复盘：')
+    replay = client.post('/api/audits/idle', headers=H, json=keep_body)
+    assert replay.status_code == 200 and replay.headers.get('X-Inventory-Replayed') == 'true'
+    assert replay.json == kept.json
+    prepared = next(row for row in client.get('/api/items').json if row['id'] == unused['id'])
+    sold, _ = decide(client, prepared, box['id'], 'sell')
+    assert sold.status_code == 201, sold.json
+    assert sold.json['condition'] == 'disposed' and sold.json['notes'] == '旧话\n处置：卖掉'
+    assert sold.json['notes'].count('处置：') == 1
+    refused = decide(client, prepared, box['id'], 'give')[0]
+    assert refused.status_code == 409 and refused.json['code'] == 'idle_already_settled'
+    stored = next(row for row in client.get('/api/items').json if row['id'] == unused['id'])
+    assert stored['notes'] == '旧话\n处置：卖掉' and stored['usage_frequency'] == 'unused'
+    undone = client.post(f'/api/items/{unused["id"]}/revert', headers=H, json=dict(
+        operation_id=uid(), history_id=sold.json['history_id'], version=sold.json['version'], reason='撤销卖掉'))
+    assert undone.status_code == 200, undone.json
+    assert undone.json['condition'] == 'untested' and undone.json['notes'] == '旧话\n处置：送人'
+    assert undone.json['usage_frequency'] == 'unused'
+
+
+def test_reverting_an_audit_restores_the_frequency_it_wrote(app, client):
+    box = place(client)
+    item = add_item(client, box['id'])
+    recorded = audit(client, box['id'], [line(item, usage='偶尔')])[0]
+    assert recorded.status_code == 201, recorded.json
+    assert recorded.json['idle_candidates'] == []
+    undo_body = dict(operation_id=uid(), reason='撤销这次频率')
+    undone = client.post(f'/api/locations/{box["id"]}/audits/{recorded.json["id"]}/revert',
+                         headers=H, json=undo_body)
+    assert undone.status_code == 200, undone.json
+    assert undone.json['restored_usage_item_ids'] == [item['id']]
+    restored = next(row for row in client.get('/api/items').json if row['id'] == item['id'])
+    assert restored['usage_frequency'] is None
+    again = audit(client, box['id'], [line(restored, usage='很少')])[0]
+    assert again.status_code == 201, again.json
+    changed = next(row for row in client.get('/api/items').json if row['id'] == item['id'])
+    edited = client.put(f'/api/items/{item["id"]}', headers=H, json={
+        'id': item['id'], 'version': changed['version'], 'operation_id': uid(), 'reason': '另改频率',
+        'name': changed['name'], 'location_id': changed['location_id'], 'quantity': changed['quantity'],
+        'precision': changed['precision'], 'unit': changed['unit'], 'category': changed['category'],
+        'model': changed['model'], 'condition': changed['condition'], 'identity': changed['identity'],
+        'notes': changed['notes'], 'photos': changed['photos'], 'usage_frequency': 'often'})
+    assert edited.status_code == 200, edited.json
+    blocked = client.post(f'/api/locations/{box["id"]}/audits/{again.json["id"]}/revert', headers=H,
+                          json=dict(operation_id=uid(), reason='想撤销'))
+    assert blocked.status_code == 409 and blocked.json['code'] == 'audit_revert_conflict'
+    still = next(row for row in client.get('/api/items').json if row['id'] == item['id'])
+    assert still['usage_frequency'] == 'often'

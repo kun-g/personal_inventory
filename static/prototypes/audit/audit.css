@@ -81,6 +81,16 @@ h1 { font-size: 28px; line-height: 1.25; margin: 6px 0 4px; letter-spacing: -0.0
 .secondary { background: var(--white); border-color: var(--line); color: var(--ink); }
 .ghost { background: transparent; color: var(--green); }
 .marks { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.chip {
+  min-height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--white);
+  color: var(--ink);
+  padding: 6px 12px;
+}
+.chip.on { background: var(--green); color: white; border-color: var(--green); }
 .mark {
   min-height: 52px;
   border-radius: 12px;

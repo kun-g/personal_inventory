@@ -776,7 +776,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
 
-    @tool(annotations=WRITE, description='提交一次位置巡检，或撤销该位置最近一次。lines 正好覆盖 get_location_audit 的应有物品，result 为 present 或 missing。不在只记待查，不删除、不改实物状态、不改位置。周期由服务端决定，不要传间隔。extras 是多出来的：photos 为已上传实拍预览编号时才建档，没有照片只记待拍照。每次新巡检或撤销使用新 request_key，重试复用原值。撤销时只传 revert_audit_id。新建物品若已被另行修改，撤销会拒绝。清单与当前位置不一致时返回 audit_stale，需重新读取计划。' + RETRY)
+    @tool(annotations=WRITE, description='提交一次位置巡检，或撤销该位置最近一次。lines 正好覆盖 get_location_audit 的应有物品，result 为 present 或 missing。每行可以带 usage：常用、偶尔、很少、没用过，不填表示这次跳过，不会清空已有频率，也不记录上次使用时间。频率和当前值不同时，走物品写入并留下 history。不在只记待查，不删除、不改实物状态、不改位置。周期由服务端决定，不要传间隔。extras 是多出来的：photos 为已上传实拍预览编号时才建档，没有照片只记待拍照。结果里的 idle_candidates 是本位置的闲置候选，只读，不要在这次调用里处置。每次新巡检或撤销使用新 request_key，重试复用原值。撤销时只传 revert_audit_id。新建物品若已被另行修改，或这次记下的频率之后又被改过，撤销会拒绝。清单与当前位置不一致时返回 audit_stale，需重新读取计划。' + RETRY)
     def record_location_audit(location_id: str, reason: str, request_key: str, lines: list[dict] | None = None,
                               extras: list[dict] | None = None, revert_audit_id: str = '') -> dict:
         require_request_key(request_key)
@@ -805,6 +805,18 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         payload = {'location_id': location_id, 'reason': reason}
         return client.write('place_found_item', [finding_id, payload], request_key,
                             lambda op: ('POST', f'/api/audits/findings/{finding_id}/place', payload))
+
+    @tool(annotations=WRITE, description='对巡检小结里的一条闲置候选作出决定。action 只能是 keep（保留）、give（送人）、sell（卖掉）、discard（丢弃）。送人、卖掉、丢弃把 condition 写成 disposed，并在备注写一行「处置：去向」；保留不改状态，只写一行「复盘：日期 保留」。其他备注保留。必须先向用户确认这一件和这一个动作，不能因为出现在 idle_candidates 里就调用。返回 history_id，撤销用 revert_change。未满入库时间、频率不是很少或没用过、正在待查、已处理，或不在这个位置时会拒绝。新的决定用新 request_key。' + RETRY)
+    def decide_idle_candidate(item_id: str, location_id: str,
+                              action: Literal['keep', 'give', 'sell', 'discard'],
+                              reason: str, request_key: str) -> dict:
+        require_request_key(request_key)
+        item_id = str(uuid.UUID(item_id))
+        location_id = str(uuid.UUID(location_id))
+        reason = reason_text(reason)
+        payload = {'item_id': item_id, 'location_id': location_id, 'action': action, 'reason': reason}
+        return client.write('decide_idle_candidate', payload, request_key,
+                            lambda op: ('POST', '/api/audits/idle', payload))
 
     @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。物品和位置撤销都必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
     def revert_change(item_id: str, history_id: int, reason: str, request_key: str,

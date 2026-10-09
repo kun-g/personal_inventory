@@ -15,6 +15,8 @@
 
 待查清单是全部未关闭的「找不到」。在别处找到时，`POST /api/audits/findings/:id/place` 一次更新位置并关闭这件物品上所有未关闭的待查。超过 **180 天**（严格大于）仍未找到的，清单带确认提示，不自动改状态。
 
+使用频率在巡检时顺手记，可以跳过。不记录上次使用时间。提交结果里的闲置候选是：仍在这个位置、频率为「很少」或「没用过」、并且入库已满 **90 天**的物品。保留、送人、卖掉、丢弃都要另一次确认后才写入。
+
 抽屉全景照片对照应有清单，留到位置数据可信、而且 #3 / #8 能稳定看清一格里的多件物品之后。
 
 ## 方案比较
@@ -34,7 +36,7 @@ D 的接口窄：调用方不传版本。清单和当前位置对不上时返回
 
 1. **打开位置**。扫码沿用现有二维码，链接是 `/?location=<位置 id>`，前端会把找东西筛到这个位置。也可以按名称选。id 在改名、改上级之后不变（#29）。
 2. **读计划**。`GET /api/locations/:id/audit` 只列出**直接**放在这个位置、且状态不是 `disposed` / `incoming` 的物品。子位置单独巡检，计划里只给出它们的 id 和条数，避免把整柜和每一格混成一张清单。
-3. **逐件确认**。每件不是 `present`（在）就是 `missing`（不在）。可以附一句备注，例如「记录是一件，看到两件」。备注不改数量。
+3. **逐件确认**。每件不是 `present`（在）就是 `missing`（不在）。可以附一句备注，例如「记录是一件，看到两件」。备注不改数量。同一行可以带使用频率：`often` / `sometimes` / `rare` / `unused`，或者中文「常用 / 偶尔 / 很少 / 没用过」。不传或传 `null` 表示这次跳过，不会把已有频率清掉。没有「上次使用时间」。
 4. **多出来的另列**。不塞进应有清单。
 5. **人确认后一次提交**。`POST /api/locations/:id/audits`。
 6. **顺手拍照**。多出来的物品把已经上传的实拍预览编号放进 `extras.photos`，同一次提交里入库。已有物品这次不补照片：补拍仍走现有编辑，避免一次巡检里夹进另一条物品 history，撤销时分不清。计划上的 `photo_count` 告诉调用方这件还没有照片。
@@ -77,9 +79,39 @@ D 的接口窄：调用方不传版本。清单和当前位置对不上时返回
 - 物品已是 `disposed` 时拒绝，不自动恢复。
 - 打开超过 180 天的待查带 `needs_confirmation` 和 `confirmation_hint`。这只是提示。
 
-回执 kind 为 `location_audit.record`、`location_audit.revert`、`location_audit.place`。哈希是 ADR-0002 的 `v2:`，只覆盖声明过的字段，不含 `operation_id`。PR #22 的 `inventory.operations.apply` 尚未进入 main，所以仍由 `operation_receipts.replay` 写入现有 `operations` 表；管线合并后应改走 `apply`，不要在这里再长出一套。
+回执 kind 为 `location_audit.record`、`location_audit.revert`、`location_audit.place`、`location_audit.idle`。哈希是 ADR-0002 的 `v2:`，只覆盖声明过的字段，不含 `operation_id`。频率没填时不进入提交哈希，因此「不填」和「这次跳过」与改规则之前的回执一致。PR #22 的 `inventory.operations.apply` 尚未进入 main，所以仍由 `operation_receipts.replay` 写入现有 `operations` 表；管线合并后应改走 `apply`，不要在这里再长出一套。
 
-只能撤销**该位置最近一次**未撤销的巡检。撤销会：把这次新建、且版本仍为 1、状态仍不是已处理的物品标为 `disposed`（保留照片和 history，不物理删除）；重新打开这次关掉的待查或待拍照；把这次自己的行记为作废。物品若已被另行修改，返回 `409 audit_revert_conflict`，不部分撤销。
+只能撤销**该位置最近一次**未撤销的巡检。撤销会：把这次新建、且版本仍为 1、状态仍不是已处理的物品标为 `disposed`（保留照片和 history，不物理删除）；把这次改过、且当前频率仍是这次写下的值的物品恢复成写下之前的频率；重新打开这次关掉的待查或待拍照；把这次自己的行记为作废。新建物品已被另行修改，或频率在巡检之后又被改过，返回 `409 audit_revert_conflict`，不部分撤销。
+
+### 使用频率和闲置候选
+
+这是 Issue #34 并进巡检之后的规则，不是另一份月报。#32 的分类属性还没落地，使用频率又是每件物品都有的一档，所以它是 `items.usage_frequency` 这一列，不写进备注，也不解析导入原文里的「高 / 中 / 低」。
+
+| 写入 | 行为 |
+| --- | --- |
+| 这次没填 | 不写物品，不产生 history |
+| 和当前值相同 | 不写物品 |
+| 换了一个档 | 走现有的 `transaction_item`：版本、history、回执。原因就是这次巡检的原因 |
+
+闲置候选只出现在提交结果和该位置计划的 `idle_candidates` 里，规则只在服务端：
+
+- 频率是 `rare`（很少）或 `unused`（没用过）。常用和偶尔不是闲置。没填频率也不是。
+- 入库已满 90 天（`created_at` 到现在的整天数）。刚入库就标「没用过」的，先不进名单。
+- 这次仍算在这个位置：标成不在、或已有未关闭待查的，不进名单。已处理和待到货本来就不在应有清单里。
+- 不按分类过滤，也不用最后修改时间或购入日期代替频率。
+
+候选上的四个动作要另一次 `POST /api/audits/idle`，不能夹在巡检提交里：
+
+| `action` | 库存状态 | 备注 |
+| --- | --- | --- |
+| `keep` 保留 | 不变 | 替换或追加一行 `复盘：YYYY-MM-DD 保留`。日期取这次写入的 UTC 日期 |
+| `give` 送人 | `disposed` | 替换或追加一行 `处置：送人` |
+| `sell` 卖掉 | `disposed` | `处置：卖掉` |
+| `discard` 丢弃 | `disposed` | `处置：丢弃` |
+
+同一类备注已有时替换那一行，其他文字保留。不新增状态值。已处理的物品再选动作会得到 `409 idle_already_settled`，要改去向先撤销上一次。不够资格的是 `409 idle_not_candidate`。未定位和随身 / 在用不能当处置发生的位置。
+
+这次写入同样走 `transaction_item`，返回 `history_id`。撤销用现有的物品撤销，把状态和备注恢复到写下之前；不物理删除。
 
 ### 和 #28、#29 的关系
 
@@ -99,16 +131,16 @@ D 的接口窄：调用方不传版本。清单和当前位置对不上时返回
 
 ### 数据
 
-新增两张表，不改 `items` 的字段和 `condition` 的取值。
+新增两张表。`items` 增加可空列 `usage_frequency`（`often` / `sometimes` / `rare` / `unused`）。`condition` 的取值不变。旧库在巡检模块安装时补上这一列。
 
 - `location_audits`：一次巡检的位置、原因、间隔、完成时间、撤销时间、四项计数。
 - `location_audit_lines`：在、不在、已入库的多出物品、待拍照。待查和待拍照的 `status=open`，被之后的巡检关掉时记下 `resolved_by`。
 
-新建物品的 history 原因是巡检原因。经 MCP 提交时，原因带 `[agent]` 前缀。已有物品在「在 / 不在」时不写 history。
+新建物品的 history 原因是巡检原因。经 MCP 提交时，原因带 `[agent]` 前缀。已有物品只在频率真正变化，或之后确认保留 / 送人 / 卖掉 / 丢弃时写 history。只标在或不在、并且跳过频率时，不写物品 history。
 
 ### 接口
 
-只新增，不改已有路由的请求或响应。
+只新增路由。已有的巡检响应只增加字段：计划里的 `usage`，以及提交结果和计划里的 `idle_candidates`。旧客户端可以忽略。
 
 | 方法 / 路径 | 行为 |
 | --- | --- |
@@ -118,16 +150,17 @@ D 的接口窄：调用方不传版本。清单和当前位置对不上时返回
 | POST `/api/locations/:id/audits` | 提交。要 `operation_id`、非空 `reason`、`lines`；`extras` 可选。不接受 `interval_days` |
 | POST `/api/locations/:id/audits/:audit_id/revert` | 撤销最近一次。要 `operation_id` 和非空 `reason` |
 | POST `/api/audits/findings/:id/place` | 找到并归位。要 `operation_id`、`location_id`、非空 `reason` |
+| POST `/api/audits/idle` | 确认一条闲置候选。要 `operation_id`、`item_id`、`location_id`、`action`（keep / give / sell / discard）、非空 `reason` |
 
-写操作错误码：`audit_invalid`、`audit_not_auditable`、`audit_stale`、`audit_observation_used`、`audit_not_latest`、`audit_revert_conflict`、`audit_finding_closed`、`audit_place_conflict`。照片不合法时沿用现有「照片尚未上传完成」等文案，并且整次提交回滚，不会留下半条巡检。
+写操作错误码：`audit_invalid`、`audit_not_auditable`、`audit_stale`、`audit_observation_used`、`audit_not_latest`、`audit_revert_conflict`、`audit_finding_closed`、`audit_place_conflict`、`idle_not_candidate`、`idle_already_settled`。照片不合法时沿用现有「照片尚未上传完成」等文案，并且整次提交回滚，不会留下半条巡检。
 
 ### MCP
 
-`get_location_audit`、`list_due_location_audits`、`list_missing_findings` 只读。`record_location_audit` 提交或撤销，`place_found_item` 归位。写工具要非空 `request_key`：同一次的重试复用，下一次换新值。原因经 `reason_text` 加上 `[agent]`。撤销仍用 `record_location_audit` 的 `revert_audit_id`。这些工具不接收文件。照片继续走 `/api/photos`。skill 见 [.agents/skills/location-audit/SKILL.md](../../.agents/skills/location-audit/SKILL.md)，「哪里该巡检了」和「待查清单」也写在 [inventory-assistant](../../.agents/skills/inventory-assistant/SKILL.md)。
+`get_location_audit`、`list_due_location_audits`、`list_missing_findings` 只读。`record_location_audit` 提交或撤销，`place_found_item` 归位，`decide_idle_candidate` 确认闲置候选。写工具要非空 `request_key`：同一次的重试复用，下一次换新值。原因经 `reason_text` 加上 `[agent]`。撤销仍用 `record_location_audit` 的 `revert_audit_id`。闲置决定的撤销用返回的 `history_id` 调 `revert_change`。这些工具不接收文件。照片继续走 `/api/photos`。skill 见 [.agents/skills/location-audit/SKILL.md](../../.agents/skills/location-audit/SKILL.md)，「哪里该巡检了」和「待查清单」也写在 [inventory-assistant](../../.agents/skills/inventory-assistant/SKILL.md)。
 
 ### 前端
 
-正式的找东西和位置页没有改。二维码仍打开 `/?location=<位置 id>`。可点的手机原型是独立页面 [static/prototypes/audit/index.html](../../static/prototypes/audit/index.html)：内存假数据，不请求接口。步骤是扫码或选择位置、逐件确认在 / 不在 / 待定、为多出来的物品补拍并登记、提交小结、进入待查清单、在别处找到后归位。正式界面以后只调用上面的接口。
+正式的找东西和位置页没有改。二维码仍打开 `/?location=<位置 id>`。可点的手机原型是独立页面 [static/prototypes/audit/index.html](../../static/prototypes/audit/index.html)：内存假数据，不请求接口。步骤是扫码或选择位置、逐件确认在 / 不在 / 待定、可以跳过的使用频率、为多出来的物品补拍并登记、提交小结并处理闲置候选、进入待查清单、在别处找到后归位。正式界面以后只调用上面的接口。
 
 ## 附录：原型试跑（规则确认之前）
 

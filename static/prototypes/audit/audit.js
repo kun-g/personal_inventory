@@ -4,25 +4,25 @@ const LOCATIONS = {
     id: 'wardrobe', name: '卧室衣柜', path: '家里 / 卧室 / 衣柜',
     due: 'overdue', interval: 90, changes: 1, residents: 3,
     items: [
-      { id: 'shirt', name: '灰色打底衫', meta: '云灰色 / L · 1 张照片' },
-      { id: 'jeans', name: '星空纹牛仔裤', meta: 'M · 还没有照片' },
-      { id: 'belt', name: '皮带', meta: '黑色 · 1 张照片' }
+      { id: 'shirt', name: '灰色打底衫', meta: '云灰色 / L · 1 张照片', heldDays: 400 },
+      { id: 'jeans', name: '星空纹牛仔裤', meta: 'M · 还没有照片', heldDays: 400 },
+      { id: 'belt', name: '皮带', meta: '黑色 · 入库 20 天', heldDays: 20 }
     ]
   },
   parts: {
     id: 'parts', name: '元件柜', path: '家里 / 工作室 / 元件柜',
     due: 'overdue', interval: 30, changes: 6, residents: 2,
     items: [
-      { id: 'esp', name: 'ESP32-C3', meta: '开发板 · 1 张照片' },
-      { id: 'wire', name: '杜邦线', meta: '一袋 · 还没有照片' }
+      { id: 'esp', name: 'ESP32-C3', meta: '开发板 · 1 张照片', heldDays: 30 },
+      { id: 'wire', name: '杜邦线', meta: '一袋 · 还没有照片', heldDays: 10 }
     ]
   },
   desk: {
     id: 'desk', name: '书桌抽屉', path: '家里 / 书房 / 书桌抽屉',
     due: 'scheduled', interval: 90, changes: 0, residents: 2, wait: '还有 40 天',
     items: [
-      { id: 'tape', name: '备用胶带', meta: '1 张照片' },
-      { id: 'driver', name: '螺丝刀', meta: '十字 · 1 张照片' }
+      { id: 'tape', name: '备用胶带', meta: '1 张照片', heldDays: 200 },
+      { id: 'driver', name: '螺丝刀', meta: '十字 · 1 张照片', heldDays: 10 }
     ]
   }
 };
@@ -34,11 +34,16 @@ const DESTINATIONS = [
   { id: 'carry', name: '随身 / 在用', hint: '归到这里之后不再巡检它的在位' }
 ];
 
+const USAGE = [['often', '常用'], ['sometimes', '偶尔'], ['rare', '很少'], ['unused', '没用过']];
+const IDLE_ACTIONS = [['keep', '保留'], ['give', '送人'], ['sell', '卖掉'], ['discard', '丢弃']];
+
 const state = {
   screen: 'home',
   locationId: null,
   index: 0,
   marks: {},
+  usage: {},
+  idlePick: null,
   extras: [],
   draftName: '',
   draftPhoto: '',
@@ -59,6 +64,8 @@ function openLocation(id) {
   state.locationId = id;
   state.index = 0;
   state.marks = {};
+  state.usage = {};
+  state.idlePick = null;
   state.extras = [];
   state.draftName = '';
   state.draftPhoto = '';
@@ -85,6 +92,17 @@ function unresolved(location) {
     const mark = state.marks[item.id];
     return mark !== 'present' && mark !== 'missing';
   }).length;
+}
+
+function usageLabel(code) {
+  return (USAGE.find(row => row[0] === code) || [])[1] || '';
+}
+
+function setUsage(code) {
+  const item = currentItem();
+  if (!item) return;
+  state.usage[item.id] = state.usage[item.id] === code ? '' : code;
+  render();
 }
 
 function setMark(result) {
@@ -118,7 +136,14 @@ function submitAudit() {
     }
   });
   state.extras.forEach(extra => { counts[extra.photo ? 'created' : 'pending'] += 1; });
-  state.summary = { ...counts, interval: location.interval, name: location.name };
+  const idle = location.items.filter(item => {
+    const usage = state.usage[item.id];
+    return state.marks[item.id] === 'present' && (usage === 'rare' || usage === 'unused') && item.heldDays >= 90;
+  }).map(item => ({
+    id: item.id, name: item.name, usage: state.usage[item.id], heldDays: item.heldDays, decision: null
+  }));
+  state.idlePick = null;
+  state.summary = { ...counts, interval: location.interval, name: location.name, idle };
   state.audited[location.id] = true;
   state.screen = 'summary';
   render();
@@ -146,6 +171,22 @@ function addExtra() {
   state.extras.push({ name, photo: state.draftPhoto });
   state.draftName = '';
   state.draftPhoto = '';
+  render();
+}
+
+function confirmIdle() {
+  const pick = state.idlePick;
+  const summary = state.summary;
+  if (!pick || !summary) return;
+  const row = summary.idle.find(item => item.id === pick.id);
+  if (!row || row.decision) return;
+  const label = IDLE_ACTIONS.find(action => action[0] === pick.action)[1];
+  row.decision = {
+    action: pick.action,
+    label,
+    note: pick.action === 'keep' ? '状态没变。备注写了「复盘：今天 保留」。' : `已处理。备注写了「处置：${label}」。`
+  };
+  state.idlePick = null;
   render();
 }
 
@@ -199,6 +240,7 @@ const screens = {
     const location = currentLocation();
     const item = currentItem();
     const mark = markOf(item);
+    const usage = state.usage[item.id] || '';
     const left = unresolved(location);
     const done = location.items.filter(row => state.marks[row.id] === 'present' || state.marks[row.id] === 'missing').length;
     return `
@@ -213,11 +255,16 @@ const screens = {
         <div class="marks" style="margin-top:16px">
           ${['present', '在', 'missing', '不在', 'undecided', '待定'].reduce((html, token, index, list) => index % 2 ? html : html + `<button class="mark${mark === token ? ' on' : ''}" data-mark="${token}">${list[index + 1]}</button>`, '')}
         </div>
+        <p class="sub" style="margin-top:16px">使用频率，可以跳过</p>
+        <div class="chips">
+          ${USAGE.map(([code, label]) => `<button class="chip${usage === code ? ' on' : ''}" data-usage="${code}">${label}</button>`).join('')}
+        </div>
         <div class="stack" style="margin-top:14px">
           ${location.items.map((row, index) => {
             const value = state.marks[row.id];
             const label = value === 'present' ? '在' : value === 'missing' ? '不在' : value === 'undecided' ? '待定' : '还没看';
-            return `<button class="choice${index === state.index ? ' on' : ''}" data-jump="${index}"><strong>${row.name}</strong><p>${label}</p></button>`;
+            const frequency = usageLabel(state.usage[row.id]);
+            return `<button class="choice${index === state.index ? ' on' : ''}" data-jump="${index}"><strong>${row.name}</strong><p>${label}${frequency ? ` · ${frequency}` : ''}</p></button>`;
           }).join('')}
         </div>
         <p class="note">${left ? `还有 ${left} 件未确认。待定要改成在或不在才能提交。` : '这一格都确认过了。'}</p>
@@ -243,6 +290,17 @@ const screens = {
   },
   summary() {
     const summary = state.summary;
+    const pick = state.idlePick && summary.idle.find(item => item.id === state.idlePick.id && !item.decision);
+    const cards = summary.idle.map(item => {
+      const chosen = item.decision;
+      return `<article class="card">
+        <span class="row"><strong>${item.name}</strong><span class="pill">${usageLabel(item.usage)}</span></span>
+        <p>入库 ${item.heldDays} 天。常用和偶尔不在这张名单里，入库不满 90 天的也不在。</p>
+        ${chosen ? `<p class="banner">${chosen.note}可以撤销。</p><button class="ghost" data-undo="${item.id}">撤销这次处理</button>`
+          : `<div class="chips">${IDLE_ACTIONS.map(([action, label]) => `<button class="chip${pick && pick.id === item.id && state.idlePick.action === action ? ' on' : ''}" data-pick="${item.id}:${action}">${label}</button>`).join('')}</div>`}
+      </article>`;
+    }).join('');
+    const confirm = pick ? `<p class="banner">将把${pick.name}${state.idlePick.action === 'keep' ? '保留，状态不变，备注写上「复盘：今天 保留」' : `标成${IDLE_ACTIONS.find(row => row[0] === state.idlePick.action)[1]}，状态改为已处理`}。还没写入。</p>` : '';
     return `
       <header class="top"><p class="eyebrow">${summary.name}</p><h1>这次盘完了</h1><p class="sub">下次巡检：${summary.interval} 天后。没有推送。</p></header>
       <div class="scroll"><div class="stats">
@@ -250,9 +308,12 @@ const screens = {
         <div class="stat"><b>${summary.missing}</b><span>不在，已进待查</span></div>
         <div class="stat"><b>${summary.created}</b><span>新登记</span></div>
         <div class="stat"><b>${summary.pending}</b><span>待拍照</span></div>
-      </div></div>
+      </div>
+      <h2>闲置候选</h2>
+      <div class="stack">${cards || '<p class="empty">这一格没有闲置候选。</p>'}</div>
+      ${confirm}</div>
       <div class="actions">
-        <button class="primary" data-action="findings">看待查清单</button>
+        ${pick ? '<button class="primary" data-action="confirm-idle">确认写入</button>' : '<button class="primary" data-action="findings">看待查清单</button>'}
         <button class="secondary" data-action="home">回到待巡检</button>
       </div>`;
   },
@@ -291,7 +352,7 @@ function escapeHtml(value) {
 }
 
 app.addEventListener('click', event => {
-  const node = event.target.closest('[data-action], [data-open], [data-scan], [data-mark], [data-place], [data-dest], [data-jump]');
+  const node = event.target.closest('[data-action], [data-open], [data-scan], [data-mark], [data-usage], [data-pick], [data-undo], [data-place], [data-dest], [data-jump]');
   if (!node || !app.contains(node)) return;
   if (node.dataset.open) return openLocation(node.dataset.open);
   if (node.dataset.scan) return openLocation(node.dataset.scan);
@@ -300,6 +361,18 @@ app.addEventListener('click', event => {
     return render();
   }
   if (node.dataset.mark) return setMark(node.dataset.mark);
+  if (node.dataset.usage) return setUsage(node.dataset.usage);
+  if (node.dataset.pick) {
+    const [id, action] = node.dataset.pick.split(':');
+    state.idlePick = { id, action };
+    return render();
+  }
+  if (node.dataset.undo) {
+    const row = state.summary && state.summary.idle.find(item => item.id === node.dataset.undo);
+    if (row) row.decision = null;
+    state.idlePick = null;
+    return render();
+  }
   if (node.dataset.place) {
     state.placeId = Number(node.dataset.place);
     state.placed = null;
@@ -320,6 +393,7 @@ app.addEventListener('click', event => {
   else if (action === 'shoot') return shoot();
   else if (action === 'add-extra') return addExtra();
   else if (action === 'submit') return submitAudit();
+  else if (action === 'confirm-idle') return confirmIdle();
   else if (action === 'confirm-place') return confirmPlace();
   render();
 });

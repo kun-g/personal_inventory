@@ -173,7 +173,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
           quantity REAL, precision TEXT NOT NULL CHECK(precision IN ('exact','estimate','unknown')),
           unit TEXT NOT NULL, category TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
           condition TEXT NOT NULL DEFAULT 'untested', identity TEXT NOT NULL DEFAULT 'pending',
-          notes TEXT NOT NULL DEFAULT '', photos TEXT NOT NULL DEFAULT '[]',
+          notes TEXT NOT NULL DEFAULT '', photos TEXT NOT NULL DEFAULT '[]', usage_frequency TEXT,
           source TEXT UNIQUE, original TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
           version INTEGER NOT NULL DEFAULT 1,
           CHECK(quantity IS NULL OR quantity>=0),
@@ -353,11 +353,19 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         unit = text(b.get('unit', '件'), 20)
         if not unit:
             abort(400, '请填写单位')
-        return dict(name=text(b.get('name', ''), 150) or '待识别物品', location_id=location,
-                    quantity=quantity, precision=precision, unit=unit,
-                    category=text(b.get('category', ''), 80), model=text(b.get('model', ''), 150),
-                    condition=condition, identity=identity, notes=text(b.get('notes', ''), 5000),
-                    photos=json.dumps(photos))
+        fields = dict(name=text(b.get('name', ''), 150) or '待识别物品', location_id=location,
+                      quantity=quantity, precision=precision, unit=unit,
+                      category=text(b.get('category', ''), 80), model=text(b.get('model', ''), 150),
+                      condition=condition, identity=identity, notes=text(b.get('notes', ''), 5000),
+                      photos=json.dumps(photos))
+        # Absent key leaves the column alone, so older clients do not clear a frequency.
+        if 'usage_frequency' in b:
+            from location_audits import usage_code
+            try:
+                fields['usage_frequency'] = usage_code(b.get('usage_frequency'))
+            except ValueError:
+                abort(400, '使用频率无效')
+        return fields
 
     @app.post('/api/items')
     def create_item():

@@ -4,6 +4,9 @@ Callers do not pass a version or an interval. The write compares the submitted i
 ids with the rows still expected at this location, and a mismatch returns the current
 ids. Missing items stay in place; "待查" is an open finding, not a condition or a deletion.
 An extra becomes an item only when it already has a user photo.
+A line may also record usage frequency. That is one item column, written through the
+same item transaction when the value changes. Idle candidates are listed after the
+audit; disposing one is a later, confirmed write. There is no last-used timestamp.
 
 Receipts follow ADR-0002: kind is ``location_audit.*``, and the v2 hash covers only
 the declared command fields (not ``operation_id``). PR #22's ``inventory.operations.apply``
@@ -20,11 +23,20 @@ from flask import abort, jsonify
 from locations import SYSTEM_TYPES
 from operation_receipts import replay
 
-LINE_FIELDS = {'item_id', 'result', 'note'}
+LINE_FIELDS = {'item_id', 'result', 'note', 'usage'}
 EXTRA_FIELDS = {'name', 'note', 'photos', 'observation_id'}
 RECORD_FIELDS = {'operation_id', 'reason', 'lines', 'extras'}
 REVERT_FIELDS = {'operation_id', 'reason'}
 PLACE_FIELDS = {'operation_id', 'reason', 'location_id'}
+IDLE_FIELDS = {'operation_id', 'reason', 'item_id', 'location_id', 'action'}
+USAGE_LABELS = {'often': '常用', 'sometimes': '偶尔', 'rare': '很少', 'unused': '没用过'}
+USAGE_CODES = {code: code for code in USAGE_LABELS}
+USAGE_CODES.update({label: code for code, label in USAGE_LABELS.items()})
+IDLE_ACTIONS = {'keep': '保留', 'give': '送人', 'sell': '卖掉', 'discard': '丢弃'}
+DISPOSE_ACTIONS = {'give', 'sell', 'discard'}
+IDLE_MIN_DAYS = 90
+KEEP_PREFIX = '复盘：'
+DISPOSE_PREFIX = '处置：'
 EXCLUDED_CONDITIONS = ('disposed', 'incoming')
 DEFAULT_INTERVAL_DAYS = 90
 FREQUENT_INTERVAL_DAYS = 30
@@ -35,9 +47,41 @@ CONFIRM_HINT = '已超过 180 天仍未找到。请确认是否处理；不会�
 KIND_RECORD = 'location_audit.record'
 KIND_REVERT = 'location_audit.revert'
 KIND_PLACE = 'location_audit.place'
+KIND_IDLE = 'location_audit.idle'
 RULE = {'default_days': DEFAULT_INTERVAL_DAYS, 'frequent_days': FREQUENT_INTERVAL_DAYS,
         'frequent_threshold': FREQUENT_CHANGE_THRESHOLD, 'window_days': FREQUENT_WINDOW_DAYS,
-        'confirm_after_days': CONFIRM_AFTER_DAYS}
+        'confirm_after_days': CONFIRM_AFTER_DAYS, 'idle_min_days': IDLE_MIN_DAYS}
+
+
+def usage_code(value):
+    """Stored frequency code. None means the caller did not record one."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in USAGE_CODES:
+        raise ValueError('使用频率无效')
+    return USAGE_CODES[value]
+
+
+def usage_label(code):
+    return USAGE_LABELS.get(code)
+
+
+def note_with(notes, prefix, line):
+    """Replace one class of review line and keep every other line of the note."""
+    rows = (notes or '').splitlines()
+    replaced, kept = False, []
+    for row in rows:
+        if row.startswith(prefix):
+            if not replaced:
+                kept.append(line)
+                replaced = True
+            continue
+        kept.append(row)
+    if not replaced:
+        if kept and kept[-1] == '':
+            kept.pop()
+        kept.append(line)
+    return '\n'.join(kept).strip('\n')
 
 
 def digest_of(canonical):
@@ -108,11 +152,18 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                 id INTEGER PRIMARY KEY, audit_id TEXT NOT NULL, location_id TEXT NOT NULL,
                 kind TEXT NOT NULL, item_id TEXT, observation_id TEXT, name TEXT NOT NULL,
                 note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, resolved_by TEXT,
-                created_at TEXT NOT NULL)''')
+                created_at TEXT NOT NULL, usage_before TEXT, usage_after TEXT)''')
             conn.execute('''CREATE INDEX IF NOT EXISTS location_audits_loc
                 ON location_audits(location_id, status, completed_at)''')
             conn.execute('''CREATE INDEX IF NOT EXISTS location_audit_lines_open
                 ON location_audit_lines(location_id, status, kind)''')
+            item_columns = {row['name'] for row in conn.execute('PRAGMA table_info(items)')}
+            if 'usage_frequency' not in item_columns:
+                conn.execute('ALTER TABLE items ADD COLUMN usage_frequency TEXT')
+            line_columns = {row['name'] for row in conn.execute('PRAGMA table_info(location_audit_lines)')}
+            for name in ('usage_before', 'usage_after'):
+                if name not in line_columns:
+                    conn.execute(f'ALTER TABLE location_audit_lines ADD COLUMN {name} TEXT')
 
     def location_row(conn, loc_id):
         row = conn.execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone()
@@ -158,11 +209,13 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                 'counts': counts_of(audit)}
 
     def insert_line(conn, audit_id, loc_id, kind, name, status, stamp, item_id=None,
-                    observation_id=None, note='', resolved_by=None):
+                    observation_id=None, note='', resolved_by=None, usage_before=None, usage_after=None):
         return conn.execute('''INSERT INTO location_audit_lines
-            (audit_id,location_id,kind,item_id,observation_id,name,note,status,resolved_by,created_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?)''',
-            (audit_id, loc_id, kind, item_id, observation_id, name, note, status, resolved_by, stamp)).lastrowid
+            (audit_id,location_id,kind,item_id,observation_id,name,note,status,resolved_by,created_at,
+             usage_before,usage_after)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (audit_id, loc_id, kind, item_id, observation_id, name, note, status, resolved_by, stamp,
+             usage_before, usage_after)).lastrowid
 
     def close_open(conn, where, params, resolved_by):
         rows = conn.execute(f'SELECT id FROM location_audit_lines WHERE {where}', params).fetchall()
@@ -195,6 +248,52 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                         path=lineage(conn, dict(location)) if location else [],
                         current_location_name=current_name['name'] if current_name else None)
         return body
+
+    def held_days(created_at, stamp):
+        return (datetime.fromisoformat(stamp) - datetime.fromisoformat(created_at)).days
+
+    def open_missing_ids(conn, loc_id):
+        rows = conn.execute(
+            '''SELECT item_id FROM location_audit_lines
+               WHERE location_id=? AND kind='missing' AND status='open' ''', (loc_id,)).fetchall()
+        return {row['item_id'] for row in rows}
+
+    def idle_of(item, stamp, missing_ids):
+        """Present, rarely used, and already in inventory for one default cycle."""
+        if item['id'] in missing_ids or item['condition'] in EXCLUDED_CONDITIONS:
+            return None
+        usage = item.get('usage_frequency')
+        if usage not in ('rare', 'unused'):
+            return None
+        days = held_days(item['created_at'], stamp)
+        if days < IDLE_MIN_DAYS:
+            return None
+        return {'item_id': item['id'], 'name': item['name'], 'usage': usage,
+                'usage_label': usage_label(usage), 'held_days': days, 'created_at': item['created_at'],
+                'actions': [{'action': action, 'label': label} for action, label in IDLE_ACTIONS.items()]}
+
+    def idle_candidates(conn, loc_id, stamp):
+        missing_ids = open_missing_ids(conn, loc_id)
+        return [row for item in expected_items(conn, loc_id)
+                if (row := idle_of(item, stamp, missing_ids))]
+
+    def item_payload(item, operation_id, reason, **changes):
+        from app import text
+        payload = {'id': item['id'], 'operation_id': operation_id, 'version': item['version'],
+                   'reason': text(reason, 250), 'name': item['name'], 'location_id': item['location_id'],
+                   'quantity': item['quantity'], 'precision': item['precision'], 'unit': item['unit'],
+                   'category': item['category'], 'model': item['model'], 'condition': item['condition'],
+                   'identity': item['identity'], 'notes': item['notes'], 'photos': item['photos'],
+                   'usage_frequency': item.get('usage_frequency')}
+        payload.update(changes)
+        return payload
+
+    def write_item(conn, item, operation_id, reason, **changes):
+        payload = item_payload(item, operation_id, reason, **changes)
+        updated = transaction_item(conn, payload, validate_item(payload), True, manage_transaction=False)
+        history_id = conn.execute(
+            'SELECT id FROM history WHERE item_id=? ORDER BY id DESC LIMIT 1', (item['id'],)).fetchone()['id']
+        return updated, history_id
 
     @app.get('/api/locations/<loc_id>/audit')
     def location_audit_plan(loc_id):
@@ -248,8 +347,11 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                                   'precision': item['precision'], 'unit': item['unit'],
                                   'identity': item['identity'], 'condition': item['condition'],
                                   'photo_count': len(item['photos']),
+                                  'usage': item.get('usage_frequency'),
+                                  'usage_label': usage_label(item.get('usage_frequency')),
                                   'open_missing': item['id'] in by_item} for item in expected],
                        open_findings=findings, children=children,
+                       idle_candidates=[] if reason else idle_candidates(conn, loc_id, stamp),
                        last_audit=audit_brief(last) if last else None, due=due, due_reason=due_reason,
                        interval_days=interval, change_count=changes, next_due_at=next_due,
                        recent=[audit_brief(row) for row in audits[:8]])
@@ -263,8 +365,15 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
             result = row.get('result')
             if result not in ('present', 'missing'):
                 fail(400, 'audit_invalid', '每件物品只能标为在或不在')
+            if 'usage' in row and row.get('usage') is not None:
+                try:
+                    usage = usage_code(row.get('usage'))
+                except ValueError:
+                    fail(400, 'audit_invalid', '使用频率只能是常用、偶尔、很少、没用过，也可以不填')
+            else:
+                usage = None
             parsed.append({'item_id': identifier(row.get('item_id')), 'result': result,
-                           'note': text(row.get('note', ''), 500)})
+                           'note': text(row.get('note', ''), 500), 'usage': usage})
         return parsed
 
     def extra_shapes(raw):
@@ -315,7 +424,9 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
             fail(400, 'audit_invalid', '多出来的物品需为列表')
         lines = line_shapes(payload['lines'])
         extras = extra_shapes(extras_raw)
-        digest = digest_of({'reason': reason, 'lines': lines, 'extras': extras})
+        canonical_lines = [{key: line[key] for key in ('item_id', 'result', 'note')} |
+                           ({'usage': line['usage']} if line['usage'] else {}) for line in lines]
+        digest = digest_of({'reason': reason, 'lines': canonical_lines, 'extras': extras})
         conn = app.db()
         with conn:
             conn.execute('BEGIN IMMEDIATE')
@@ -342,19 +453,34 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
             closed_ids = []
             for line in lines:
                 item = by_id[line['item_id']]
+                usage_before = item.get('usage_frequency')
+                usage_changed = line['usage'] is not None and line['usage'] != usage_before
+                history_id = None
+                if usage_changed:
+                    updated, history_id = write_item(
+                        conn, item, child_id(operation_id, 'usage:' + item['id']), reason,
+                        usage_frequency=line['usage'])
+                    item['version'] = updated['version']
+                    item['usage_frequency'] = line['usage']
                 if line['result'] == 'present':
                     closed_ids.extend(close_open(
                         conn, "location_id=? AND item_id=? AND kind='missing' AND status='open'",
                         (loc_id, item['id']), operation_id))
                     insert_line(conn, operation_id, loc_id, 'present', item['name'], 'closed', stamp,
-                                item_id=item['id'], note=line['note'])
+                                item_id=item['id'], note=line['note'],
+                                usage_before=usage_before if usage_changed else None,
+                                usage_after=line['usage'] if usage_changed else None)
                     present_count += 1
                 else:
                     insert_line(conn, operation_id, loc_id, 'missing', item['name'], 'open', stamp,
-                                item_id=item['id'], note=line['note'])
+                                item_id=item['id'], note=line['note'],
+                                usage_before=usage_before if usage_changed else None,
+                                usage_after=line['usage'] if usage_changed else None)
                     missing_count += 1
                 public_lines.append({'item_id': item['id'], 'name': item['name'], 'result': line['result'],
-                                     'note': line['note']})
+                                     'note': line['note'], 'usage': line['usage'],
+                                     'usage_label': usage_label(line['usage']),
+                                     'usage_changed': usage_changed, 'history_id': history_id})
             open_missing = conn.execute(
                 '''SELECT id, item_id FROM location_audit_lines
                    WHERE location_id=? AND kind='missing' AND status='open' ''', (loc_id,)).fetchall()
@@ -411,6 +537,7 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                                  'extra_created': extra_created, 'extra_pending': extra_pending,
                                  'findings_closed': len(closed_ids)},
                       'lines': public_lines, 'extras': public_extras,
+                      'idle_candidates': idle_candidates(conn, loc_id, stamp),
                       'closed_finding_ids': closed_ids, 'stale_finding_ids': stale_ids,
                       'warnings': [{'code': 'location_archived',
                                     'message': '该位置已归档。巡检仍记在这个位置上，不会因此删除或恢复归档。'}]
@@ -474,6 +601,14 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                 if not item or item['version'] != 1 or item['condition'] == 'disposed':
                     fail(409, 'audit_revert_conflict', '巡检新建的物品已被修改，请先处理后再撤销这次巡检',
                          item_id=row['item_id'])
+            usage_rows = conn.execute(
+                '''SELECT item_id, usage_before, usage_after FROM location_audit_lines
+                   WHERE audit_id=? AND usage_after IS NOT NULL ORDER BY id''', (audit_id,)).fetchall()
+            for row in usage_rows:
+                item = conn.execute('SELECT usage_frequency FROM items WHERE id=?', (row['item_id'],)).fetchone()
+                if not item or item['usage_frequency'] != row['usage_after']:
+                    fail(409, 'audit_revert_conflict', '这次记下的使用频率已被修改，请先处理后再撤销这次巡检',
+                         item_id=row['item_id'])
             reopened_rows = conn.execute(
                 '''SELECT id FROM location_audit_lines WHERE resolved_by=? AND audit_id<>? AND status='closed' ''',
                 (audit_id, audit_id)).fetchall()
@@ -481,6 +616,12 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
             for index, row in enumerate(created):
                 dispose_created(conn, row['item_id'], child_id(operation_id, f'dispose:{index}'), reason)
                 disposed.append(row['item_id'])
+            restored_usage = []
+            for index, row in enumerate(usage_rows):
+                current = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (row['item_id'],)).fetchone())
+                write_item(conn, current, child_id(operation_id, f'restore-usage:{index}'), reason,
+                           usage_frequency=row['usage_before'])
+                restored_usage.append(row['item_id'])
             if reopened_rows:
                 conn.execute(
                     '''UPDATE location_audit_lines SET status='open', resolved_by=NULL
@@ -491,6 +632,7 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                          ('reverted', stamp, audit_id))
             result = {'id': operation_id, 'audit_id': audit_id, 'location_id': loc_id, 'reverted': True,
                       'reason': reason, 'disposed_item_ids': disposed,
+                      'restored_usage_item_ids': restored_usage,
                       'reopened_finding_ids': [row['id'] for row in reopened_rows]}
             conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
                          (operation_id, KIND_REVERT, audit_id, digest, json.dumps(result), stamp))
@@ -604,4 +746,56 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                       'closed_finding_ids': closed_ids, 'reason': reason, 'warnings': warnings}
             conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
                          (operation_id, KIND_PLACE, str(finding_id), digest, json.dumps(result), stamp))
+        return jsonify(result), 201
+
+    @app.post('/api/audits/idle')
+    def decide_idle_candidate():
+        from app import identifier, text
+        payload = body()
+        if set(payload) - IDLE_FIELDS:
+            fail(400, 'audit_invalid', '请求里有无法识别的字段')
+        operation_id = identifier(payload.get('operation_id'))
+        reason = text(payload.get('reason', ''), 250)
+        if not reason:
+            fail(400, 'audit_invalid', '请填写处理原因')
+        action = payload.get('action')
+        if action not in IDLE_ACTIONS:
+            fail(400, 'audit_invalid', '处置只能是保留、送人、卖掉或丢弃')
+        item_id = identifier(payload.get('item_id'))
+        loc_id = identifier(payload.get('location_id'))
+        digest = digest_of({'action': action, 'item_id': item_id, 'location_id': loc_id, 'reason': reason})
+        conn = app.db()
+        with conn:
+            conn.execute('BEGIN IMMEDIATE')
+            previous = replay(conn, operation_id, KIND_IDLE, item_id, digest,
+                              conflict='该处理编号已用于其他内容')
+            if previous is not None:
+                return jsonify(previous)
+            location = location_row(conn, loc_id)
+            blocked = blocked_reason(location)
+            if blocked:
+                fail(400, 'audit_not_auditable', blocked)
+            row = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
+            if not row:
+                abort(404)
+            item = item_dict(row)
+            stamp = now()
+            if item['condition'] == 'disposed':
+                fail(409, 'idle_already_settled', '这件已经处理。要改去向请先撤销那次处理；系统不会自动再写一次。')
+            if item['location_id'] != loc_id or idle_of(item, stamp, open_missing_ids(conn, loc_id)) is None:
+                fail(409, 'idle_not_candidate', '这件现在不是这个位置的闲置候选。')
+            if action == 'keep':
+                notes = note_with(item['notes'], KEEP_PREFIX, f'复盘：{stamp[:10]} 保留')
+                condition = item['condition']
+            else:
+                notes = note_with(item['notes'], DISPOSE_PREFIX, f'处置：{IDLE_ACTIONS[action]}')
+                condition = 'disposed'
+            updated, history_id = write_item(
+                conn, item, child_id(operation_id, 'idle-item'), reason, notes=notes, condition=condition)
+            result = {'id': operation_id, 'item_id': item_id, 'name': item['name'],
+                      'location_id': loc_id, 'action': action, 'action_label': IDLE_ACTIONS[action],
+                      'condition': updated['condition'], 'notes': updated['notes'],
+                      'version': updated['version'], 'history_id': history_id, 'reason': reason}
+            conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
+                         (operation_id, KIND_IDLE, item_id, digest, json.dumps(result), stamp))
         return jsonify(result), 201
