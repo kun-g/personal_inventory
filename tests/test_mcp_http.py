@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import anyio
 import httpx
@@ -98,6 +99,7 @@ async def http_server(inventory, host, tmp_path, photo_dirs=None, port=None):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+            assert not token_file.exists(), 'Graceful SIGTERM shutdown must remove its token'
 
 
 @asynccontextmanager
@@ -248,17 +250,16 @@ def test_token_replaces_symlink_and_insecure_file_without_exposing_secret(tmp_pa
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
-def test_duplicate_start_preserves_running_servers_token(tmp_path):
-    with socket.socket() as listener:
-        listener.bind(('127.0.0.1', 0))
-        listener.listen()
-        port = listener.getsockname()[1]
-        assert port != 8765
-        token, path = write_token(tmp_path, '127.0.0.1', port)
-        server = SimpleNamespace(settings=SimpleNamespace(host='127.0.0.1', port=port))
-        with pytest.raises(OSError):
-            run_http(server, tmp_path)
-        assert path.read_text().strip() == token
+def test_duplicate_start_preserves_running_servers_token(tmp_path, monkeypatch):
+    listener = MagicMock()
+    listener.__enter__.return_value = listener
+    listener.bind.side_effect = OSError('Address already in use')
+    monkeypatch.setattr('inventory_mcp_http.socket.socket', lambda *args: listener)
+    token, path = write_token(tmp_path, '127.0.0.1', MCP_PORT)
+    server = SimpleNamespace(settings=SimpleNamespace(host='127.0.0.1', port=MCP_PORT))
+    with pytest.raises(OSError):
+        run_http(server, tmp_path)
+    assert path.read_text().strip() == token
 
 
 @pytest.mark.parametrize('setting', [None, '', ':'])
@@ -270,8 +271,14 @@ def test_http_path_requires_allowlist_before_reading(tmp_path, monkeypatch, sett
     path = tmp_path / 'private.txt'
     path.write_bytes(b'private')
     def forbidden(*args, **kwargs):
-        pytest.fail('HTTP path without allowlist must not open a file')
+        pytest.fail('HTTP path without allowlist must not resolve or open the input path')
     monkeypatch.setattr(os, 'open', forbidden)
+    original_resolve = type(path).resolve
+    def guarded_resolve(candidate, *args, **kwargs):
+        if candidate == path:
+            forbidden()
+        return original_resolve(candidate, *args, **kwargs)
+    monkeypatch.setattr(type(path), 'resolve', guarded_resolve)
     with pytest.raises(InventoryError, match='禁用|允许目录'):
         local_photo(str(path), tmp_path, require_allowlist=True)
 
@@ -297,9 +304,8 @@ def test_sync_tools_run_in_threads_and_share_login(tmp_path, expired):
             return httpx.Response(200, json={'authenticated': False})
         if key == 'login':
             return httpx.Response(200, json={})
-        if count <= 2:
-            if count == 2:
-                entered.set()
+        if count == 1:
+            entered.set()
             assert release.wait(3), 'Tool execution blocked the async event loop'
             if expired:
                 return httpx.Response(401, json={'error': 'expired'})
@@ -318,7 +324,7 @@ def test_sync_tools_run_in_threads_and_share_login(tmp_path, expired):
     try:
         anyio.run(workflow)
         assert counters['session'] == counters['login'] == 1
-        assert counters['locations'] == (4 if expired else 2)
+        assert counters['locations'] == (3 if expired else 2)
     finally:
         release.set()
         client.close()

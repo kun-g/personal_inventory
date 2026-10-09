@@ -85,7 +85,7 @@ def test_tool_guard_rejects_http_sources_before_body_or_existing_receipt(http_ap
     monkeypatch.setattr('inventory_mcp.os.open', opened)
     # Model a future tool forgetting its per-helper mode flag: bypass fingerprints.
     # The shared registration guard must still stop it before it can see a receipt.
-    monkeypatch.setattr('inventory_mcp.photo_arguments', lambda *args: [{'sha256': 'ignored'}])
+    monkeypatch.setattr('inventory_mcp.prepare_photos', lambda *args: [])
     arguments = {'photos': [forbidden], 'location_id': location}
     if tool == 'create_item':
         arguments['reason'] = '登记'
