@@ -26,6 +26,9 @@ def install(app):
         app.db().execute('''CREATE TABLE IF NOT EXISTS photo_jobs(
           id TEXT PRIMARY KEY, original TEXT NOT NULL, status TEXT NOT NULL,
           error TEXT, attempts INTEGER NOT NULL DEFAULT 0)''')
+        if 'origin' not in {r['name'] for r in app.db().execute('PRAGMA table_info(photo_jobs)')}:
+            # Existing uploads (including unlinked, historical and batch photos) are user photos.
+            app.db().execute("ALTER TABLE photo_jobs ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK(origin IN ('user','reference','generated'))")
         if app.config['START_WORKERS']:
             app.db().execute("UPDATE photo_jobs SET status='queued' WHERE status='running'")
         app.db().commit()
@@ -38,6 +41,32 @@ def install(app):
 
     app.photo_exists = exists
 
+    def origin(photo_id):
+        row = app.db().execute('SELECT origin FROM photo_jobs WHERE id=?', (photo_id,)).fetchone()
+        return row['origin'] if row else 'user'  # Legacy previews predate the durable queue.
+
+    def require_user_photo(photo_id):
+        if origin(photo_id) != 'user' or app.db().execute(
+                'SELECT 1 FROM showcase_candidates WHERE photo_id=? LIMIT 1', (photo_id,)).fetchone():
+            abort(400, '参考图或 AI 生成图不能用作实拍照片；请通过 /api/photos 上传实拍')
+
+    app.photo_origin = origin
+    app.require_user_photo = require_user_photo
+
+    def legacy_photo(photo_id):
+        # Missing queue metadata must not allow deleted/legacy originals to be relabelled.
+        if any(folder.glob(photo_id[:64] + '.*')):
+            return True
+        return app.db().execute('''SELECT 1 FROM (
+            SELECT photo.value FROM items, json_each(items.photos) photo
+            UNION ALL SELECT photo.value FROM batches, json_each(batches.photos) photo
+            UNION ALL SELECT photo.value FROM batches, json_each(batches.candidates) candidate,
+                json_each(candidate.value,'$.photos') photo
+            UNION ALL SELECT photo.value FROM history, json_each(history.before_json,'$.photos') photo
+            UNION ALL SELECT photo.value FROM history, json_each(history.after_json,'$.photos') photo
+            UNION ALL SELECT photo_id FROM showcase_candidates
+        ) WHERE value=? LIMIT 1''', (photo_id,)).fetchone() is not None
+
     def atomic_write(name, content):
         target = folder / name
         if not target.exists():
@@ -47,6 +76,15 @@ def install(app):
 
     @app.post('/api/photos')
     def upload():
+        return store_upload('user')
+
+    @app.post('/api/showcase/photos/<kind>')
+    def upload_showcase(kind):
+        if kind not in ('reference', 'generated'):
+            abort(400, '候选图片来源必须为 reference 或 generated')
+        return store_upload(kind)
+
+    def store_upload(photo_origin):
         file = request.files.get('photo')
         if file is None:
             abort(400, '请选择照片')
@@ -66,10 +104,17 @@ def install(app):
             abort(400, '请选择 JPEG、PNG、WebP 或 HEIC 照片')
         digest = hashlib.sha256(raw).hexdigest()
         original, photo_id = digest + '.' + ext, digest + '.preview.jpg'
-        atomic_write(original, raw)
         with app.db():
-            app.db().execute('INSERT OR IGNORE INTO photo_jobs(id,original,status) VALUES(?,?,?)',
-                (photo_id, original, 'ready' if (folder / photo_id).is_file() else 'queued'))
+            app.db().execute('BEGIN IMMEDIATE')
+            prior = app.db().execute('SELECT origin FROM photo_jobs WHERE id=?', (photo_id,)).fetchone()
+            if (prior and prior['origin'] != photo_origin) or (
+                    not prior and photo_origin != 'user' and legacy_photo(photo_id)):
+                abort(400, '照片来源已确定，不能将实拍、参考图或 AI 生成图互相转换')
+            if photo_origin == 'user':
+                require_user_photo(photo_id)
+            atomic_write(original, raw)
+            app.db().execute('INSERT OR IGNORE INTO photo_jobs(id,original,status,origin) VALUES(?,?,?,?)',
+                (photo_id, original, 'ready' if (folder / photo_id).is_file() else 'queued', photo_origin))
         wake.set()
         return jsonify(id=photo_id, original=original)
 

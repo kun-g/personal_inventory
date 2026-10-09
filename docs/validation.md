@@ -423,3 +423,14 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - 先判合并锁再占用证据；锁定行不能挤掉后续行的合法数量。生产识别、注入假识别器和旧逐图识别入口均在 `normalize_groups` 统一完成一次校验，`recognized_candidate` 直接使用验证结果；保留完整原始候选供锁定判定，发送给模型的副本不含服务端来源和锁定元数据。
 - 同步设计、需求、README、MCP 工具说明及分类 skill 第 5 节，基础提示词 590 字。新增回归覆盖全部本轮短语、正确提取、默认单位和锁定顺序；原有明确／估计／未知、保存／反馈／入库、重启和持久锁测试保留，默认数量端到端验证同时覆盖整批说明和单张讲解说明。
 - 重新获取并合并最新 `origin/main`（`60b3ec3`），结果为 Already up to date。最终 `.venv/bin/python -m pytest -q`：**552 passed**；`node --test tests/`：**28 passed**；`git diff --check` 通过。全部使用临时数据、合成照片、假识别器／假 HTTP 与随机本机端口；未连接 127.0.0.1:8765，未读写真实库存快照，未调用真实模型。
+
+
+## 2026-10-09 PR #27 第三轮：照片来源双向约束
+
+- `photo_jobs.origin` 记录不可变的 `user / reference / generated`；旧队列行迁移为 user，无队列的旧预览也按 user 处理。实拍 `/api/photos` 固定 user，新增 `/api/showcase/photos/:kind` 专用上传入口；相同内容同来源重试复用 id，不同来源拒绝，事务序列化并发上传。缺少队列元数据时，现存文件、物品、批次照片／候选和 history 前后快照中的来源仍不能被重新标记。
+- `validate_item` 统一拒绝非 user 图片和任何已有 A/C 候选照片，覆盖普通／agent 新建、编辑、撤销以及普通／agent 批次候选保存和入库；批次收集也拒绝候选来源。候选只接受与 kind 一致的专用上传，未关联上传、预览失败、未入库批次、历史关联和旧照片均不能充当 A/C。已有候选的查看和选择保留，迁移不反向把旧照片归为 reference/generated。
+- MCP 候选提交走对应专用上传入口，保留 HTTP 来源检查先于读取／摘要／回执和线程包装；stdio 的 photo_id 仍由后端验证来源匹配。README 和展示图 skill 同步新入口及来源要求。
+- 四条低成本建议已完成并有回归：完成任务只在关联物品的主分类变化时补 discovery 标记；预览未就绪／失败的任务不认领，空闲轮次无写锁；subprocess 启动的 FileNotFoundError／PermissionError 归 tool_missing，自动重试最多一次避免坏工具热循环；仅服务启动清理遗留 `.showcase-job-*` 目录，维护工厂不清理、符号链接不跟随。另验证处理期间的分类编辑即使已被另一轮消费仍会重新生成。
+- 重新获取并合并 `origin/main`（`4306212`，含 PR #25），返回 Already up to date；已有合并提交为 `e0e5598`。
+- `.venv/bin/python -m pytest -q`：**620 passed，1 skipped**；`node --test tests/`：**28 passed**；`git diff --check` 通过。新增 37 个回归覆盖两项阻塞、迁移、并发上传、MCP 两种来源、各写入路径的拒绝和事务无副作用，以及上述队列建议。
+- 本轮仅临时数据库、合成图片、假抠图器和受控 HTTP，未连接 127.0.0.1:8765，未使用 worktree 库存快照或真实云端模型；真实 Vision 用例默认跳过。

@@ -315,6 +315,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         for photo_id in photos:
             if not isinstance(photo_id, str) or len(photo_id) != 76 or not photo_id.endswith('.preview.jpg') or any(c not in '0123456789abcdef' for c in photo_id[:64]) or not app.photo_exists(photo_id):
                 abort(400, '照片尚未上传完成')
+            app.require_user_photo(photo_id)
         condition = b.get('condition', 'untested')
         identity = b.get('identity', 'pending')
         if condition not in ('untested', 'usable', 'broken', 'disposed', 'incoming') or identity not in ('pending', 'confirmed'):

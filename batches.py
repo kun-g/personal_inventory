@@ -272,6 +272,7 @@ def install(app, validate_item, item_dict, now):
         if len(note)+sum(map(len,photo_notes.values()))>NOTES_TOTAL_LIMIT:abort(400,'整批与单张说明合计最多 3000 字')
         if not app.db().execute('SELECT 1 FROM locations WHERE id=?',(loc,)).fetchone():abort(400,'请先选择存放位置')
         if any(not isinstance(p,str) or len(p)!=76 or not p.endswith('.preview.jpg') or any(c not in '0123456789abcdef' for c in p[:64]) or not app.photo_exists(p) for p in photos):abort(400,'照片尚未保存')
+        for photo_id in photos:app.require_user_photo(photo_id)
         if source is not None:
             parent=app.db().execute('SELECT * FROM items WHERE id=?',(source,)).fetchone() if isinstance(source,str) else None
             if not parent or not set(photos).issubset(json.loads(parent['photos'])):abort(400,'来源物品或照片无效')

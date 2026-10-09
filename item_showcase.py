@@ -33,6 +33,7 @@ def install(app, body, now):
             source_url TEXT, image_url TEXT, source TEXT NOT NULL, note TEXT NOT NULL,
             created_at TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS showcase_candidate_item ON showcase_candidates(item_id);
+        CREATE INDEX IF NOT EXISTS showcase_candidate_photo ON showcase_candidates(photo_id);
         CREATE TABLE IF NOT EXISTS item_showcases(
             item_id TEXT PRIMARY KEY REFERENCES items(id),
             kind TEXT NOT NULL DEFAULT 'cutout' CHECK(kind IN ('cutout','reference','generated','original')),
@@ -160,9 +161,8 @@ def install(app, body, now):
             if kind not in ('reference', 'generated'):
                 abort(400, '候选类型必须为 reference 或 generated')
             photo_id = valid_photo(payload.get('photo_id'))
-            if conn.execute('''SELECT 1 FROM items, json_each(items.photos) photo
-                               WHERE photo.value=? LIMIT 1''', (photo_id,)).fetchone():
-                abort(400, '候选图片已被物品关联为实拍；请另行上传参考图或生成图')
+            if app.photo_origin(photo_id) != kind:
+                abort(400, '候选来源不符；实拍不能作为候选，请通过专用入口上传对应的参考图或 AI 生成图')
             if kind == 'reference':
                 if payload.get('official_source') is not True:
                     abort(400, '请先核对参考图来自官方，并声明 official_source=true')

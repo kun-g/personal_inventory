@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -56,8 +57,11 @@ def vision_mask(preview, output):
     binary = cutout_tool()
     if not tool_available():
         raise ToolUnavailableError('Swift Vision 工具不可用；请按 README 编译并配置 INVENTORY_CUTOUT_TOOL')
-    result = subprocess.run([str(binary), str(preview), str(output)], capture_output=True,
-                            timeout=CUTOUT_TIMEOUT, check=True)
+    try:
+        result = subprocess.run([str(binary), str(preview), str(output)], capture_output=True,
+                                timeout=CUTOUT_TIMEOUT, check=True)
+    except (FileNotFoundError, PermissionError) as exc:
+        raise ToolUnavailableError('Swift Vision 工具无法启动') from exc
     return json.loads(result.stdout)
 
 
@@ -136,6 +140,13 @@ def install(app):
         if app.config['START_WORKERS']:
             app.db().execute("UPDATE showcase_jobs SET status='queued',started_at=NULL WHERE status='running'")
         app.db().commit()
+    if app.config['START_WORKERS']:
+        for path in folder.glob('.showcase-job-*'):
+            if path.is_dir() and not path.is_symlink():
+                try:
+                    shutil.rmtree(path)
+                except OSError:
+                    app.logger.exception('Cannot clean abandoned showcase directory')
 
     def discover(conn):
         # A shared source gets one JPEG: the oldest owner's category wins deterministically.
@@ -157,7 +168,8 @@ def install(app):
         # Legacy previews need not have a photo_jobs row. An absent/failed preview
         # stays queued and is eligible once the preview is repaired.
         return next((dict(row) for row in conn.execute(
-            "SELECT * FROM showcase_jobs WHERE status='queued' ORDER BY rowid")
+            """SELECT s.* FROM showcase_jobs s LEFT JOIN photo_jobs p ON p.id=s.photo_id
+               WHERE s.status='queued' AND (p.id IS NULL OR p.status='ready') ORDER BY s.rowid""")
             if (folder / row['photo_id']).is_file()), None)
 
     @app.after_request
@@ -177,7 +189,8 @@ def install(app):
                 AND (started_at IS NULL OR started_at<=?) LIMIT 1""", (cutoff,)).fetchone()
             cutter = app.config.get('CUTOUT_PROCESSOR', vision_mask)
             installed = cutter is vision_mask and tool_available() and conn.execute("""SELECT 1 FROM showcase_jobs
-                WHERE status='failed' AND json_extract(result,'$.error_code')='tool_missing' LIMIT 1""").fetchone()
+                WHERE status='failed' AND json_extract(result,'$.error_code')='tool_missing'
+                AND NOT coalesce(json_extract(result,'$.auto_retry'),0) LIMIT 1""").fetchone()
             if not (first_scan or dirty or expired or installed or pending(conn)):
                 return False  # Idle ticks do not take a write lock or scan the inventory.
             with conn:
@@ -188,8 +201,10 @@ def install(app):
                 conn.execute("""UPDATE showcase_jobs SET status='queued',started_at=NULL WHERE status='running'
                     AND (started_at IS NULL OR started_at<=?)""", (cutoff,))
                 if installed:
-                    conn.execute("""UPDATE showcase_jobs SET status='queued',error=NULL,result='{}' WHERE status='failed'
-                        AND json_extract(result,'$.error_code')='tool_missing'""")
+                    conn.execute("""UPDATE showcase_jobs SET status='queued',error=NULL,
+                        result=json_set(result,'$.auto_retry',json('true')) WHERE status='failed'
+                        AND json_extract(result,'$.error_code')='tool_missing'
+                        AND NOT coalesce(json_extract(result,'$.auto_retry'),0)""")
                 job = pending(conn)
                 if job:
                     job['attempts'] += 1
@@ -207,6 +222,9 @@ def install(app):
                     error = None
                 except ToolUnavailableError:
                     status, result, error = 'failed', {'error_code': 'tool_missing'}, 'Swift Vision 工具缺失；请按 README 编译，工具就绪后自动重试。'
+                    if json.loads(job['result']).get('auto_retry'):
+                        result['auto_retry'] = True
+                        error = 'Swift Vision 工具仍无法启动；请检查编译和执行权限后手动重试。'
                 except FileNotFoundError:
                     status, result, error = 'failed', {'error_code': 'file_missing'}, '展示图输入或遮罩产物缺失；请检查预览和抠图工具后重试。'
                 except Exception:
@@ -229,8 +247,12 @@ def install(app):
                             status, result, error = 'failed', {}, '展示图产物保存失败；实拍和库存已保留，可以重新抠图。'
                     conn.execute('UPDATE showcase_jobs SET status=?,result=?,error=?,started_at=NULL WHERE photo_id=?',
                                  (status, json.dumps(result), error, job['photo_id']))
-                    # A category edit during extraction needs one more discovery pass.
-                    conn.execute('INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1)')
+                    # Another worker may have consumed an edit's dirty flag while this
+                    # claim was running. Rediscover only if its winning category changed.
+                    owner = conn.execute('''SELECT i.category FROM items i, json_each(i.photos) p
+                        WHERE p.value=? ORDER BY i.created_at,i.id LIMIT 1''', (job['photo_id'],)).fetchone()
+                    if owner and background_for(owner['category']) != job['background']:
+                        conn.execute('INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1)')
         return True
 
     def available(photo_id):

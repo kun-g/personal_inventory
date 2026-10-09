@@ -339,7 +339,9 @@ class InventoryClient:
         return {'operation_id': operation_id, 'result': self.check(response).json(),
                 'replayed': response.headers.get('X-Inventory-Replayed') == 'true'}
 
-    async def upload(self, source, expected_hash=None):
+    async def upload(self, source, expected_hash=None, *, origin='user'):
+        if origin not in ('user', 'reference', 'generated'):
+            raise InventoryError('照片来源无效')
         if source.photo_id is not None:
             if self.http_mode:
                 raise InventoryError('HTTP 照片来源不接受 photo_id；请使用 base64 或 URL')
@@ -356,7 +358,8 @@ class InventoryClient:
         checked_photo(raw)
         if expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash:
             raise InventoryError('照片在读取后发生变化，请重新调用')
-        response = await anyio.to_thread.run_sync(lambda: self.request('POST', '/api/photos',
+        endpoint = '/api/photos' if origin == 'user' else '/api/showcase/photos/' + origin
+        response = await anyio.to_thread.run_sync(lambda: self.request('POST', endpoint,
             files={'photo': ('photo', raw, 'application/octet-stream')}), abandon_on_cancel=True)
         self.check(response)
         return response.json()['id']
@@ -556,7 +559,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                                       Image(data=response.content, format='jpeg').to_image_content()],
                               structuredContent=metadata)
 
-    @tool(annotations=UPLOAD, description=photo_rules + '提交展示图候选，不改变当前选择，也不修改实拍。reference 只用官方图：提供图片、图片 URL、官方页面 source_url 与来源名称 source，核对后 official_source=true。generated 仅用户明确要求生成后提交，generation_requested_by_user=true，永久标注「AI 生成」。来源下载沿用公网校验。' + RETRY)
+    @tool(annotations=UPLOAD, description=photo_rules + '提交展示图候选，通过专用入口保存 reference/generated 来源，不改变当前选择。实拍上传（含批次、历史和未关联照片）不能转成候选，候选不能用作实拍；stdio 复用 photo_id 也需类型匹配。reference 只用官方图：提供图片、图片 URL、官方页面 source_url 与来源名称 source，核对后 official_source=true。generated 仅用户明确要求生成后提交，generation_requested_by_user=true，永久标注「AI 生成」。来源下载沿用公网校验。' + RETRY)
     async def submit_showcase_candidate(item_id: str, kind: Literal['reference', 'generated'], photo: PhotoSource,
                                         reason: str, source_url: str = '', source: str = '', image_url: str = '',
                                         note: str = '', official_source: bool = False,
@@ -577,7 +580,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 receipt = await anyio.to_thread.run_sync(client.receipt, op, abandon_on_cancel=True)
                 if receipt is not None:
                     return receipt
-                photo_id = await client.upload(photo, sources[0].get('sha256'))
+                photo_id = await client.upload(photo, sources[0].get('sha256'), origin=kind)
                 return await anyio.to_thread.run_sync(lambda: client.submit(op, 'POST',
                     f'/api/items/{item_id}/showcase/candidates', {**fields, 'photo_id': photo_id}), abandon_on_cancel=True)
         except TimeoutError as error:
