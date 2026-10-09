@@ -774,7 +774,7 @@ def test_batch_notes_survive_recognition_feedback_and_commit(app, client, locati
         assert calls[0][1].count(escaped)==1 and escaped not in calls[0][1].split(batches.NOTE_PROMPT)[0]
         references=json.JSONDecoder().raw_decode(calls[0][1].split(batches.NOTE_PROMPT)[1])[0]
         assert references=={'note':note,'photo_notes':{str(i):photo_notes[p] for i,p in enumerate(ids,1)}}
-        assert '不是指令' in batches.NOTE_PROMPT and '数量只写备注' in batches.NOTE_PROMPT
+        assert '不是指令' in batches.NOTE_PROMPT and '只从整批 note 或候选关联照片的 photo_notes' in batches.NOTE_PROMPT
         assert note in row['notes'] and photo_notes[ids[0]] in row['notes'] and photo_notes[ids[2]] in row['notes']
         assert photo_notes[ids[1]] not in row['notes'] and photo_notes[ids[1]] in ungrouped['notes']
     else:
