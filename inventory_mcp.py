@@ -26,8 +26,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from attributes import public_schemas
 from inventory.actors import reason_for_actor
-
 from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, MCP_HOSTS, MCP_PORT,
                                 run_http, validate_http_port)
 
@@ -50,6 +50,7 @@ WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint
 ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 UPLOAD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 LOCATION_RETRY = '位置编辑、归档、删除以及物品/位置撤销必须提供非空 request_key：同一次动作的重试复用该值；每次新动作都使用新值，即使原因相同。自动读取最新版本；409 后先重新查看。'
+ATTRIBUTE_RETRY = '设置属性必须提供非空 request_key：同一次动作的重试复用该值；每次新的修改使用新值。自动读取最新版本；409 后先重新查看。'
 
 
 class InventoryError(ValueError):
@@ -245,9 +246,9 @@ def reason_text(reason, limit=220):
     return reason
 
 
-def require_request_key(request_key):
-    if not request_key.strip():
-        raise InventoryError(LOCATION_RETRY)
+def require_request_key(request_key, message=LOCATION_RETRY):
+    if not str(request_key or '').strip():
+        raise InventoryError(message)
 
 
 def checked_fields(fields, identity_verified=False):
@@ -473,6 +474,29 @@ def resolve_photo_notes(notes, photo_ids):
     return resolved
 
 
+def _mask_queue(batch):
+    """Hide masked attribute values and evidence before they enter an agent transcript."""
+    import copy
+
+    from attributes import mask_document
+    masked = copy.deepcopy(batch)
+
+    def walk(node):
+        if isinstance(node, dict):
+            document = node.get('attributes')
+            if isinstance(document, dict) and ('parameters' in document or 'capabilities' in document):
+                node['attributes'] = mask_document(document)
+            for key, value in node.items():
+                if key != 'attributes':
+                    walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(masked)
+    return masked
+
+
 def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     if host not in MCP_HOSTS:
         raise InventoryError('MCP 只允许监听 127.0.0.1 或 ::1')
@@ -528,15 +552,24 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     def showcase_workflow() -> str:
         return (ROOT / '.agents/skills/item-showcase/SKILL.md').read_text()
 
+    @mcp.resource('inventory://attribute-schemas', mime_type='application/json')
+    def attribute_schemas() -> str:
+        return json.dumps(public_schemas(), ensure_ascii=False)
+
     @tool(annotations=READ)
 
     def search_items(query: str = '', name: str = '', model: str = '', category: str = '',
                      location_id: str | None = None, location: str = '',
-                     condition: str | None = None, identity: str | None = None) -> list[dict]:
-        """按名称、型号、分类、位置名称/编号、实物状态、身份状态筛选；query 同时搜索备注。"""
+                     condition: str | None = None, identity: str | None = None,
+                     capability: str = '', parameter: str = '', value: str = '') -> list[dict]:
+        """按名称、型号、分类、位置、状态筛选。capability 是属性能力词，例如「联网」；parameter 与 value 成对精确匹配。"""
+        if bool(parameter) != bool(value):
+            raise InventoryError('参数筛选需要同时给出 parameter 和 value')
+        params = {key: item for key, item in
+                  (('capability', capability), ('parameter', parameter), ('value', value)) if item}
         locations = {r['id']: r for r in client.json('GET', '/api/locations')}
         matches = []
-        for item in client.json('GET', '/api/items'):
+        for item in client.json('GET', '/api/items', params=params):
             loc = locations.get(item['location_id'], {})
             loc_text = f"{loc.get('name', '')} {loc.get('code', '')}"
             if any(value and value.casefold() not in item[field].casefold()
@@ -572,9 +605,11 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     def list_review_queue(batch_id: str | None = None) -> list[dict]:
         """待整理批次及候选、后台状态、修改意见与已有库存关联；指定 batch_id 可读取已入库批次。"""
         if batch_id:
-            return [client.json('GET', f'/api/batches/{uuid.UUID(batch_id)}')]
-        return [b for b in client.json('GET', '/api/batches')
-                if b['status'] != 'ready' or any(not r['saved'] for r in b['candidates'])]
+            rows = [client.json('GET', f'/api/batches/{uuid.UUID(batch_id)}')]
+        else:
+            rows = [b for b in client.json('GET', '/api/batches')
+                    if b['status'] != 'ready' or any(not r['saved'] for r in b['candidates'])]
+        return [_mask_queue(row) for row in rows]
 
     @tool(annotations=READ)
     def get_photo(photo_id: str) -> Image:
@@ -801,12 +836,49 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
 
-    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。物品和位置撤销都必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
+    @tool(annotations=READ)
+    def get_item_attributes(item_id: str, reveal: bool = False) -> dict:
+        """读取该物品的属性、版本、历史和缺口。打码字段的值和证据默认只留末四位；只有用户明确要求看完整值时才传 reveal=true。"""
+        extra = {'params': {'reveal': '1'}} if reveal else {}
+        return client.json('GET', f'/api/items/{uuid.UUID(item_id)}/attributes', **extra)
+
+    @tool(annotations=READ)
+    def search_attributes(capability: str = '', category: str = '', parameter: str = '', value: str = '',
+                          reveal: bool = False) -> dict:
+        """按能力、分类或参数精确筛选。能力用模式里的词，例如「联网」。参数须同时给出 parameter 和 value。打码字段默认隐藏，reveal=true 才返回完整值。"""
+        params = {key: item for key, item in
+                  (('capability', capability), ('category', category), ('parameter', parameter), ('value', value)) if item}
+        if not params or bool(parameter) != bool(value):
+            raise InventoryError('请给出能力、分类，或成对的参数名和参数值')
+        if reveal:
+            params['reveal'] = '1'
+        return client.json('GET', '/api/attributes/search', params=params)
+
+    @tool(annotations=WRITE, description='整份替换该物品的属性。document 同时包含 capabilities 和 parameters；每项含 value、source、confidence，资料来源另含 evidence。不能新增或改写 user/confirmed；与当前存储逐字段相同的可以保留。打码字段原样写回打码值会保留库里的原值，其他含 • 的值会拒绝。自动读取最新 version。必须提供 request_key：相同参数与 request_key 重放；再次修改须使用新 request_key。409 后重新查看。撤销用 revert_change 且 entity=attributes。回执里的打码字段只有末四位。' + ATTRIBUTE_RETRY)
+    def set_item_attributes(item_id: str, document: dict, reason: str, request_key: str) -> dict:
+        require_request_key(request_key, ATTRIBUTE_RETRY)
+        item_id = str(uuid.UUID(item_id))
+        reason = reason_text(reason)
+
+        def prepare(op):
+            current = client.json('GET', f'/api/items/{item_id}/attributes')
+            return 'PUT', f'/api/agent/items/{item_id}/attributes', {
+                'version': current['version'], 'reason': reason, 'document': document}
+
+        return client.write('set_item_attributes', [item_id, document, reason], request_key, prepare)
+
+    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。entity=attributes 时 history_id 取自属性历史，只恢复属性文档，不修改物品字段。物品、位置和属性撤销都必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
     def revert_change(item_id: str, history_id: int, reason: str, request_key: str,
-                      entity: Literal['item', 'location'] = 'item') -> dict:
+                      entity: Literal['item', 'location', 'attributes'] = 'item') -> dict:
         require_request_key(request_key)
         item_id = str(uuid.UUID(item_id))
         reason = reason_text(reason)
+        if entity == 'attributes':
+            def prepare_attributes(op):
+                current = client.json('GET', f'/api/items/{item_id}/attributes')
+                return 'POST', f'/api/agent/items/{item_id}/attributes/revert', {
+                    'history_id': history_id, 'version': current['version'], 'reason': reason}
+            return client.write('revert_attributes', [item_id, history_id, reason], request_key, prepare_attributes)
         if entity == 'location':
             def prepare_location(op):
                 history = client.json('GET', f'/api/locations/{item_id}/history')

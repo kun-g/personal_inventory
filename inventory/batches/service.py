@@ -89,6 +89,9 @@ def validate_candidates(ctx, b, rows):
         photos=json.loads(fields['photos'])
         trusted={k:original[rid][k] for k in ('quantity_locked','quantity_evidence') if rid in original and k in original[rid]}
         trusted['quantity_locked']=quantity_locked({'photos':photos,**trusted},b)
+        # Keep the server's extraction for display. Commit does not write it onto the item.
+        if isinstance(original.get(rid, {}).get('attributes'), dict):
+            trusted['attributes']=original[rid]['attributes']
         checked.append({**fields,**trusted,'feedback_history':original.get(rid,{}).get('feedback_history',[]),'id':rid,'photos':photos,'selected':r.get('selected') is True,'saved':False})
     if not set(saved).issubset(seen):raise DomainError('invalid','已入库条目不能从批次删除')
     return checked, fields_by_id
