@@ -66,29 +66,22 @@ with tempfile.TemporaryDirectory() as temp:
             merged = client.get(f"/api/items/{item['id']}").json
             assert merged['quantity'] == 3 and len(merged['photos']) == 8
             assert merged['notes'] == '这是同一只手表的新角度'
-            page.locator('#review-existing').click()
             page.locator('[data-undo-merge]').click()
             expect(page.locator('[data-undo-merge]')).to_have_count(0)
             assert client.get(f"/api/items/{item['id']}").json['photos'] == item['photos']
-            # Reusing an existing photo remains guarded after dismissing the hint.
+            # Fully linked photos are a tagged inventory entry, with no commit control.
             current = client.get(f"/api/items/{item['id']}").json
             updated = client.put(f"/api/items/{item['id']}", headers=H, json={
                 **current, 'photos': current['photos'][:7] + batch['candidates'][0]['photos'],
                 'operation_id': uid(), 'reason': '合成已关联照片'})
             assert updated.status_code == 200, updated.json
             page.locator('#review-refresh').click()
-            page.locator('#review-all').click()
-            expect(page.locator('[data-review-open]')).to_have_count(1)
-            expect(page.locator('#batch-list')).to_contain_text('照片已关联，需核对关系')
-            page.locator('[data-review-open]').click()
-            page.locator('#review-not-same').click()
-            page.locator('#review-form button[type=submit]').click()
-            expect(page.locator('#review-detail-status')).to_contain_text('照片已关联库存')
-            assert len(client.get('/api/items').json) == 1
-            page.locator('#review-separate').click()
-            page.locator('#review-form button[type=submit]').click()
-            expect(page.locator('#review-dialog')).not_to_be_visible()
-            assert len(client.get('/api/items').json) == 2
+            expect(page.locator('[data-review-open]')).to_have_count(0)
+            expect(page.locator('#batch-list')).to_contain_text('在库')
+            expect(page.locator('[data-review-select]')).to_have_count(0)
+            page.locator('[data-existing-item]').first.click()
+            expect(page.locator('#detail-dialog')).to_be_visible()
+            page.locator('#close-detail').click()
             # Each merge must retain its own visible undo even for the same target.
             def new_batch(seed, count):
                 photo = upload(client, seed)
@@ -116,7 +109,6 @@ with tempfile.TemporaryDirectory() as temp:
                     version = client.get(f"/api/items/{item['id']}/attributes").json['version']
                     merges.append(merge_next(client, b, current, r, version))
                 page.locator('#review-refresh').click()
-                page.locator('#review-existing').click()
                 for result in merges:
                     expect(page.locator(f'[data-undo-merge="{result["merge_id"]}"]')).to_have_count(1)
                 for result in reversed(merges):
@@ -126,6 +118,6 @@ with tempfile.TemporaryDirectory() as temp:
                 assert client.get(f"/api/items/{item['id']}").json['quantity'] == original_quantity
             assert not errors, errors
             browser.close()
-            print('PASS: duplicates, 9→8 photo selection, edited candidate, same-item quantity, lost response/retry, undo, linked-photo dismiss guard, same/cross-batch sequential undo, separate item, 390px')
+            print('PASS: duplicates, 9→8 photo selection, edited candidate, same-item quantity, lost response/retry, undo, linked-photo inventory guard, same/cross-batch sequential undo, 390px')
     finally:
         server.shutdown()

@@ -1,4 +1,4 @@
-"""F7 minimal project UI, lost-response retry and 390px layout; synthetic temporary data only."""
+"""Issue #52 removes project presentation while retaining inventory guards and backend balances."""
 import os
 from pathlib import Path
 import sys
@@ -39,43 +39,22 @@ with tempfile.TemporaryDirectory() as temp:
             expect(page.locator('#view-batch')).to_be_visible()
             page.locator('nav [data-view=find]').click()
             page.locator(f'#inventory-grid [data-item="{item["id"]}"]').click()
-            expect(page.locator('#item-stock')).to_contain_text('可用：1 块 · 预留：1 块 · 项目占用：1 块')
-            expect(page.locator('#item-stock')).to_contain_text('温湿度显示器')
+            expect(page.locator('#item-stock,#view-projects,nav [data-view=projects]')).to_have_count(0)
+            balance=client.get(f'/api/items/{item["id"]}').json['availability']
+            assert (balance['available'],balance['reserved'],balance['held']) == (1,1,1)
+            page.locator('#edit-quantity').fill('0')
+            page.locator('#edit-save').click()
+            expect(page.locator('#edit-save-status')).to_contain_text('保存未完成')
+            expect(page.locator('#edit-quantity')).to_have_value('0')
+            assert client.get(f'/api/items/{item["id"]}').json['availability']==balance
             page.locator('#close-detail').click()
-            page.locator(f'#inventory-grid [data-item="{unknown["id"]}"]').click()
-            expect(page.locator('#item-stock')).to_contain_text('待确认（数量未知）')
-            expect(page.locator('#item-stock')).to_contain_text('意向')
-            page.locator('#close-detail').click()
-            page.locator('nav [data-view=projects]').click()
-            expect(page.locator('#project-list')).to_contain_text('温湿度显示器')
-            page.locator(f'[data-project="{project["id"]}"]').click()
-            expect(page.locator('#project-materials')).to_contain_text('项目占用 1 块')
-            expect(page.locator('#project-materials')).to_contain_text('意向')
-            # Server commits, then the network response disappears. Retry must reuse the operation id.
-            discarded = []
-            def lose_first_response(route):
-                if route.request.method == 'POST' and not discarded:
-                    result = route.fetch()
-                    assert result.status == 201
-                    discarded.append(True)
-                    route.abort()
-                else:
-                    route.continue_()
-            page.route('**/api/projects', lose_first_response)
-            page.locator('#project-name').fill('弱网重试项目')
-            page.locator('#project-goal').fill('验证响应丢失不重复创建')
-            page.locator('#project-create').click()
-            expect(page.locator('#project-create-status')).to_contain_text('连接中断')
-            page.locator('#project-create').click()
-            expect(page.locator('#project-create-status')).to_have_text('项目已创建')
-            expect(page.locator('#project-list')).to_contain_text('弱网重试项目')
-            assert len(client.get('/api/projects').json['projects']) == 2
+            assert len(client.get('/api/projects').json['projects']) == 1
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             for width in (390, 1365):
                 page.set_viewport_size({'width': width, 'height': 844})
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             assert not errors, errors
             browser.close()
-            print('PASS: project list/materials, detail balances/intents, lost-response retry, mobile/desktop layout')
+            print('PASS: project UI retired, backend balances preserved, reserved quantity guard, mobile/desktop layout')
     finally:
         server.shutdown()

@@ -45,7 +45,7 @@ async function refreshShowcases(){
  try{
   const response=await fetch('/api/items/showcases',{signal:AbortSignal.timeout(5000)});if(!response.ok)return;
   const next=Object.fromEntries((await response.json()).map(value=>[value.item_id,value]));
-  if(JSON.stringify(next)!==JSON.stringify(itemShowcases)){itemShowcases=next;renderItems();}
+  if(JSON.stringify(next)!==JSON.stringify(itemShowcases)){itemShowcases=next;renderItems();if($('detail-dialog').open)renderItemHero();}
  }catch{/* Optional decoration must not block inventory. */}
  finally{showcasePollBusy=false;}
 }
@@ -53,18 +53,12 @@ function renderItems(){
  $('total-count').textContent=items.length;$('pending-count').textContent=items.filter(i=>i.identity==='pending').length;
  $('recent-list').innerHTML=items.slice(0,4).map(i=>`<button class="recent" data-item="${i.id}">${itemPhoto(i,'thumb')}<div><strong>${escapeHTML(i.name)}</strong><p>${escapeHTML(pathName(i.location_id))}</p></div></button>`).join('')||'<div class="empty">从第一件开始<br>你的物品会出现在这里。</div>';
  const q=$('search').value.trim().toLowerCase(),loc=$('filter-location').value,state=$('filter-state').value;
- const found=items.filter(i=>(!q||[i.name,i.model,i.category,i.notes,pathName(i.location_id),locations.find(l=>l.id===i.location_id)?.code].join(' ').toLowerCase().includes(q))&&(!loc||i.location_id===loc)&&(state!=='pending'||i.identity==='pending')&&(state!=='usable'||(i.condition==='usable'&&i.identity==='confirmed'))&&(state!=='unlocated'||locations.find(l=>l.id===i.location_id)?.system_type==='unlocated'));
+ const found=items.filter(i=>(!q||[i.name,i.model,i.category,i.notes,pathName(i.location_id),locations.find(l=>l.id===i.location_id)?.code].join(' ').toLowerCase().includes(q))&&(!loc||InventoryUI.isWithin(locations,i.location_id,loc))&&(state!=='pending'||i.identity==='pending')&&(state!=='usable'||(i.condition==='usable'&&i.identity==='confirmed'))&&(state!=='unlocated'||locations.find(l=>l.id===i.location_id)?.system_type==='unlocated'));
  $('result-count').textContent=`共 ${found.length} 条记录`;
  $('inventory-grid').innerHTML=found.map(i=>`<button class="item-card" data-item="${i.id}">${itemPhoto(i,'item-picture')}<div class="item-content"><h3>${escapeHTML(i.name)}</h3><p>${escapeHTML(i.model||i.category||'信息待补全')}</p><p>⌑ ${escapeHTML(pathName(i.location_id))}</p><div class="card-foot"><span>${escapeHTML(quantityText(i))}</span><span class="tag">${escapeHTML(stateText(i))}</span></div></div></button>`).join('')||'<div class="empty">没有匹配的物品。<br>试试其他关键词，或去整理页登记。</div>';
  document.querySelectorAll('[data-item]').forEach(b=>b.onclick=()=>openItem(b.dataset.item));
 }
-function renderLocations(){
- $('location-list').innerHTML=locations.map(l=>`<div class="panel location-card"><div><p class="eyebrow">${escapeHTML(l.code)}</p><strong>${escapeHTML(l.name)}${l.archived?'（已归档）':''}</strong><p>${escapeHTML(pathName(l.id))}</p><p>${items.filter(i=>i.location_id===l.id).length} 条记录</p></div><div class="actions"><button class="secondary" data-browse="${l.id}">查看物品</button><button class="secondary" data-label="${l.id}">二维码</button><button class="text-button" data-manage-location="${l.id}">编辑 / 管理</button></div></div>`).join('')||'<div class="panel empty">还没有位置。<br>创建第一个盒子，开始整理。</div>';
- document.querySelectorAll('[data-browse]').forEach(b=>b.onclick=()=>{$('filter-location').value=b.dataset.browse;switchView('find');renderItems();});
- document.querySelectorAll('[data-label]').forEach(b=>b.onclick=()=>showLabel(b.dataset.label));
- document.querySelectorAll('[data-manage-location]').forEach(b=>b.onclick=()=>openLocationEditor(b.dataset.manageLocation));
-}
-function switchView(name){if(name==='projects')loadProjects();if(name==='consumables')loadConsumables();document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!=='view-'+name));document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===name));window.scrollTo({top:0,behavior:'smooth'});}
+function switchView(name){const url=new URL(location.href);url.searchParams.set('view',name);if(name!=='find')url.searchParams.delete('location');history.replaceState(null,'',url);if(name==='consumables')loadConsumables();document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!=='view-'+name));document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===name));window.scrollTo({top:0,behavior:'smooth'});}
 let categorySuggestionsPromise=null;
 const populatedCategoryLists=new WeakSet();
 async function loadCategorySuggestions(){
@@ -84,7 +78,7 @@ async function loadCategorySuggestions(){
   populatedCategoryLists.add(list);
  }
 }
-async function refresh(){[locations,items]=await Promise.all([api('/api/locations'),api('/api/items')]);locationSelectors();renderItems();renderLocations();if(db)await renderQueue();refreshShowcases();}
+async function refresh(){[locations,items]=await Promise.all([api('/api/locations'),api('/api/items')]);locationSelectors();for(const id of ['batch-location','edit-location'])enhanceLocationSelect(id);renderItems();renderLocations();if(db)await renderQueue();refreshShowcases();}
 function renderPhotos(){objectURLs.forEach(u=>URL.revokeObjectURL(u));objectURLs=draftPhotos.map(p=>URL.createObjectURL(photoBlob(p)));$('photo-preview').innerHTML=objectURLs.map((u,n)=>`<div class="photo-wrap"><img src="${u}" alt="草稿照片 ${n+1}"><button type="button" data-remove="${n}" aria-label="移除照片 ${n+1}">×</button></div>`).join('');$('photo-empty').classList.toggle('hidden',draftPhotos.length>0);document.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{draftPhotos.splice(Number(b.dataset.remove),1);renderPhotos();persistDraft();});}
 function setQuantity(prefix){const unknown=$(prefix+'precision').value==='unknown';$(prefix+'quantity').disabled=unknown;if(unknown)$(prefix+'quantity').value='';}
 function applyDraft(saved){if(!saved)return;draftID=saved.data.id;for(const f of fields)$('item-'+f).value=saved.data[f]??'';fillLocationSelector('capture-location','选择存放位置',saved.data.location_id);draftPhotos=saved.photos||[];setQuantity('item-');renderPhotos();}
@@ -126,14 +120,12 @@ async function processQueue(){if(working)return;working=true;try{
   }catch(e){q.error=e.message;q.locationRepairNeeded=e.code==='location_missing';await store('queue','readwrite',s=>s.put(q));if(q.locationRepairNeeded){try{await refresh();}catch{}}if(!serverReachable)break;}
  }
 }finally{working=false;await renderQueue();}}
-async function openItem(id){loadItemStock(id);editItem=structuredClone(items.find(i=>i.id===id));$('edit-id').value=id;for(const f of fields)$('edit-'+f).value=editItem[f]??'';$('edit-location').value=editItem.location_id;$('edit-reason').value='';setQuantity('edit-');resetEditPhotos();$('item-history').textContent='加载中';$('detail-dialog').showModal();loadCategorySuggestions();$('completion-panel').open=false;loadCompletion(id);loadRecognition(id);loadAttributes(id);resetBookLookup();try{const h=await api('/api/items/'+id+'/history');$('item-history').innerHTML=h.map(e=>{const a=JSON.parse(e.after_json),b=e.before_json?JSON.parse(e.before_json):null;return `<div class="history-entry">${escapeHTML(new Date(e.created_at).toLocaleString())}<p>${escapeHTML(e.reason)}</p><p>${b?escapeHTML(quantityText(b)+' → '):''}${escapeHTML(quantityText(a))} · ${escapeHTML(pathName(a.location_id))}</p></div>`;}).join('')||'导入记录尚无后续修改';}catch(e){$('item-history').textContent=e.message;}}
-function showLabel(id){const l=locations.find(l=>l.id===id);$('print-area').innerHTML=`<div class="label-card"><p class="eyebrow">有物 · 位置标签</p><h2>${escapeHTML(l.code)}</h2><img src="/api/locations/${l.id}/qr" alt="位置二维码"><h3>${escapeHTML(l.name)}</h3><p class="muted small">${escapeHTML(pathName(l.id))}</p><p class="muted small">手机系统相机扫码查看内容</p></div>`;$('label-dialog').showModal();}
 function showLogin(){$('login').classList.remove('hidden');$('shell').classList.add('hidden');}
-async function start(){await refresh();$('login').classList.add('hidden');$('shell').classList.remove('hidden');const saved=await store('draft','readonly',s=>s.get('active'));applyDraft(saved);const queryLoc=new URLSearchParams(location.search).get('location');if(queryLoc&&locations.some(l=>l.id===queryLoc)){$('filter-location').value=queryLoc;if(!saved?.photos?.length&&!saved?.data?.name)$('capture-location').value=queryLoc;switchView('find');renderItems();}await renderQueue();await initBatchView();if(!queryLoc)switchView('batch');processQueue().catch(e=>toast(e.message));}
+async function start(){await refresh();$('login').classList.add('hidden');$('shell').classList.remove('hidden');const saved=await store('draft','readonly',s=>s.get('active'));applyDraft(saved);const queryLoc=new URLSearchParams(location.search).get('location');if(queryLoc&&locations.some(l=>l.id===queryLoc)){$('filter-location').value=queryLoc;if(!saved?.photos?.length&&!saved?.data?.name)$('capture-location').value=queryLoc;switchView('find');renderItems();}await renderQueue();await initBatchView();if(!queryLoc){const view=new URLSearchParams(location.search).get('view');switchView(['collect','batch','find','locations','consumables'].includes(view)?view:'batch');}processQueue().catch(e=>toast(e.message));}
 $('login-form').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await api('/api/login',{method:'POST',body:{password:$('password').value}});$('password').value='';await start();}catch(err){toast(err.message);}finally{b.disabled=false;}};
 $('logout').onclick=async()=>{try{await draftChain;await api('/api/logout',{method:'POST'});showLogin();}catch(e){toast(e.message);}};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>switchView(b.dataset.view));
-$('new-location-shortcut').onclick=()=>{switchView('locations');$('location-name').focus();};$('show-all').onclick=()=>switchView('find');
+$('new-location-shortcut').onclick=()=>openNewLocation({onCreated:id=>{$('capture-location').value=id;persistDraft();}});$('show-all').onclick=()=>switchView('find');
 $('item-precision').onchange=()=>setQuantity('item-');$('edit-precision').onchange=()=>setQuantity('edit-');
 $('capture-form').addEventListener('input',()=>persistDraft());$('capture-form').addEventListener('change',()=>persistDraft());$('capture-location').onchange=()=>persistDraft();
 $('one-item').onclick=()=>{$('item-precision').value='exact';setQuantity('item-');$('item-quantity').value='1';$('item-unit').value='件';persistDraft();};
@@ -147,33 +139,6 @@ async function addPhotos(e){
 }
 $('camera-input').onchange=e=>addPhotos(e).catch(localError);$('album-input').onchange=e=>addPhotos(e).catch(localError);
 $('capture-form').onsubmit=async e=>{e.preventDefault();if(!draftPhotos.length)return toast('先拍一张照片');if(!$('capture-location').value)return toast('请先选择或创建一个位置');if($('item-precision').value!=='unknown'&&$('item-quantity').value==='')return toast('请填写数量，或选择未知');const b=$('save-item');b.disabled=true;try{await draftChain;const q={id:draftID,data:captureValue(),photos:[...draftPhotos],uploaded:[]};await new Promise((resolve,reject)=>{const tx=db.transaction(['draft','queue'],'readwrite');tx.objectStore('queue').put(q);tx.objectStore('draft').delete('active');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});resetDraft();await persistDraft();await renderQueue();toast('已加入上传队列，可以拍下一件');processQueue().catch(err=>toast(err.message));}catch(err){localError();}finally{b.disabled=false;}};
-$('location-form').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const l=await api('/api/locations',{method:'POST',body:{id:locationCreateID,name:$('location-name').value,code:$('location-code').value,parent_id:$('parent-location').value||null}});locationCreateID=uid();await refresh();$('capture-location').value=l.id;$('location-name').value='';$('location-code').value='';await persistDraft();switchView('collect');await initBatchView();$('batch-location').value=l.id;clearBatchConflict();batchUpload.location_id=l.id;await persistBatchUpload();toast('位置已创建，可以开始收集');}catch(err){toast(err.message);}finally{b.disabled=false;}};
-$('edit-form').onsubmit=async e=>{
- e.preventDefault();if(editPhotosBusy)return;
- if(!$('edit-form').checkValidity()){
-  const invalid=$('edit-form').querySelector(':invalid');
-  editFeedback('尚未保存：'+(invalid?.closest('label')?.firstChild?.textContent?.trim()||'表单')+'需要检查。'+(invalid?.validationMessage||''),'error');
-  invalid?.focus();return;
- }
- lockPhotoEditor(true);editFeedback('正在准备保存…','busy');
- try{
-  const payload={id:editItem.id,version:editItem.version,location_id:$('edit-location').value,reason:$('edit-reason').value};
-  for(const f of fields)payload[f]=$('edit-'+f).value;
-  if(payload.precision!=='unknown'&&payload.quantity==='')throw new Error('请填写数量');
-  payload.quantity=payload.precision==='unknown'?null:Number(payload.quantity);
-  payload.photos=await uploadEditPhotos();
-  const signature=JSON.stringify(payload);
-  if(editItem.editSignature!==signature){editItem.editOperation=uid();editItem.editSignature=signature;}
-  payload.operation_id=editItem.editOperation;
-  editFeedback('照片上传完成，正在保存物品信息…','busy');
-  const saved=await api('/api/items/'+editItem.id,{method:'PUT',body:payload});
-  if($('completion-panel').open){
-   const categoryChanged=editItem.category!==saved.category;editItem=saved;resetEditPhotos();
-   await refresh();loadCompletion(saved.id);loadRecognition(saved.id);if(categoryChanged)loadAttributes(saved.id);
-  }else{$('detail-dialog').close();await refresh();}
-  toast('修改已保存');
- }catch(err){editFeedback('保存未完成：'+err.message+'。新增照片仍保留在当前表单，请勿刷新或关闭页面。','error');}finally{lockPhotoEditor(false);}
-};
 $('close-detail').onclick=()=>$('detail-dialog').close();$('close-label').onclick=()=>$('label-dialog').close();$('print-label').onclick=()=>window.print();
 for(const id of ['search','filter-location','filter-state'])$(id).addEventListener('input',renderItems);
 $('retry-all').onclick=()=>processQueue().catch(e=>toast(e.message));
