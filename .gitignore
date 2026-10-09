@@ -7,6 +7,10 @@ artifacts/
 .venv
 .inventory.env
 .inventory.secrets.env
+mcp-http-*.token
+.mcp-token-*
 
 # Local orchestration state
 .orchestration/
+# Compiled local Vision helper
+scripts/cutout/bin/

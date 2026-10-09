@@ -2,7 +2,6 @@
 import argparse
 import io
 import json
-import math
 import os
 from pathlib import Path
 import secrets
@@ -20,6 +19,8 @@ from inventory.items import service as items_service
 from inventory.items import item_dict
 from inventory.values import identifier, now, text
 from operation_receipts import REPLAY_HEADER, mark_replayed
+from quantities import quantity_value
+
 from PIL import Image
 import qrcode
 from pillow_heif import register_heif_opener
@@ -38,7 +39,17 @@ def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次�
                                           on_replay=mark_replayed)
 
 
-def create_app(data_dir=None, password=None, testing=False):
+def require_location(conn, location_id):
+    if not conn.execute('SELECT 1 FROM locations WHERE id=?', (location_id,)).fetchone():
+        response = jsonify(error='请选择有效的存放位置', code='location_missing')
+        response.status_code = 400
+        abort(response)
+
+
+
+
+
+def create_app(data_dir=None, password=None, testing=False, *, start_workers=False):
     app = Flask(__name__, static_folder=str(ROOT / 'static'), static_url_path='/static')
     data = Path(data_dir or os.environ.get('INVENTORY_DATA', ROOT / 'data')).resolve()
     data.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -53,7 +64,7 @@ def create_app(data_dir=None, password=None, testing=False):
             password_file.write_text(secrets.token_urlsafe(12))
             password_file.chmod(0o600)
         password = password_file.read_text().strip()
-    app.config.update(SECRET_KEY=secret_file.read_text(), TESTING=testing,
+    app.config.update(SECRET_KEY=secret_file.read_text(), TESTING=testing, START_WORKERS=start_workers,
                       MAX_CONTENT_LENGTH=35 * 1024 * 1024, SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SAMESITE='Strict', SESSION_COOKIE_SECURE=os.environ.get('INVENTORY_HTTPS') == '1',
                       DATA_DIR=data, PASSWORD_HASH=generate_password_hash(password),
@@ -175,6 +186,9 @@ def create_app(data_dir=None, password=None, testing=False):
             abort(400, '需要 JSON 对象')
         return value
 
+    from locations import install as install_locations, SYSTEM_TYPES
+    install_locations(app, body, identifier, text, now)
+
     @app.get('/api/categories')
     def categories():
         return jsonify(category_table())
@@ -188,6 +202,8 @@ def create_app(data_dir=None, password=None, testing=False):
     def create_location():
         b = body()
         loc_id = identifier(b.get('id'))
+        if loc_id in SYSTEM_TYPES:
+            abort(400, '系统位置编号保留，不能用于新建位置')
         name = text(b.get('name', ''), 80)
         code = text(b.get('code', ''), 30).upper()
         parent = b.get('parent_id') or None
@@ -195,16 +211,21 @@ def create_app(data_dir=None, password=None, testing=False):
             abort(400, '请填写位置名称和短编号')
         if parent:
             parent = identifier(parent)
-            if not db().execute('SELECT 1 FROM locations WHERE id=?', (parent,)).fetchone():
-                abort(400, '上级位置不存在')
-        existing = db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone()
-        if existing:
-            if (existing['name'], existing['code'], existing['parent_id']) != (name, code, parent):
-                abort(409, '位置编号已用于其他记录')
-            return jsonify(dict(existing))
         with db():
-            db().execute('INSERT INTO locations VALUES(?,?,?,?,?)', (loc_id, code, name, parent, now()))
-        return jsonify(dict(db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())), 201
+            db().execute('BEGIN IMMEDIATE')
+            if parent and not db().execute('SELECT 1 FROM locations WHERE id=?', (parent,)).fetchone():
+                abort(400, '上级位置不存在')
+            existing = db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone()
+            if existing:
+                if (existing['name'], existing['code'], existing['parent_id']) != (name, code, parent):
+                    abort(409, '位置编号已用于其他记录')
+                return jsonify(dict(existing))
+            if db().execute('SELECT 1 FROM location_history WHERE location_id=?', (loc_id,)).fetchone():
+                abort(409, '该位置曾被删除，请通过变更历史恢复或使用新编号')
+            db().execute('INSERT INTO locations(id,code,name,parent_id,created_at,is_system,system_type) VALUES(?,?,?,?,?,?,?)',
+                         (loc_id, code, name, parent, now(), 0, None))
+            created = dict(db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())
+        return jsonify(created), 201
 
     @app.patch('/api/locations/<loc_id>')
     def rename_location(loc_id):
@@ -212,10 +233,7 @@ def create_app(data_dir=None, password=None, testing=False):
         name = text(b.get('name', ''), 80)
         if not name:
             abort(400, '位置名称不能为空')
-        with db():
-            changed = db().execute('UPDATE locations SET name=? WHERE id=?', (name, loc_id)).rowcount
-        if not changed:
-            abort(404)
+        app.rename_location(loc_id, name)
         return jsonify(ok=True)
 
     @app.get('/api/locations/<loc_id>/qr')
@@ -232,9 +250,15 @@ def create_app(data_dir=None, password=None, testing=False):
 
     @app.get('/photos/<name>')
     def photo(name):
+        requested = name
+        name = app.resolve_showcase_variant(name)
         if not (data / 'photos' / name).is_file():
-            return app.photo_placeholder(name)
-        return send_from_directory(data / 'photos', name)
+            response = app.photo_placeholder(name)
+        else:
+            response = send_from_directory(data / 'photos', name)
+        if requested != name:
+            response.headers['Cache-Control'] = 'no-store'
+        return response
 
     def validate_item(b):
         precision = b.get('precision', 'unknown')
@@ -243,22 +267,18 @@ def create_app(data_dir=None, password=None, testing=False):
         quantity = None
         if precision != 'unknown':
             try:
-                if isinstance(b.get('quantity'), bool):
-                    raise ValueError()
-                quantity = float(b['quantity'])
-                if not math.isfinite(quantity) or quantity < 0 or quantity > 1e9:
-                    raise ValueError()
+                quantity = quantity_value(b['quantity'])
             except (ValueError, TypeError, KeyError):
                 abort(400, '请填写有效的非负数量')
         location = identifier(b.get('location_id'))
-        if not db().execute('SELECT 1 FROM locations WHERE id=?', (location,)).fetchone():
-            abort(400, '请选择有效的存放位置')
+        require_location(db(), location)
         photos = b.get('photos', [])
         if not isinstance(photos, list) or len(photos) > 8:
             abort(400, '每条记录最多 8 张照片')
         for photo_id in photos:
             if not isinstance(photo_id, str) or len(photo_id) != 76 or not photo_id.endswith('.preview.jpg') or any(c not in '0123456789abcdef' for c in photo_id[:64]) or not app.photo_exists(photo_id):
                 abort(400, '照片尚未上传完成')
+            app.require_user_photo(photo_id)
         condition = b.get('condition', 'untested')
         identity = b.get('identity', 'pending')
         if condition not in ('untested', 'usable', 'broken', 'disposed', 'incoming') or identity not in ('pending', 'confirmed'):
@@ -304,6 +324,10 @@ def create_app(data_dir=None, password=None, testing=False):
     install_batches(app, validate_item, item_dict, now)
     from agent_api import install as install_agent_api
     install_agent_api(app, transaction_item, validate_item, item_dict, body, now)
+    from showcase_processing import install as install_showcase_processing
+    install_showcase_processing(app)
+    from item_showcase import install as install_item_showcase
+    install_item_showcase(app, body, now)
     return app
 
 
@@ -319,7 +343,7 @@ if __name__ == '__main__':
         from dev_reload import supervise
         supervise([sys.executable, str(Path(__file__).resolve()), '--host', args.host, '--port', str(args.port)], Path(__file__).resolve().parent)
         raise SystemExit(0)
-    app = create_app()
+    app = create_app(start_workers=True)
     print(f'Inventory: http://{args.host}:{args.port}', flush=True)
     print(f'访问口令文件: {app.config["DATA_DIR"] / "access-code.txt"}', flush=True)
     serve(app, host=args.host, port=args.port, threads=6)

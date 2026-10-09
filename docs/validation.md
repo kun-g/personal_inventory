@@ -334,3 +334,139 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `node --test tests/`：28 passed。
 - `.venv/bin/python tests/browser_batch.py`、`.venv/bin/python tests/browser_smoke.py` 均通过。二维码等待保留同时检查加载完成和有效图片宽度的条件。
 - `git diff --check` 通过。测试仅使用临时数据、合成图片、假 HTTP 响应和随机本机端口；未连接真实库存 8765，未调用实时模型。PR #7 保持未合并。
+
+## 2026-10-09 Issue #18 展示图后台、MCP 与 skill
+
+依据 #18 最后「用户决定」和 #8 的空洞反馈实现。实拍预览经已编译的 Swift Vision 导出完整遮罩，再填补封闭空洞，生成透明 WebP 与按分类合成 JPEG；持久任务在预览就绪后运行、重启恢复、手动重试，未检出主体记 fallback，工具不可用或失败不影响库存。新增物品选择与候选接口保持旧 API / 物品版本 / history 不变；A 需官方来源声明，C 永久「AI 生成」，两者仅候选且采用需明确用户确认。MCP 提供候选查询、JPEG 看图、提交、选择、重新抠图，并公开 `inventory://showcase` skill；卡片使用透明图与 CSS 背景，详情候选界面仍留给前端重做。
+
+- `.venv/bin/python -m pytest -q`：324 passed，1 skipped（默认不跑真实 Vision）。新增测试用假抠图器覆盖封闭空洞与外边缘、透明 WebP/JPEG、预览依赖、失败/空主体/工具缺失回退、重启与重试回执、并发认领、来源与确认校验、版本冲突、跨物品候选拒绝、永久生成标记、共享照片背景及 HTTP MCP 全流程。worker 的数据库错误恢复也纳入既有回归。
+- `node --test tests/`：28 passed。
+- Swift 本机编译成功；`INVENTORY_TEST_VISION=1 .venv/bin/python -m pytest tests/test_showcase.py -k real_vision -q`：1 passed，仅处理临时合成图片。
+- `tests/browser_smoke.py` 与 `tests/browser_batch.py` 均退出 0；前者确认手机上传、恢复、重试、编辑和二维码，后者覆盖收集与核对流程。
+- 另在临时数据库和随机端口验证 390px 卡片：深色与暖色 CSS 抠图、空主体回退实拍、MCP/API 采用 C 后出现「AI 生成」标记、无横向溢出和 JS 错误。截图和辅助脚本位于被忽略的 `artifacts/showcase-cards.png` 与 `artifacts/showcase_cards_check.py`。
+- `git diff --check` 通过。只使用临时数据、合成图片和假的云端响应；未连接 127.0.0.1:8765，未读取或修改真实库存，未调用云端模型。编译产物在被忽略的 `scripts/cutout/bin/`。
+
+限制：本轮使用 Vision 加封闭空洞修补，没有加入新的半透明抠图模型；透明边缘和多件套件仍需人工检查，可使用原图或重试。共享实拍只生成一个 JPEG，以最早关联物品的分类为准，CSS 按每件物品的分类呈现；来源是否官方由提交者核对，服务端保存声明及 URL，不自动认证站点归属。
+
+## 2026-10-09 Issue #20：说明数量写入候选
+
+- `batches.py` 的附加说明提示词允许提取用户给出的明确数量和带具体数值的估计，返回 `quantity`、`precision`、`unit`、`quantity_quote`；保持照片计数、型号规格、袋内数量和整批总数的边界。基础提示词 598 字，完整分类表仍来自 `taxonomy.json`。
+- 新识别与重新整理共用候选生成和校验：数量必须是 0–1e9 的有限 JSON 数字，精度为 exact/estimate，单位有效且出现在原话中；原话必须逐字存在于整批说明或该候选关联照片的说明。无效数量保留为未知，身份建议和说明原文仍可核对。后端写入「数量来自说明」及原话，完整来源说明与引文优先保留，必要时缩短模型备注以符合 5000 字限制。
+- 合并多个旧候选来源时数量重置未知；核对入库才创建库存，候选仍默认未勾选、身份待确认。单件库存识别与手动整理不自动提取数量。
+- 协调者确认「几十个」「一些」没有单一数值时保持 unknown，不选区间中点或任意数值；已同步 Issue #20 规则、skill 第 5 节、README、需求文档与 MCP 工具说明。视频脚本不在当前 main 中，不跨分支改 PR #12；后续脚本把每段讲解转写传入 `photo_notes` 即复用此路径。
+- 回归覆盖明确数、中文数、估计数、零、小数、无数量、可视计数但未说明、非法值/原话、单位不符、其他照片说明串用、重新整理、合并重置、长原话与入库保存。全部使用临时数据目录、合成图片与假识别器/假 HTTP；未读取或写入 worktree 的真实库存快照，未连接 `127.0.0.1:8765`，未调用云端模型。自然语言数量含义及实物归属仍由模型提取，入库前由用户核对。
+- `.venv/bin/python -m pytest -q`：355 passed；`node --test tests/`：28 passed；`git diff --check` 通过。
+
+## 2026-10-09 PR #25 第一轮评审修复
+
+- 数量校验移入服务端解析：`quantities.py` 支持阿拉伯整数、小数、两、十和百等常见中文整数，引文须只有一个具体数值并等于模型值。数值必须保持原文完整边界，「130 个」不能截取成「30 个」；含糊表达及不支持的数词、单位保留未知。
+- 精度同时核对引文和所在原句中的估计词，不能省去「大概／大约／约／左右」后改成 exact。单位必须紧跟数值且为计件单位；金额、长度、容量、尺寸不作为件数，另有明确「3 根」等件数时可单独引用。新增拒绝测试覆盖两路评审列出的全部错误案例。
+- 每条已采用引文保存服务端生成的引文／原句占用记录。同句不同长度的引文或不同候选重复引用，只允许首条生效；拆分和只重新整理后续候选也不能绕过仍被其他候选占用的说明。
+- 多候选合并或多张各有说明的照片产生持久 `quantity_locked` 状态；网页保存、照片编辑、重启和后续仅保留一张照片的连续重新整理都不能清除。该状态仅限制自动识别，手动核对数量仍可保存。模型和客户端传入的合并标记、引文占用记录均不受信任。
+- `normalize_groups` 丢弃原始数量字段，只有通过 `quantity_from_notes` 的结果才能通过边界；假识别器也走同一校验。来源元数据不会随候选重新发送到说明边界外；完整用户说明仍仅在既有说明数据块中发送。
+- 两条建议一并完成：转义模型备注中的「数量来自说明／讲解」标记；识别与 `validate_item` 共用有限、非负、最大 1e9 的数量校验。同步 skill 第 5 节、README、需求说明。
+- 修复后的 `.venv/bin/python -m pytest -q`：412 passed；`node --test tests/`：28 passed；`git diff --check` 通过。全部使用临时数据、合成图片与假识别器／假 HTTP，未连接 127.0.0.1:8765，未读写真实库存快照，未调用云端模型。
+
+## 2026-10-09 Issue #4 M2：本机 Streamable HTTP
+
+`inventory_mcp.py` 新增 `--transport streamable-http`，默认仍为 stdio。HTTP 默认监听 `127.0.0.1:8766/mcp`，也支持显式 `::1`；其他监听地址启动前拒绝，MCP 端口与库存后端端口分开。复用 SDK 的 Host/Origin 校验，限定为实际监听地址与端口。README 补齐 Claude Code、Codex 和 Orca 终端的注册、IPv6 URL 与仅本机信任边界；本轮不涉及 OAuth、隧道或公网部署。
+
+- `.venv/bin/python -m pytest -q tests/test_mcp_http.py`：12 passed，IPv4/IPv6 均实际执行，无跳过。官方 HTTP 客户端连接独立 CLI 进程，验证工具与资源、只读查询、带口令后端的写入、重复调用和进程重启后的持久幂等；版本与 history 不重复增长。覆盖非本机监听地址拒绝、非法端口及 Host/Origin 拒绝，并验证 SDK 环境变量不能覆盖显式监听配置和关闭校验。
+- `.venv/bin/python -m pytest -q`：324 passed，包含既有 stdio 端到端回归。
+- `node --test tests/`：28 passed。
+- `git diff --check` 通过；CLI `--help` 已核对，客户端注册语法用本机 CLI help 核对。
+
+全部测试使用临时数据目录、合成照片与动态本机端口；未连接 `127.0.0.1:8765`，未读写 worktree 的库存快照，未调用真实模型。桌面客户端会话的手动连接未执行，协议连接由官方 MCP HTTP 客户端验证。
+
+## 2026-10-09 PR #24 第一轮修复：HTTP 认证与输入边界
+
+按协调者汇总修复 4 项必须修改，并处理 3 项附带建议，无跳过项。开工与全量测试前均获取并合并最新 `origin/main`（`6f6485a`），结果为 Already up to date。
+
+- HTTP 成功绑定后生成 256 位随机 bearer token，按监听地址和端口原子保存到数据目录中的 `0600` 文件；替换已有文件或符号链接不会读取旧目标。缺失、错误、重复 header 或上次启动的令牌均拒绝，GET/POST/DELETE 都需认证；stdio 不使用令牌。重复启动绑定失败不会覆盖运行中服务的令牌。新增 Git 忽略规则也保护自定义数据目录中的令牌文件，日志只显示路径。
+- HTTP 照片来源默认仅接受 base64 / URL；path 必须显式配置非空 `INVENTORY_PHOTO_DIRS` 并位于白名单内，校验先于读取、摘要与回执查询，符号链接按最终路径判断。HTTP 不接受 photo_id 来源；stdio 保留原来源规则。工具说明与 README 均写明差异。
+- 选择较低的明确上限：HTTP 单次 JSON 请求体总共 **32 MiB**，包含所有 base64、照片和其他参数；单张原始照片仍最多 20 MiB，大批输入需拆分。SDK 同时限制 Content-Length 与 chunked 请求，413 响应明确给出上限和分批提示；测试证明超过旧 4 MiB 上限的照片能成功入库、超过新上限的两种请求均不写入。
+- 默认 MCP 端口改为 **8760**，HTTP 启动拒绝 8765 和与后端相同的端口，包括后端隐式 80/443。README 更新 Claude Code bearer header、Codex bearer 环境变量、Orca 新终端的变量注入及重启后的令牌更新方式。
+- Host/Origin 增加带有效 session 的 POST tools/call 拒绝用例，并检查没有新位置写入；测试会话使用独立 HTTP client，超时放宽至 30 秒/流读取 60 秒。同步工具经 `anyio.to_thread` 执行，库存登录加锁并按认证代数合并并发刷新；测试覆盖首次登录与同时遇到 401 的两种竞争。
+
+验证：`.venv/bin/python -m pytest -q` **337 passed**，`node --test tests/` **28 passed**；其中 HTTP 专项 **25 passed**，IPv4/IPv6 均执行。`git diff --check` 与自定义数据目录的 token Git 忽略检查通过。所有测试使用临时数据、合成照片、受控 HTTP 响应或动态本机端口，未访问真实库存 8765、未读写 worktree 库存快照，未调用真实模型；桌面客户端手动会话仍未执行，注册参数用本机 CLI help 核对。
+
+## 2026-10-09 PR #27 第一轮评审修复
+
+先合入已包含 #24 HTTP MCP 的 `origin/main`（`60b3ec3`），合并提交 `5d26406`；`inventory_mcp.py` 保留 HTTP 安全配置、线程包装与展示图工具/资源，验证记录保留双方历史。五项必须修改全部完成：
+
+1. 展示图任务增加 `started_at` 和 120 秒租约，worker 周期回收超时 running；完成事务失败不再依赖同一次故障中的补救写入。每次处理写入独立临时目录，持事务验证 attempts 所有权后才发布，迟到的旧任务不能覆盖新产物。`create_app` 默认不启动任何后台线程，也不重置已有任务；只有服务入口显式 `start_workers=True` 才恢复和启动预览、识别、批次、展示图 worker，维护 CLI 不再干扰服务中的任务。
+2. 提交展示图候选的 `photo_arguments` 传入 HTTP 模式，在文件读取、摘要、operation_id/回执查询之前按 #24 规则拒绝 photo_id 和未授权路径。回归既覆盖读取/回执 spy，也真实创建 stdio 持久回执后验证 HTTP 同参数不能绕过来源限制。
+3. 四个新增同步工具都通过 #24 的 `@tool` 在线程执行；看图内部调用未装饰的共享查询 helper。四项工具逐个验证同步 HTTP transport 不在事件循环线程运行，受控慢请求期间异步任务仍可释放它们。
+4. HTTP 工具清单更新为 18，IPv4 / IPv6 端到端检查均通过。
+5. 候选提交事务拒绝任何物品已关联为实拍的照片，覆盖同物品和其他物品的 reference/generated 四种组合；失败不记操作回执，也不改变选择。
+
+附带完成：空闲 worker 使用只读检查，启动、输入变化和完成后才按需发现任务；物品写入与预览完成后唤醒，输入变化标记与物品写入同事务持久化。工具缺失和输入/遮罩缺失分别记录错误；工具后来可执行时，只自动重排 tool_missing 失败，其他错误仍手动重试。`get_showcase_image` 同时返回图片、类型/标签/来源/回退状态，文本与 structuredContent 均包含元数据。
+
+未采用“仅有排队/运行任务时前端才轮询”的建议：MCP 可以在后台完全空闲时改变当前展示图，停掉轮询会使已打开页面一直显示旧选择；本次保留既有可见页面轮询，完整前端重做时再结合变化通知调整。
+
+- `.venv/bin/python -m pytest -q`：**368 passed，1 skipped**，覆盖上述回归、连续数据库故障后恢复、迟到任务保护、CLI/服务初始化差异、空闲 SQL 无写入和工具安装后自动重试。
+- `node --test tests/`：**28 passed**。
+- `tests/browser_smoke.py` 与 `tests/browser_batch.py` 均退出 0；日志为 `artifacts/showcase-fix-browser-smoke.log` 和 `artifacts/showcase-fix-browser-batch.log`。
+- `INVENTORY_TEST_VISION=1 .venv/bin/python -m pytest tests/test_showcase.py -k real_vision -q`：**1 passed**，仅临时合成图；合法的未检出主体回退也允许通过，不代表真实透明物品质量验收。
+- `git diff --check` 通过；收尾 fetch 后 `origin/main` 仍为 `60b3ec3`。测试只使用临时数据、合成图片、受控响应与动态端口，未连接 127.0.0.1:8765，未调用云端模型。
+
+## 2026-10-09 PR #25 修复收尾：合入最新 main
+
+数量修复提交 `e3a90a6` 后，合入 `origin/main` 的 `60b3ec3`（PR #24）。`docs/validation.md` 保留双方追加记录；`inventory_mcp.py` 的收集工具同时保留 main 的 `@tool` 包装、`photo_rules` 传输与输入约束，以及 #20 的说明数量规则，其余 HTTP 认证及传输实现沿用 main。
+
+- 合并后 `.venv/bin/python -m pytest -q`：**437 passed**；`node --test tests/`：**28 passed**；`git diff --check` 通过。
+- 测试依然只使用临时数据、合成图片、假识别器／假 HTTP 及随机本机端口，未连接真实库存 8765。本 worktree 未启动长期服务，未执行主 checkout 的服务重启。
+
+## 2026-10-09 PR #25 第三轮修改：数量边界与默认 1
+
+- 按 Issue #20 最新约定，照片收集和讲解转写完全未提实物数量时默认精确 1 件，混装单元默认 1 袋或 1 盒；金额、规格、时长、照片张数和型号数字不算实物数量。用户说过数量但含糊、为范围或否定、要求写入某数量、或模型提取校验失败时仍未知，保留说明原文；合并锁定状态优先，不能恢复为默认 1。
+- 数字只在紧跟单位时作为候选件数，避免零件、三极管、万用表、ESP32、M3 等名称被当成数量。拒绝「3、4 个／3到4个／3至4／3~4／3或4」，补全估计、将近、接近、近、可能、应该、大致、约莫、来、出头、上下；排除个月、天、年、小时、口语价格「3 块 5」、包装「3个装」、照片数量、否定及写成／记为／写为／填／写等指令式数量。
+- 估计、含糊和金额检查限于数字所在小句，按逗号、顿号、分号分隔；范围在分句前识别。「剩余3个」和「ESP32 3块，电阻两袋」可正确提取。引文证据键改为说明来源与数字位置，不同照片相同文字、同一说明不同数字位置互不冲突；同一来源位置仍不能被整批总数、拆分或后续重新整理重复使用。
+- 先判合并锁再占用证据；锁定行不能挤掉后续行的合法数量。生产识别、注入假识别器和旧逐图识别入口均在 `normalize_groups` 统一完成一次校验，`recognized_candidate` 直接使用验证结果；保留完整原始候选供锁定判定，发送给模型的副本不含服务端来源和锁定元数据。
+- 同步设计、需求、README、MCP 工具说明及分类 skill 第 5 节，基础提示词 590 字。新增回归覆盖全部本轮短语、正确提取、默认单位和锁定顺序；原有明确／估计／未知、保存／反馈／入库、重启和持久锁测试保留，默认数量端到端验证同时覆盖整批说明和单张讲解说明。
+- 重新获取并合并最新 `origin/main`（`60b3ec3`），结果为 Already up to date。最终 `.venv/bin/python -m pytest -q`：**552 passed**；`node --test tests/`：**28 passed**；`git diff --check` 通过。全部使用临时数据、合成照片、假识别器／假 HTTP 与随机本机端口；未连接 127.0.0.1:8765，未读写真实库存快照，未调用真实模型。
+
+
+## 2026-10-09 PR #27 第三轮：照片来源双向约束
+
+- `photo_jobs.origin` 记录不可变的 `user / reference / generated`；旧队列行迁移为 user，无队列的旧预览也按 user 处理。实拍 `/api/photos` 固定 user，新增 `/api/showcase/photos/:kind` 专用上传入口；相同内容同来源重试复用 id，不同来源拒绝，事务序列化并发上传。缺少队列元数据时，现存文件、物品、批次照片／候选和 history 前后快照中的来源仍不能被重新标记。
+- `validate_item` 统一拒绝非 user 图片和任何已有 A/C 候选照片，覆盖普通／agent 新建、编辑、撤销以及普通／agent 批次候选保存和入库；批次收集也拒绝候选来源。候选只接受与 kind 一致的专用上传，未关联上传、预览失败、未入库批次、历史关联和旧照片均不能充当 A/C。已有候选的查看和选择保留，迁移不反向把旧照片归为 reference/generated。
+- MCP 候选提交走对应专用上传入口，保留 HTTP 来源检查先于读取／摘要／回执和线程包装；stdio 的 photo_id 仍由后端验证来源匹配。README 和展示图 skill 同步新入口及来源要求。
+- 四条低成本建议已完成并有回归：完成任务只在关联物品的主分类变化时补 discovery 标记；预览未就绪／失败的任务不认领，空闲轮次无写锁；subprocess 启动的 FileNotFoundError／PermissionError 归 tool_missing，自动重试最多一次避免坏工具热循环；仅服务启动清理遗留 `.showcase-job-*` 目录，维护工厂不清理、符号链接不跟随。另验证处理期间的分类编辑即使已被另一轮消费仍会重新生成。
+- 重新获取并合并 `origin/main`（`4306212`，含 PR #25），返回 Already up to date；已有合并提交为 `e0e5598`。
+- `.venv/bin/python -m pytest -q`：**620 passed，1 skipped**；`node --test tests/`：**28 passed**；`git diff --check` 通过。新增 37 个回归覆盖两项阻塞、迁移、并发上传、MCP 两种来源、各写入路径的拒绝和事务无副作用，以及上述队列建议。
+- 本轮仅临时数据库、合成图片、假抠图器和受控 HTTP，未连接 127.0.0.1:8765，未使用 worktree 库存快照或真实云端模型；真实 Vision 用例默认跳过。
+
+## 2026-10-09 Issue #29：位置管理
+
+- 新增位置 PUT 编辑、archive 归档/取消归档、DELETE 空位置删除、history 和 revert；版本、环检测、唯一短编号、持久操作回执与位置历史在同一写事务内处理。旧 PATCH 仍接受仅 name 并返回 `{ok:true}`，递增版本与记录历史；二维码继续用稳定 ID。
+- 删除错误带 `code`、原因和物品/子位置/引用批次数量，检查批次位置、候选及反馈快照；两个系统位置改名改编号后仍不能删。删除保存历史快照，恢复使用原 ID、递增版本并重新检查父位置、环和短编号；原创建接口及 Obsidian 导入不能重用已删除的 ID。
+- MCP 增加 update_location、delete_location、archive_location，原因带 `[agent]`；返回 undo 参数，复用 revert_change 的 `entity=location` 撤销。原物品撤销参数与操作编号保持兼容；HTTP bearer、Host/Origin 校验和写工具标记沿用 #24。
+- 前端位置页增加管理弹窗，支持编辑、归档/取消归档和删除；版本冲突保留输入，网络失败重试复用操作编号。收集与单件新建位置选项隐藏已归档位置，已有内容、查询与草稿仍可显示。归档不递归子位置，原库存/批次 API 仍允许明确指定归档位置，以保留旧草稿和客户端兼容性。
+- 最终 `.venv/bin/python -m pytest -q`：**635 passed，1 skipped**（既有真实 Vision 可选测试）；`node --test tests/`：**28 passed**。新增测试覆盖旧库迁移、环与并发环、重复短编号、系统保护、全部删除引用、幂等并发、跨重启删除重放、版本冲突、撤销冲突和二维码不变；MCP IPv4/IPv6 实际 HTTP 流程包含新增工具与未授权拒绝。
+- `.venv/bin/python tests/browser_locations.py`、`tests/browser_smoke.py`、`tests/browser_batch.py` 均退出 0。新增 390px 位置流程验证编辑、版本冲突输入保留、归档选择器、系统删除入口隐藏、二维码、空位置删除以及服务端已提交但响应丢失后的安全重试，无 JS 错误和横向溢出。
+- 开工及收尾获取最新 `origin/main`（`90a00dd`），合并均为 Already up to date；`git diff --check` 通过。按项目标准与 Issue 清单自查完成，独立评审留给协调者安排。
+- 全部测试只用临时数据库、合成图片、受控模型响应及动态本机端口；未访问 127.0.0.1:8765，未读写 worktree 库存快照或调用真实云端模型。
+
+## 2026-10-09 PR #30 第一轮修改：历史引用、系统身份与位置恢复
+
+- 删除检查增加物品 history 的 before/after 位置引用，按历史行计数，响应 `counts.history` 与对应 reason，并提示改用归档。回归验证物品移走后旧位置不能删除、移动仍能直接撤销。
+- 系统身份仅根据两个固定 ID 返回 `system_type`，移除名称/编号推断与历史快照赋权。按协调者确认使用既有随身 ID，保留二维码；启动补建内置随身位置，普通位置占用 CARRY 时只记录迁移警告、不合并或晋升。两处系统位置禁止删除、归档和改短编号，显示名称可编辑；未定位筛选改为 system_type。
+- MCP 的位置编辑、归档、取消归档、删除、撤销必须给出非空 request_key；同一动作重试复用原键，下一次动作使用新键。测试覆盖同原因下归档/取消归档/再归档及删除/恢复/再删除/再恢复，原键仍能恢复丢失响应；前端沿用包含当前版本的操作签名。
+- 收集和单件草稿恢复时保留归档/失效位置的选项与标注，队列也保留归档位置。队列收到明确的 location_missing 后显示「改选位置后重试」，仅改位置与操作编号，本机照片、已上传照片及条目 ID 保留；网络超时不会开放可能重复入库的改选。
+- 创建位置的父检查与结果快照进入写事务；物品字段验证后、实际写入前在写锁内再次检查位置，缺失返回结构化 400。位置和物品撤销的原因后缀采用截断，合法长原因不会使撤销失败。
+- MCP 服务说明更新为空位置可物理删除，list_locations 保留 archived。create_item 和 collect_photos 选择「成功结果警告」方案：写入/回放后查询目标状态，归档时返回 warnings/location_archived；覆盖上传期间目标被归档的情况，无需新增确认参数。
+- 最终 `.venv/bin/python -m pytest -q`：**643 passed，1 skipped**；`node --test tests/`：**28 passed**。新增回归覆盖上述行为、普通位置名字/编号与旧历史标志不能晋升、迁移编号冲突、长原因、事务检查顺序与校验后并发删除；HTTP MCP IPv4/IPv6 流程均通过。
+- `tests/browser_locations.py`、`tests/browser_smoke.py`、`tests/browser_batch.py` 均退出 0；390px 位置回归覆盖系统按钮与编号保护、旧版本曾修改系统编号后仍正确筛选、普通同名位置不晋升、两种照片草稿的归档位置跨刷新恢复、队列归档标注与删除位置后改选成功，照片保持不变。
+- 已获取并合并最新 origin/main（90a00dd），结果 Already up to date；git diff --check 通过。测试全部使用临时数据、合成照片、受控响应和动态端口，无真实模型调用；只为确认既有系统身份只读查询了本 worktree 的两条位置元数据，未写 worktree 快照、未连接 127.0.0.1:8765。
+
+## 2026-10-09 PR #30 第三轮：位置历史引用、系统初始化与 MCP 回执
+
+- 删除检查增加其他位置 location_history 的 before/after 快照中的 parent_id 引用，返回 `counts.location_history` 与结构化原因并提示归档。每条历史计一次，已删除子位置的历史仍计入；回归验证子位置从父位置移到顶层后，父位置不可删除，子位置移动仍可撤销。
+- 启动时补建固定 uuid5 ID 的未定位位置，与内置随身位置采用相同策略；POST 创建接口拒绝两个保留 ID。普通位置占用 UNLOCATED/CARRY 时仅警告，不合并或晋升。迁移使用 BEGIN IMMEDIATE；恢复旧系统位置归档状态会递增版本并写 location_history，重复启动保持版本与历史不变。
+- MCP revert_change 的物品与位置分支统一要求非空 request_key，每次新撤销使用新键，同次重试复用原键。回归覆盖同一历史、同一原因的「修改→撤销→再次修改→再次撤销」，核对实际字段、版本与历史增长；原键仍重放持久回执。
+- MCP create_item / collect_photos 写入或回放成功后，位置状态查询失败、位置缺失或耗尽剩余总时限时，返回 `warnings/location_status_unknown`「无法确认位置状态」，保留成功结果及操作回执。两工具均覆盖 HTTP 错误、连接失败、缺失位置和超时，以及再次调用不重新上传、不重复创建；正常归档警告仍保留。
+- create_location 工具说明补充重建已删除位置需新 request_key 或先撤销删除，list_locations 说明列出 archived 与 system_type；README 和设计文档同步接口行为。
+- `.venv/bin/python -m pytest -q`：**658 passed，1 skipped**（既有可选真实 Vision 测试）；`node --test tests/`：**28 passed**。本轮新增 15 个回归用例，全部通过；全量包含 MCP stdio 及 IPv4/IPv6 HTTP 流程。
+- `tests/browser_locations.py`、`tests/browser_smoke.py`、`tests/browser_batch.py` 均退出 0，系统身份、位置筛选、草稿与队列恢复等原有浏览器回归保持通过。
+- 收尾获取并合并最新 origin/main（a356fe4，新增库存助手原型 skill 与提案文档），无冲突；合并后重新运行全量 Python 与 Node 测试，git diff --check 通过。全部验证使用临时数据、合成照片、受控响应与动态端口，未连接 127.0.0.1:8765，未读写 worktree 库存快照或调用真实模型。

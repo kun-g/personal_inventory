@@ -24,25 +24,45 @@ const fields=['name','precision','quantity','unit','model','category','identity'
 function captureValue(){const b={id:draftID,operation_id:draftID,location_id:$('capture-location').value};for(const f of fields)b[f]=$('item-'+f).value;b.quantity=b.precision==='unknown'?null:Number(b.quantity);return b;}
 function persistDraft(){const snapshot={data:captureValue(),photos:[...draftPhotos]};draftChain=draftChain.catch(()=>{}).then(()=>store('draft','readwrite',s=>s.put(snapshot,'active')));draftChain.then(()=>$('draft-status').textContent='草稿已保存在本机',localError);return draftChain;}
 function pathName(id){let a=[],seen=new Set();while(id&&!seen.has(id)){seen.add(id);const l=locations.find(x=>x.id===id);if(!l)break;a.unshift(l.name);id=l.parent_id;}return a.join(' / ')||'未定位';}
-function locationOptions(emptyLabel){return (emptyLabel?`<option value="">${escapeHTML(emptyLabel)}</option>`:'')+locations.map(l=>`<option value="${l.id}">${escapeHTML(l.code+' · '+pathName(l.id))}</option>`).join('');}
-function locationSelectors(){for(const [id,label] of [['capture-location','选择存放位置'],['filter-location','全部位置'],['parent-location','顶层位置'],['edit-location','选择位置']]){const old=$(id).value;$(id).innerHTML=locationOptions(label);$(id).value=old;if(!$(id).value)$(id).value='';}}
+function locationOptions(emptyLabel,{activeOnly=false,selected=''}={}){return (emptyLabel?`<option value="">${escapeHTML(emptyLabel)}</option>`:'')+locations.filter(l=>!activeOnly||!l.archived||l.id===selected).map(l=>`<option value="${l.id}">${escapeHTML(l.code+' · '+pathName(l.id)+(l.archived?'（已归档）':''))}</option>`).join('')+(selected&&!locations.some(l=>l.id===selected)?`<option value="${escapeHTML(selected)}">原位置已删除，请改选位置</option>`:'');}
+function fillLocationSelector(id,label,selected,activeOnly=true){$(id).innerHTML=locationOptions(label,{activeOnly,selected});$(id).value=selected||'';}
+function locationSelectors(){for(const [id,label] of [['capture-location','选择存放位置'],['filter-location','全部位置'],['parent-location','顶层位置'],['edit-location','选择位置'],['batch-location','选择统一位置']]){fillLocationSelector(id,label,$(id).value,['capture-location','parent-location','batch-location'].includes(id));}}
 const quantityText=i=>i.precision==='unknown'?`数量未知 · ${i.unit}`:`${i.precision==='estimate'?'约 ':''}${i.quantity} ${i.unit}`;
 const stateText=i=>i.identity==='pending'?'待确认':({untested:'待复核',usable:'可用',broken:'损坏',disposed:'已处理',incoming:'待发货'}[i.condition]||'待复核');
-const itemPhoto=(i,cls)=>i.photos.length?`<img class="${cls}" src="/photos/${escapeHTML(i.photos[0])}" alt="${escapeHTML(i.name)}" loading="lazy">`:`<div class="${cls}">▧</div>`;
+let itemShowcases={};
+let showcasePollBusy=false;
+const itemPhoto=(i,cls)=>{
+ const choice=itemShowcases[i.id],cutout=choice?.resolved_kind==='cutout';
+ const url=choice?.url||(i.photos.length?'/photos/'+i.photos[0]:null);
+ if(!url)return `<div class="${cls}">▧</div>`;
+ if(cutout)return `<div class="${cls} showcase ${escapeHTML(choice.background)}"><img src="${escapeHTML(url)}" alt="${escapeHTML(i.name)}" loading="lazy"></div>`;
+ const label=['reference','generated'].includes(choice?.resolved_kind)?`<span class="showcase-label" title="${escapeHTML(choice.source_url||'AI 生成，可能改动物品细节')}">${escapeHTML(choice.label)}</span>`:'';
+ return `<div class="${cls} showcase-preview"><img src="${escapeHTML(url)}" alt="${escapeHTML(i.name)}" loading="lazy">${label}</div>`;
+};
+async function refreshShowcases(){
+ if(showcasePollBusy)return;
+ showcasePollBusy=true;
+ try{
+  const response=await fetch('/api/items/showcases',{signal:AbortSignal.timeout(5000)});if(!response.ok)return;
+  const next=Object.fromEntries((await response.json()).map(value=>[value.item_id,value]));
+  if(JSON.stringify(next)!==JSON.stringify(itemShowcases)){itemShowcases=next;renderItems();}
+ }catch{/* Optional decoration must not block inventory. */}
+ finally{showcasePollBusy=false;}
+}
 function renderItems(){
  $('total-count').textContent=items.length;$('pending-count').textContent=items.filter(i=>i.identity==='pending').length;
  $('recent-list').innerHTML=items.slice(0,4).map(i=>`<button class="recent" data-item="${i.id}">${itemPhoto(i,'thumb')}<div><strong>${escapeHTML(i.name)}</strong><p>${escapeHTML(pathName(i.location_id))}</p></div></button>`).join('')||'<div class="empty">从第一件开始<br>你的物品会出现在这里。</div>';
  const q=$('search').value.trim().toLowerCase(),loc=$('filter-location').value,state=$('filter-state').value;
- const found=items.filter(i=>(!q||[i.name,i.model,i.category,i.notes,pathName(i.location_id),locations.find(l=>l.id===i.location_id)?.code].join(' ').toLowerCase().includes(q))&&(!loc||i.location_id===loc)&&(state!=='pending'||i.identity==='pending')&&(state!=='usable'||(i.condition==='usable'&&i.identity==='confirmed'))&&(state!=='unlocated'||locations.find(l=>l.id===i.location_id)?.code==='UNLOCATED'));
+ const found=items.filter(i=>(!q||[i.name,i.model,i.category,i.notes,pathName(i.location_id),locations.find(l=>l.id===i.location_id)?.code].join(' ').toLowerCase().includes(q))&&(!loc||i.location_id===loc)&&(state!=='pending'||i.identity==='pending')&&(state!=='usable'||(i.condition==='usable'&&i.identity==='confirmed'))&&(state!=='unlocated'||locations.find(l=>l.id===i.location_id)?.system_type==='unlocated'));
  $('result-count').textContent=`共 ${found.length} 条记录`;
  $('inventory-grid').innerHTML=found.map(i=>`<button class="item-card" data-item="${i.id}">${itemPhoto(i,'item-picture')}<div class="item-content"><h3>${escapeHTML(i.name)}</h3><p>${escapeHTML(i.model||i.category||'信息待补全')}</p><p>⌑ ${escapeHTML(pathName(i.location_id))}</p><div class="card-foot"><span>${escapeHTML(quantityText(i))}</span><span class="tag">${escapeHTML(stateText(i))}</span></div></div></button>`).join('')||'<div class="empty">没有匹配的物品。<br>试试其他关键词，或去整理页登记。</div>';
  document.querySelectorAll('[data-item]').forEach(b=>b.onclick=()=>openItem(b.dataset.item));
 }
 function renderLocations(){
- $('location-list').innerHTML=locations.map(l=>`<div class="panel location-card"><div><p class="eyebrow">${escapeHTML(l.code)}</p><strong>${escapeHTML(l.name)}</strong><p>${escapeHTML(pathName(l.id))}</p><p>${items.filter(i=>i.location_id===l.id).length} 条记录</p></div><div class="actions"><button class="secondary" data-browse="${l.id}">查看物品</button><button class="secondary" data-label="${l.id}">二维码</button><button class="text-button" data-rename="${l.id}">改名</button></div></div>`).join('')||'<div class="panel empty">还没有位置。<br>创建第一个盒子，开始整理。</div>';
+ $('location-list').innerHTML=locations.map(l=>`<div class="panel location-card"><div><p class="eyebrow">${escapeHTML(l.code)}</p><strong>${escapeHTML(l.name)}${l.archived?'（已归档）':''}</strong><p>${escapeHTML(pathName(l.id))}</p><p>${items.filter(i=>i.location_id===l.id).length} 条记录</p></div><div class="actions"><button class="secondary" data-browse="${l.id}">查看物品</button><button class="secondary" data-label="${l.id}">二维码</button><button class="text-button" data-manage-location="${l.id}">编辑 / 管理</button></div></div>`).join('')||'<div class="panel empty">还没有位置。<br>创建第一个盒子，开始整理。</div>';
  document.querySelectorAll('[data-browse]').forEach(b=>b.onclick=()=>{$('filter-location').value=b.dataset.browse;switchView('find');renderItems();});
  document.querySelectorAll('[data-label]').forEach(b=>b.onclick=()=>showLabel(b.dataset.label));
- document.querySelectorAll('[data-rename]').forEach(b=>b.onclick=async()=>{const l=locations.find(l=>l.id===b.dataset.rename);const name=prompt('新的位置名称',l.name);if(!name?.trim())return;try{await api('/api/locations/'+l.id,{method:'PATCH',body:{name}});await refresh();}catch(e){toast(e.message);}});
+ document.querySelectorAll('[data-manage-location]').forEach(b=>b.onclick=()=>openLocationEditor(b.dataset.manageLocation));
 }
 function switchView(name){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!=='view-'+name));document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===name));window.scrollTo({top:0,behavior:'smooth'});}
 let categorySuggestionsPromise=null;
@@ -64,19 +84,34 @@ async function loadCategorySuggestions(){
   populatedCategoryLists.add(list);
  }
 }
-async function refresh(){[locations,items]=await Promise.all([api('/api/locations'),api('/api/items')]);locationSelectors();renderItems();renderLocations();}
+async function refresh(){[locations,items]=await Promise.all([api('/api/locations'),api('/api/items')]);locationSelectors();renderItems();renderLocations();if(db)await renderQueue();refreshShowcases();}
 function renderPhotos(){objectURLs.forEach(u=>URL.revokeObjectURL(u));objectURLs=draftPhotos.map(p=>URL.createObjectURL(photoBlob(p)));$('photo-preview').innerHTML=objectURLs.map((u,n)=>`<div class="photo-wrap"><img src="${u}" alt="草稿照片 ${n+1}"><button type="button" data-remove="${n}" aria-label="移除照片 ${n+1}">×</button></div>`).join('');$('photo-empty').classList.toggle('hidden',draftPhotos.length>0);document.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{draftPhotos.splice(Number(b.dataset.remove),1);renderPhotos();persistDraft();});}
 function setQuantity(prefix){const unknown=$(prefix+'precision').value==='unknown';$(prefix+'quantity').disabled=unknown;if(unknown)$(prefix+'quantity').value='';}
-function applyDraft(saved){if(!saved)return;draftID=saved.data.id;for(const f of fields)$('item-'+f).value=saved.data[f]??'';$('capture-location').value=saved.data.location_id;draftPhotos=saved.photos||[];setQuantity('item-');renderPhotos();}
+function applyDraft(saved){if(!saved)return;draftID=saved.data.id;for(const f of fields)$('item-'+f).value=saved.data[f]??'';fillLocationSelector('capture-location','选择存放位置',saved.data.location_id);draftPhotos=saved.photos||[];setQuantity('item-');renderPhotos();}
 function resetDraft(){draftID=uid();$('capture-form').reset();draftPhotos=[];setQuantity('item-');renderPhotos();$('draft-status').textContent='准备好记录下一件';}
 async function renderQueue(){
  const queue=await queueSnapshot();
  $('queue-count').textContent=queue.length;
  $('upload-status').classList.toggle('hidden',!queue.length);
- const entry=q=>`<div class="queue-item"><strong>${escapeHTML(q.data.name||'待识别物品')}</strong><p>${escapeHTML(q.error||'等待上传')}</p>${(q.repairNeeded||q.error?.includes('临时文件已失效'))?`<label class="button secondary">重拍或选择照片（至少 1 张）<input data-repair="${q.id}" type="file" accept="image/*" multiple hidden></label>`:''}</div>`;
+ const entry=q=>`<div class="queue-item"><strong>${escapeHTML(q.data.name||'待识别物品')}</strong><p>${escapeHTML(q.error||'等待上传')}</p><label>存放位置<select data-queue-location="${q.id}" ${working?'disabled':''}>${locationOptions('选择存放位置',{activeOnly:true,selected:q.data.location_id})}</select></label>${q.locationRepairNeeded?`<button class="secondary" data-repair-location="${q.id}" ${working?'disabled':''}>改选位置后重试</button>`:''}${(q.repairNeeded||q.error?.includes('临时文件已失效'))?`<label class="button secondary">重拍或选择照片（至少 1 张）<input data-repair="${q.id}" type="file" accept="image/*" multiple hidden></label>`:''}</div>`;
  $('upload-status').innerHTML=queue.length?`<strong>待上传 ${queue.length}</strong>`+queue.map(entry).join(''):'';
  $('queue-panel').classList.toggle('hidden',!queue.length);
  $('queue-list').innerHTML=queue.map(entry).join('');
+ document.querySelectorAll('[data-queue-location]').forEach(select=>{
+  select.value=queue.find(q=>q.id===select.dataset.queueLocation).data.location_id;
+  // Selection is applied only after a definitive location error, never after an ambiguous timeout.
+  select.disabled=working||!queue.find(q=>q.id===select.dataset.queueLocation).locationRepairNeeded;
+ });
+ document.querySelectorAll('[data-repair-location]').forEach(button=>button.onclick=async()=>{
+  if(working)return;
+  const selected=button.parentElement.querySelector('[data-queue-location]').value;
+  if(!locations.some(l=>l.id===selected)){toast('请选择有效的存放位置');return;}
+  const q=(await queueSnapshot()).find(q=>q.id===button.dataset.repairLocation);
+  if(!q?.locationRepairNeeded)return;
+  q.data.location_id=selected;q.data.operation_id=uid();q.locationRepairNeeded=false;q.error='';
+  try{await store('queue','readwrite',s=>s.put(q));await renderQueue();await processQueue();}
+  catch(e){toast(e.message);}
+ });
  document.querySelectorAll('[data-repair]').forEach(input=>input.onchange=async()=>{
   if(working){toast('正在上传，请稍后补选');return;}
   const files=[...input.files];if(!files.length)return;
@@ -88,7 +123,7 @@ async function processQueue(){if(working)return;working=true;try{
  for(const q of await queueSnapshot()){
   try{q.error='正在上传照片…';await store('queue','readwrite',s=>s.put(q));await renderQueue();q.uploaded=q.uploaded||[];for(let n=q.uploaded.length;n<q.photos.length;n++){const bytes=await photoBytes(q.photos[n]);const form=new FormData();form.append('photo',new Blob([bytes],{type:q.photos[n].type||'application/octet-stream'}),q.photos[n].name||'photo');const p=await api('/api/photos',{method:'POST',body:form});q.uploaded.push(p.id);await store('queue','readwrite',s=>s.put(q));}
    await api('/api/items',{method:'POST',body:{...q.data,photos:q.uploaded}});await store('queue','readwrite',s=>s.delete(q.id));toast('已保存到库存：'+(q.data.name||'待识别物品'));await refresh();
-  }catch(e){q.error=e.message;await store('queue','readwrite',s=>s.put(q));if(!serverReachable)break;}
+  }catch(e){q.error=e.message;q.locationRepairNeeded=e.code==='location_missing';await store('queue','readwrite',s=>s.put(q));if(q.locationRepairNeeded){try{await refresh();}catch{}}if(!serverReachable)break;}
  }
 }finally{working=false;await renderQueue();}}
 async function openItem(id){editItem=structuredClone(items.find(i=>i.id===id));$('edit-id').value=id;for(const f of fields)$('edit-'+f).value=editItem[f]??'';$('edit-location').value=editItem.location_id;$('edit-reason').value='';setQuantity('edit-');resetEditPhotos();$('item-history').textContent='加载中';$('detail-dialog').showModal();loadCategorySuggestions();loadRecognition(id);try{const h=await api('/api/items/'+id+'/history');$('item-history').innerHTML=h.map(e=>{const a=JSON.parse(e.after_json),b=e.before_json?JSON.parse(e.before_json):null;return `<div class="history-entry">${escapeHTML(new Date(e.created_at).toLocaleString())}<p>${escapeHTML(e.reason)}</p><p>${b?escapeHTML(quantityText(b)+' → '):''}${escapeHTML(quantityText(a))} · ${escapeHTML(pathName(a.location_id))}</p></div>`;}).join('')||'导入记录尚无后续修改';}catch(e){$('item-history').textContent=e.message;}}

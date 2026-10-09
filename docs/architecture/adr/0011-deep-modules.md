@@ -1,6 +1,6 @@
 # ADR-0011 深模块：接口窄、实现深，把复杂度藏在模块里
 
-- 状态：提议（2026-10-09，待用户确认）
+- 状态：已接受（2026-10-09，用户在 #13 批复）
 - 来源：用户在 Issue #13 的补充，「对 Agent 友好还有一个实践：Deep Module」；概念出自 John Ousterhout《A Philosophy of Software Design》第 4、5 章
 - 相关：[assessment.md](../assessment.md) 第 13 节（现状中的浅模块与信息泄漏）；[target.md](../target.md) 第 2.5 节（核心模块的窄接口）、第 2.6 节（PR #22 原型的深度评估）；ADR-0001、0002、0004、0006、0008
 

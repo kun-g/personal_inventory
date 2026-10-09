@@ -6,6 +6,7 @@ async function updatePhotoPreviews(){
  try{
   const response=await fetch('/api/photos/status');if(!response.ok)return;
   const jobs=await response.json();
+  refreshShowcases();
   for(const img of document.querySelectorAll('img[src^="/photos/"]')){
    const id=img.getAttribute('src').split('/').pop().split('?')[0],job=jobs.find(j=>j.id===id);
    if(!job)continue;

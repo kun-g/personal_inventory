@@ -29,6 +29,9 @@ def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次�
                                            conflict='该操作已经提交，请刷新查看记录', on_replay=on_replay)
         if previous is not None:
             return previous
+        if 'location_id' in fields and not conn.execute(
+                'SELECT 1 FROM locations WHERE id=?', (fields['location_id'],)).fetchone():
+            raise DomainError('location_missing', '请选择有效的存放位置')
         before = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
         if editing:
             if not before:

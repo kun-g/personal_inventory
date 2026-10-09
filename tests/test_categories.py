@@ -181,7 +181,7 @@ def test_prompt_output_contracts_without_live_model(monkeypatch):
     assert recognition.recognize([])['category'] == '其他'
     batch = dict(items=[dict(name='模块', model='', category='开发板与模块/功能模块', notes='补拍', photo_indices=[1, 2])])
     monkeypatch.setattr(batches, 'vision_json', lambda *args: batch)
-    assert batches.recognize_groups(['front', 'back']) == batch['items']
+    assert batches.recognize_groups(['front', 'back']) == [{**batch['items'][0], 'quantity': 1, 'precision': 'exact', 'unit': '件', 'quantity_locked': False}]
     batch['items'][0]['category'] = '长' * 81
     assert batches.recognize_groups(['front', 'back'])[0]['category'] == '其他'
 
@@ -243,7 +243,7 @@ def test_long_model_text_is_truncated_without_losing_batch(monkeypatch):
             dict(name='鞋', model='', category='衣物/鞋袜', notes='保留', photo_indices=[2])]
     monkeypatch.setattr(batches, 'vision_json', lambda *args: {'items': rows})
     result = batches.recognize_groups(['one', 'two'])
-    assert len(result) == 2 and result[1] == rows[1]
+    assert len(result) == 2 and result[1] == {**rows[1], 'quantity': 1, 'precision': 'exact', 'unit': '件', 'quantity_locked': False}
     assert len(result[0]['name']) == len(result[0]['model']) == 150
     assert len(result[0]['notes']) == 1000
     assert result[0]['category'] == '其他'
@@ -294,7 +294,7 @@ def test_lenient_batch_normalizes_only_model_rows_and_logs_original(tmp_path, mo
     assert result[0]['category'] == '其他'
     assert json.dumps(row['category'], ensure_ascii=False) in result[0]['notes']
     assert result[1] == dict(name='未分组照片', model='', category='', notes=batches.UNGROUPED_NOTE,
-                             photo_indices=[2], ungrouped=True)
+                             photo_indices=[2], ungrouped=True, quantity=1, precision='exact', unit='件', quantity_locked=False)
     log = json.loads((tmp_path / 'data' / 'model-output.jsonl').read_text())
     assert log['raw'] == raw
     assert log['photos'] == ['one.jpg', 'two.jpg']

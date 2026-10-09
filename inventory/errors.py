@@ -8,6 +8,7 @@ retry unchanged; same = retry immediately with the same operation_id.
 # code: (HTTP status, retry hint)
 ERRORS = {
     'invalid': (400, 'never'),
+    'location_missing': (400, 'never'),
     'auth_required': (401, 'never'),
     'forbidden': (403, 'never'),
     'not_found': (404, 'never'),

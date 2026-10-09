@@ -29,7 +29,7 @@
 3. `git merge-tree` 确认与最新 `origin/main` 能干净合并。
 4. 亲自确认「必须修改」项已经修好。
 
-合并方式为 merge commit。合并后快进主 checkout（`git pull --ff-only`），保留 worktree 和分支。合并后，或者 issue 只剩用户节点时，用 `orca terminal close --worktree <selector> --all` 关闭该 worktree 的全部 agent 终端以节约资源；以后需要返工再开新终端。
+合并方式为 merge commit。合并改动如果涉及启动方式、环境变量或密钥注入（例如 #10 的 1Password 注入），合并后用 `start.command` 或 `start-dev.command` 重启 8765 上的服务，并确认新配置已经生效（例如确认进程环境里存在所需变量，但不读取变量的值）。自动重载只会载入新代码，不会重新执行启动器。合并后快进主 checkout（`git pull --ff-only`），保留 worktree 和分支。合并后，或者 issue 只剩用户节点时，用 `orca terminal close --worktree <selector> --all` 关闭该 worktree 的全部 agent 终端以节约资源；以后需要返工再开新终端。
 
 删除 worktree 的条件：PR 已合并，且分支已推送到远端。删除前把 `artifacts/` 归档到 `~/workspace/raw/personal_inventory/worktree-archives/<worktree>/`，并在同一目录写一份 `SESSIONS.md`，列出 Codex（`~/.codex/sessions`）、Grok（`~/.grok/sessions`）、Claude Code（`~/.claude/projects`）的会话日志路径，然后执行 `orca worktree rm`。会话日志存放在 worktree 之外，删除 worktree 不影响复盘。
 

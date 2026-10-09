@@ -20,7 +20,7 @@ def uid():
 def conn(tmp_path):
     app = create_app(tmp_path / 'data', password='test-password', testing=True)
     conn = connect(app.config['DATA_DIR'] / 'inventory.sqlite3')
-    conn.execute('INSERT INTO locations VALUES(?,?,?,?,?)', ('loc', 'A01', '元件盒', None, now()))
+    conn.execute('INSERT INTO locations(id,code,name,parent_id,created_at) VALUES(?,?,?,?,?)', ('loc', 'A01', '元件盒', None, now()))
     conn.commit()
     yield conn
     conn.close()
