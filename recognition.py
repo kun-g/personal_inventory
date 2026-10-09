@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from attributes import accept_extraction, extraction_prompt, schema_for
 from categories import normalize_model_result, prompt_categories
+from inventory.items.completion import PHOTO_PROMPT, normalize_assessments
 from flask import abort, jsonify
 
 MODEL = 'claude-sonnet-5-5'
@@ -104,6 +105,8 @@ def vision_json(paths, prompt, max_tokens=1800):
         raise ModelCallError('云端识别连接失败或超时，请检查网络和 INVENTORY_ANTHROPIC_BASE_URL 后重试。') from None
     except (ValueError, UnicodeError):
         raise ModelCallError('云端识别响应格式无效，请稍后重试。') from None
+    if isinstance(message, dict) and message.get('stop_reason') == 'max_tokens':
+        raise ModelCallError('识别结果超过单次输出上限，已被截断。原照片已保留，请减少一次识别的照片或物品数量后重试，也可手动填写。', retryable=False)
     try:
         blocks = message['content']
         if not isinstance(blocks, list):
@@ -121,13 +124,16 @@ def vision_json(paths, prompt, max_tokens=1800):
         raise ModelOutputError(result) from None
 
 def recognize(paths):
-    value = vision_json(paths, PROMPT)
+    value = vision_json(paths, PROMPT + PHOTO_PROMPT, 2600)
     limits = {'name':150, 'category':80, 'model':150, 'evidence':1500, 'uses':1500, 'uncertainty':1500, 'confidence':10}
     if not isinstance(value, dict) or any(not isinstance(value.get(k), str) for k in limits):
         raise ValueError('识别结果格式无效')
     if value['confidence'] not in ('low', 'medium', 'high'):
         raise ValueError('置信度无效')
     result = normalize_model_result({k:value[k] for k in limits}, 'uncertainty', limits)
+    assessments = normalize_assessments(value.get('photo_assessments'), [path.name for path in paths])
+    if assessments:
+        result['photo_assessments'] = assessments
     raw = value.get('attributes')
     if isinstance(raw, dict):
         document = accept_extraction(result['category'], raw)

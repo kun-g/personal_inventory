@@ -25,7 +25,7 @@ function renderEditFeedback(){
 function photoEditChanged(){
  editPhotosDirty=true;renderEditPhotos();editFeedback("照片已变更，尚未保存");clearTimeout(recognitionTimer);
  $('recognize').disabled=true;$('apply-recognition').classList.add('hidden');
- $('recognition-result').textContent='照片已变更，请先保存修改，再识别更新后的照片。';
+ $('recognition-result').textContent='照片已变更，保存修改后会自动重新评估。';
  if(!$('edit-reason').value)$('edit-reason').value='补充或删除物品照片';
 }
 function lockPhotoEditor(busy){

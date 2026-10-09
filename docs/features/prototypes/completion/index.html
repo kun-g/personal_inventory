@@ -1,0 +1,1125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>有物 · 补全建议</title>
+<style>
+:root {
+  --paper: #f6f5f0;
+  --ink: #213d31;
+  --muted: #7b8178;
+  --line: #e2e5db;
+  --green: #214f3c;
+  --accent: #e7eddd;
+  --white: #fffefa;
+  --warn: #886019;
+  --warn-bg: #f7e5c9;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: #e6e2d8;
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-synthesis: none;
+}
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+button:focus-visible, summary:focus-visible, input:focus-visible {
+  outline: 2px solid #9cac85;
+  outline-offset: 2px;
+}
+.phone {
+  width: min(100%, 390px);
+  height: 100dvh;
+  margin: 0 auto;
+  position: relative;
+  overflow: hidden;
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+}
+.scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 18px 16px calc(22px + env(safe-area-inset-bottom));
+}
+.eyebrow {
+  margin: 0;
+  font-size: 10px;
+  letter-spacing: 2.3px;
+  font-weight: 650;
+  color: #758267;
+}
+h1 {
+  margin: 4px 0 0;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.8px;
+  line-height: 1.15;
+}
+.head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.card {
+  width: 100%;
+  text-align: left;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: inherit;
+  margin: 0 0 8px;
+}
+.card {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 12px;
+  align-items: center;
+  position: relative;
+  padding: 10px;
+  min-height: 92px;
+}
+.card-copy { min-width: 0; }
+.card-copy h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.card-copy p, .meta, .foot, .done, .shot figcaption {
+  color: var(--muted);
+}
+.card-copy p { margin: 4px 0 0; font-size: 12px; line-height: 1.4; }
+.art {
+  width: 72px;
+  height: 72px;
+  border-radius: 14px;
+  overflow: hidden;
+}
+.art svg { display: block; width: 100%; height: 100%; }
+.back {
+  border: 0;
+  background: transparent;
+  color: var(--green);
+  min-height: 44px;
+  padding: 0;
+  font-weight: 600;
+}
+.hero {
+  height: 188px;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px #213d3112;
+}
+.hero .art { width: 100%; height: 100%; border-radius: 0; }
+.name { font-size: 26px; margin: 12px 0 4px; }
+.meta { margin: 0; font-size: 13px; line-height: 1.45; }
+.warn { color: var(--warn); }
+.facts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.fact {
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 9px;
+  font-size: 12px;
+}
+.fact b { font-weight: 650; }
+.advice {
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 2px 12px 12px;
+  margin-top: 14px;
+}
+summary {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 650;
+  list-style: none;
+}
+summary::-webkit-details-marker { display: none; }
+.twist {
+  width: 8px;
+  height: 8px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg);
+  margin-top: -3px;
+}
+details[open] .twist { transform: rotate(45deg); margin-top: 0; }
+.rows { display: flex; flex-direction: column; gap: 8px; }
+.suggest-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  background: #fcfbf8;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px;
+  min-height: 64px;
+  max-height: 132px;
+  overflow: hidden;
+  color: inherit;
+}
+.suggest-row.out {
+  pointer-events: none;
+  animation: row-out .36s ease forwards;
+}
+.suggest-row.flash { animation: hint 1.1s ease; }
+@keyframes row-out {
+  to { opacity: 0; transform: translateX(18px); max-height: 0; min-height: 0; padding-top: 0; padding-bottom: 0; border-width: 0; margin: 0; }
+}
+@keyframes hint {
+  0% { background: #f6ecd6; }
+  100% { background: #fcfbf8; }
+}
+.kind {
+  font-size: 10px;
+  font-weight: 700;
+  border-radius: 6px;
+  padding: 4px 6px;
+  background: var(--accent);
+  color: var(--green);
+}
+.kind.photo { background: #e3eee6; }
+.kind.location, .kind.quantity { background: var(--warn-bg); color: var(--warn); }
+.suggest-row strong { display: block; font-size: 14px; line-height: 1.35; }
+.suggest-row em {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.go { color: #9aa394; font-size: 20px; line-height: 1; }
+.note {
+  margin: 0 0 8px;
+  padding: 10px;
+  background: var(--accent);
+  border-radius: 12px;
+  color: var(--green);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.note button, .linkish, .choice, .primary, .place {
+  min-height: 44px;
+  border-radius: 12px;
+}
+.note button, .linkish {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  border: 1px solid #c5d0b8;
+  background: var(--white);
+  color: var(--green);
+  font-weight: 650;
+}
+.done { margin: 14px 0 0; font-size: 14px; }
+.kicker { margin: 16px 0 8px; font-size: 12px; color: var(--muted); }
+.shots { display: flex; gap: 8px; overflow: auto; }
+.shot { flex: none; width: 84px; margin: 0; }
+.shot .art { width: 84px; height: 64px; border-radius: 10px; }
+.shot figcaption { margin-top: 4px; font-size: 10px; line-height: 1.3; }
+.shot figcaption.bad { color: var(--warn); }
+.foot { margin: 16px 0 0; font-size: 12px; line-height: 1.5; }
+.reset {
+  border: 0;
+  background: transparent;
+  color: var(--green);
+  min-height: 44px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.sheet-back {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: #20332866;
+  display: flex;
+  align-items: flex-end;
+}
+.sheet {
+  width: 100%;
+  max-height: 92%;
+  overflow: auto;
+  background: var(--white);
+  border-radius: 20px 20px 0 0;
+  padding: 10px 16px calc(18px + env(safe-area-inset-bottom));
+}
+.handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--line);
+  margin: 2px auto 10px;
+}
+.sheet-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.sheet h2 { margin: 2px 0 0; font-size: 20px; letter-spacing: -0.3px; }
+.icon-x {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--paper);
+  font-size: 22px;
+  line-height: 1;
+}
+.finder {
+  position: relative;
+  height: 268px;
+  margin: 14px 0 8px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 38%, #3c4a41, #1b2621 72%);
+}
+.finder .frame {
+  position: absolute;
+  border: 2px dashed rgba(255, 255, 255, .88);
+}
+.frame.label { left: 16%; right: 16%; top: 30%; height: 34%; border-radius: 8px; }
+.frame.barcode { left: 10%; right: 10%; top: 40%; height: 18%; border-style: solid; border-radius: 4px; background: repeating-linear-gradient(90deg, #fff 0 2px, transparent 2px 6px); opacity: .8; }
+.frame.flat { left: 8%; right: 8%; top: 16%; bottom: 26%; border-radius: 14px; }
+.frame.board { left: 18%; right: 18%; top: 22%; height: 48%; border-style: solid; border-color: #ffe1a3; border-radius: 6px; }
+.frame.front { left: 30%; right: 30%; top: 10%; height: 68%; border-style: solid; border-radius: 16px; }
+.finder-tip {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  margin: 0;
+  padding: 22px 12px 12px;
+  background: linear-gradient(transparent, #0009);
+  color: white;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.finder.evaluating { display: grid; place-items: center; align-content: center; gap: 12px; color: white; }
+.spin {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 2px solid #ffffff55;
+  border-top-color: white;
+  animation: spin .8s linear infinite;
+  position: relative;
+  z-index: 1;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.eval-label { margin: 0; font-size: 16px; position: relative; z-index: 1; }
+.shutter {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  border: 3px solid var(--green);
+  background: transparent;
+  display: grid;
+  place-items: center;
+  margin: 8px auto 0;
+  padding: 0;
+}
+.shutter i {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--green);
+  display: block;
+}
+.shutter:disabled { opacity: .45; }
+.shutter-label { margin: 6px 0 0; text-align: center; font-size: 12px; color: var(--muted); }
+.tip { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.choices, .places { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.choice, .place {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  padding: 0 14px;
+  font-weight: 600;
+}
+.choice[aria-pressed="true"], .place[aria-pressed="true"] {
+  background: var(--green);
+  border-color: var(--green);
+  color: white;
+}
+.places { flex-direction: column; }
+.place { width: 100%; text-align: left; }
+.sheet input[type="text"], .sheet input[type="date"] {
+  width: 100%;
+  min-height: 48px;
+  margin: 12px 0;
+  padding: 0 12px;
+  font-size: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--white);
+}
+.primary {
+  width: 100%;
+  border: 0;
+  background: var(--green);
+  color: white;
+  font-weight: 650;
+  font-size: 16px;
+}
+.primary:disabled { opacity: .4; }
+@media (max-width: 430px) {
+  body { background: var(--paper); }
+}
+@media (min-width: 431px) {
+  .phone {
+    height: min(844px, calc(100dvh - 48px));
+    margin: 24px auto;
+    border-radius: 32px;
+    border: 1px solid #ddd8cc;
+    box-shadow: 0 24px 60px #213d3118;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .suggest-row.out, .suggest-row.flash, .spin {
+    animation-duration: .01ms;
+  }
+}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const SEED = [
+  {
+    id: "iphone",
+    name: "iPhone 13",
+    category: "数码设备/手机与平板",
+    model: "A2633",
+    location: "书桌抽屉",
+    quantity: "1 件",
+    tone: "#e4e7ee",
+    facts: [{ label: "颜色", value: "星光色" }],
+    photos: [{ id: "front", label: "正面", note: "偏糊", bad: true }],
+    suggestions: [
+      {
+        id: "back_label",
+        kind: "photo",
+        title: "背面序列号标签",
+        tip: "侧光，标签占画面一半，避开金属反光。",
+        guide: "label",
+        manual: { fact: "序列号", title: "序列号", placeholder: "标签上的序列号" },
+        after: {
+          status: "序列号后四位是 D92K。容量不在这张标签上。",
+          save: { kind: "fact", label: "序列号", value: "••••D92K", button: "记下 ••••D92K" },
+          photos: [{ id: "back", label: "背面", note: "清晰", bad: false }]
+        }
+      },
+      {
+        id: "storage",
+        kind: "attribute",
+        title: "存储容量",
+        tip: "包装或关于本机上的容量。",
+        fact: "存储容量",
+        editor: { type: "chips", options: ["128GB", "256GB", "512GB"] }
+      },
+      {
+        id: "front_showcase",
+        kind: "photo",
+        title: "能做展示图的正面",
+        tip: "现在这张偏糊。主体再靠近，背景留干净。",
+        guide: "front",
+        after: {
+          status: "这张正面清晰，可以做展示图。",
+          photoNotes: { front: { note: "清晰", bad: false } }
+        }
+      }
+    ]
+  },
+  {
+    id: "hoodie",
+    name: "灰色连帽卫衣",
+    category: "衣物/上装",
+    model: "",
+    location: "未定位",
+    quantity: "1 件",
+    tone: "#e6dfd4",
+    facts: [{ label: "颜色", value: "灰色" }],
+    photos: [{ id: "hang", label: "挂拍", note: "可用", bad: false }],
+    suggestions: [
+      {
+        id: "care_label",
+        kind: "photo",
+        title: "领口洗标",
+        tip: "把洗标摊平，拍到尺码和成分，别让折痕挡字。",
+        guide: "label",
+        after: {
+          status: "洗标上的尺码像是 M，成分没看全。",
+          photos: [{ id: "care", label: "洗标", note: "尺码可读", bad: false }],
+          updates: {
+            size: { title: "核对尺码", tip: "洗标上读到 M。对的话保存，不对就改。", prefill: "M", flashed: true }
+          }
+        }
+      },
+      {
+        id: "size",
+        kind: "attribute",
+        title: "尺码",
+        tip: "吊牌或洗标上的尺码。知道的话直接选。",
+        fact: "尺码",
+        editor: { type: "chips", options: ["S", "M", "L", "XL", "2XL"] }
+      },
+      {
+        id: "where",
+        kind: "location",
+        title: "放到哪个位置",
+        tip: "这件还在未定位。衣物一般先归衣柜。",
+        editor: { type: "place", options: ["卧室衣柜", "书桌抽屉", "书架", "电子柜"] }
+      }
+    ]
+  },
+  {
+    id: "esp32",
+    name: "ESP32-S3 开发板",
+    category: "开发板与模块/开发板",
+    model: "ESP32-S3-DevKitC-1",
+    location: "电子柜",
+    quantity: "1 块",
+    tone: "#1e2a24",
+    facts: [{ label: "主控芯片", value: "ESP32-S3" }],
+    photos: [{ id: "front", label: "正面", note: "反光", bad: true }],
+    suggestions: [
+      {
+        id: "back_version",
+        kind: "photo",
+        title: "背面版本号",
+        tip: "斜光拍丝印，让 v1.0 / v1.1 可读。",
+        guide: "board",
+        after: {
+          status: "背面版本可读：v1.1。电压和电平没印在板上。",
+          save: { kind: "model", value: "ESP32-S3-DevKitC-1 v1.1", button: "记下 v1.1", done: "型号已记成 v1.1。" },
+          photos: [{ id: "back", label: "背面", note: "版本清晰", bad: false }],
+          updates: {
+            supply_voltage: { tip: "板上没印电压，不能从这张推断。按接口确认，常见是 5V。", flashed: true },
+            logic_level: { tip: "背面没有电平标注。别用正面那张反光的丝印来猜。", flashed: true }
+          }
+        }
+      },
+      {
+        id: "supply_voltage",
+        kind: "attribute",
+        title: "供电电压",
+        tip: "电源接口或丝印上的电压。",
+        fact: "供电电压",
+        editor: { type: "chips", options: ["3.3V", "5V"] }
+      },
+      {
+        id: "logic_level",
+        kind: "attribute",
+        title: "逻辑电平",
+        tip: "丝印或说明上的逻辑电平。",
+        fact: "逻辑电平",
+        editor: { type: "chips", options: ["3.3V", "5V"] }
+      }
+    ]
+  },
+  {
+    id: "mouse",
+    name: "罗技 MX Master 3S",
+    category: "电脑与配件/外设",
+    model: "MX Master 3S",
+    location: "书桌",
+    quantity: "1 个",
+    tone: "#eceae4",
+    facts: [
+      { label: "颜色", value: "石墨色" },
+      { label: "序列号", value: "••••7K2Q" }
+    ],
+    photos: [
+      { id: "top", label: "正面", note: "可做展示图", bad: false },
+      { id: "bottom", label: "底壳", note: "序列号清晰", bad: false }
+    ],
+    suggestions: []
+  },
+  {
+    id: "book",
+    name: "设计中的设计",
+    category: "书籍与资料/书籍",
+    model: "",
+    location: "书架",
+    quantity: "1 本",
+    tone: "#efe6d4",
+    facts: [],
+    photos: [{ id: "cover", label: "封面", note: "可用", bad: false }],
+    suggestions: [
+      {
+        id: "back_isbn",
+        kind: "photo",
+        title: "封底 ISBN 条码",
+        tip: "条码平对镜头，四角都留在画面里。",
+        guide: "barcode",
+        manual: { fact: "ISBN", title: "ISBN", placeholder: "978 开头的 13 位" },
+        after: {
+          status: "封底条码读到 ISBN 9787535659471。",
+          save: { kind: "fact", label: "ISBN", value: "9787535659471", button: "记下这串 ISBN" },
+          photos: [{ id: "back", label: "封底", note: "条码清晰", bad: false }]
+        }
+      },
+      {
+        id: "author",
+        kind: "attribute",
+        title: "作者",
+        tip: "封面或版权页上的作者。",
+        fact: "作者",
+        editor: { type: "text", placeholder: "例如 原研哉" }
+      }
+    ]
+  },
+  {
+    id: "pla",
+    name: "白色 PLA 耗材",
+    category: "电子工具与耗材/耗材",
+    model: "PLA 1.75 mm",
+    location: "打印柜",
+    quantity: "约 1 卷",
+    tone: "#f3f0e6",
+    facts: [{ label: "补货阈值", value: "少于 1 卷" }],
+    photos: [{ id: "spool", label: "料盘", note: "标签太小", bad: true }],
+    suggestions: [
+      {
+        id: "spool_label",
+        kind: "photo",
+        title: "料盘标签",
+        tip: "拍到材质、克重和日期，标签正对镜头。",
+        guide: "label",
+        after: {
+          status: "标签上的日期是 2027-04。防潮没写。",
+          photos: [{ id: "label", label: "标签", note: "日期可读", bad: false }],
+          updates: {
+            expires_on: { title: "核对有效期", tip: "按标签预填。只写日期。", prefill: "2027-04-01", flashed: true }
+          }
+        }
+      },
+      {
+        id: "expires_on",
+        kind: "attribute",
+        title: "有效期",
+        tip: "写成日期。",
+        fact: "有效期",
+        editor: { type: "date" }
+      },
+      {
+        id: "moisture_proof",
+        kind: "attribute",
+        title: "是否防潮",
+        tip: "只填是或否。",
+        fact: "是否防潮",
+        editor: { type: "chips", options: ["是", "否"] }
+      }
+    ]
+  },
+  {
+    id: "resistors",
+    name: "1/4W 色环电阻混装袋",
+    category: "电子元器件/被动元件",
+    model: "",
+    location: "电子柜",
+    quantity: "数量未知",
+    tone: "#f0e6d2",
+    facts: [{ label: "封装", value: "轴向 1/4W" }],
+    photos: [{ id: "bag", label: "袋子", note: "只拍到包装", bad: false }],
+    suggestions: [
+      {
+        id: "flat_lay",
+        kind: "photo",
+        title: "倒出来平铺",
+        tip: "倒在浅色桌面上，整袋入画，不要只拍袋子外面。",
+        guide: "flat",
+        after: {
+          status: "平铺之后仍是一袋混装，不拆成单颗。阻值范围看不出来。",
+          photos: [{ id: "flat", label: "平铺", note: "整袋入画", bad: false }],
+          updates: {
+            key_parameters: { tip: "倒出来也没有统一阻值。写范围即可，例如 10Ω–1MΩ。", flashed: true }
+          }
+        }
+      },
+      {
+        id: "key_parameters",
+        kind: "attribute",
+        title: "关键参数",
+        tip: "写阻值范围，例如 10Ω–1MΩ 混装。",
+        fact: "关键参数",
+        editor: { type: "text", placeholder: "10Ω–1MΩ 混装" }
+      },
+      {
+        id: "qty",
+        kind: "quantity",
+        title: "袋数或大约有多少",
+        tip: "没数清就写估计，例如约 200 颗。",
+        editor: { type: "chips", options: ["1 袋", "约 100 颗", "约 200 颗"] }
+      }
+    ]
+  },
+  {
+    id: "macbook",
+    name: "MacBook Air",
+    category: "电脑与配件/电脑",
+    model: "M2 2022",
+    location: "书桌",
+    quantity: "1 台",
+    tone: "#e6e8ec",
+    facts: [
+      { label: "处理器", value: "M2" },
+      { label: "存储", value: "256GB" }
+    ],
+    photos: [{ id: "lid", label: "外观", note: "可用", bad: false }],
+    suggestions: [
+      {
+        id: "bottom_label",
+        kind: "photo",
+        title: "底壳序列号",
+        tip: "侧光拍底壳小标签，序列号放在画面中部。",
+        guide: "label",
+        manual: { fact: "序列号", title: "序列号", placeholder: "底壳上的序列号" },
+        after: {
+          status: "底壳序列号已读到，这里只显示后四位。",
+          save: { kind: "fact", label: "序列号", value: "••••C1F8", button: "记下 ••••C1F8" },
+          photos: [{ id: "bottom", label: "底壳", note: "序列号清晰", bad: false }]
+        }
+      },
+      {
+        id: "memory",
+        kind: "attribute",
+        title: "内存",
+        tip: "关于本机或底壳上的内存。",
+        fact: "内存",
+        editor: { type: "chips", options: ["8GB", "16GB", "24GB"] }
+      }
+    ]
+  }
+];
+
+const ARTS = {
+  iphone: `<svg viewBox="0 0 80 80" preserveAspectRatio="xMidYMid meet"><rect width="80" height="80" fill="#e4e7ee"/><rect x="25" y="10" width="30" height="60" rx="6" fill="#f7f6f2" stroke="#c5cad3"/><rect x="28" y="16" width="24" height="46" rx="3" fill="#243041"/><rect x="34" y="18.5" width="12" height="3.5" rx="1.5" fill="#121820"/><circle cx="40" cy="66" r="2" fill="#d5d8df"/></svg>`,
+  hoodie: `<svg viewBox="0 0 80 80" preserveAspectRatio="xMidYMid meet"><rect width="80" height="80" fill="#e6dfd4"/><path d="M18 38 28 24c4 8 20 8 24 0l10 14-8 4v24H26V42z" fill="#8d938f"/><path d="M30 24c2 10 18 10 20 0 2 6-2 12-10 14-8-2-12-8-10-14z" fill="#6f7773"/><path d="M34 48h12v8H34z" fill="#7b827e"/></svg>`,
+  esp32: `<svg viewBox="0 0 80 80" preserveAspectRatio="xMidYMid meet"><rect width="80" height="80" fill="#1e2a24"/><rect x="14" y="18" width="52" height="44" rx="4" fill="#1f6b4e"/><rect x="30" y="30" width="20" height="16" rx="2" fill="#141816"/><path d="M18 28h10M18 40h8M52 26h10M54 36h8M40 18v8" stroke="#e6c27a" stroke-width="1.4"/><rect x="22" y="50" width="14" height="6" rx="1" fill="#d9dde2"/></svg>`,
+  mouse: `<svg viewBox="0 0 80 80" preserveAspectRatio="xMidYMid meet"><rect width="80" height="80" fill="#eceae4"/><path d="M28 22c0-8 24-8 24 2v34c0 10-24 12-24 2z" fill="#3c4044"/><path d="M40 18v16" stroke="#2a2d31" stroke-width="1.4"/><rect x="36" y="24" width="8" height="10" rx="3" fill="#b7b9b4"/></svg>`,
+  book: `<svg viewBox="0 0 80 80" preserveAspectRatio="xMidYMid meet"><rect width="80" height="80" fill="#efe6d4"/><rect x="20" y="12" width="40" height="56" rx="2" fill="#faf6ee" stroke="#e2d3b8"/><rect x="20" y="12" width="7" height="56" fill="#214f3c"/><path d="M34 28h20M34 34h16M34 40h18" stroke="#c9b89a" stroke-width="1.6"/></svg>`,
+  pla: `<svg viewBox="0 0 80 80" preserveAspectRatio="xMidYMid meet"><rect width="80" height="80" fill="#f3f0e6"/><circle cx="40" cy="40" r="22" fill="#f7f7f5" stroke="#ded8cc"/><circle cx="40" cy="40" r="14" fill="none" stroke="#e7e2d8" stroke-width="6"/><circle cx="40" cy="40" r="5" fill="#d9d3c7"/><path d="M40 18c8 6 8 38 0 44" stroke="#f4f1ea" stroke-width="3" fill="none"/></svg>`,
+  resistors: `<svg viewBox="0 0 80 80" preserveAspectRatio="xMidYMid meet"><rect width="80" height="80" fill="#f0e6d2"/><path d="M22 26h36l4 8v24l-6 8H24l-6-8V34z" fill="#e4c98a" stroke="#c9a86a"/><circle cx="32" cy="42" r="3" fill="#9b3025"/><circle cx="40" cy="46" r="3" fill="#214f3c"/><circle cx="48" cy="40" r="3" fill="#886019"/><circle cx="38" cy="36" r="2.4" fill="#3c4044"/></svg>`,
+  macbook: `<svg viewBox="0 0 80 80" preserveAspectRatio="xMidYMid meet"><rect width="80" height="80" fill="#e6e8ec"/><rect x="18" y="16" width="44" height="30" rx="2" fill="#d7dbe2" stroke="#bfc5ce"/><rect x="21" y="19" width="38" height="24" fill="#8ea097"/><path d="M14 50h52l-4 8H18z" fill="#f4f5f7" stroke="#cfd3da"/></svg>`
+};
+
+const state = {
+  items: structuredClone(SEED),
+  view: "list",
+  itemId: null,
+  sheet: null,
+  leaving: [],
+  adviceOpen: false,
+  from: "list",
+  lastNav: ""
+};
+let generation = 0;
+
+function later(fn, ms) {
+  const gen = generation;
+  window.setTimeout(() => { if (gen === generation) fn(); }, ms);
+}
+function reducedMotion() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+function h(tag, attrs, kids) {
+  const node = document.createElement(tag);
+  for (const key of Object.keys(attrs || {})) {
+    const value = attrs[key];
+    if (value == null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value === true ? "" : String(value));
+  }
+  for (const kid of kids || []) {
+    if (kid == null || kid === false) continue;
+    node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+function itemById(id) { return state.items.find((item) => item.id === id); }
+function kindText(kind) {
+  if (kind === "photo") return "补拍";
+  if (kind === "location") return "位置";
+  if (kind === "quantity") return "数量";
+  return "补填";
+}
+function art(id) {
+  const item = itemById(id) || SEED.find((entry) => entry.id === id);
+  const node = h("div", { class: "art" });
+  node.style.background = item.tone;
+  node.innerHTML = ARTS[id];
+  return node;
+}
+function upsertFact(item, label, value) {
+  const found = item.facts.find((fact) => fact.label === label);
+  if (found) found.value = value;
+  else item.facts.push({ label, value });
+}
+function applyPending(item, pending) {
+  if (pending.kind === "fact") upsertFact(item, pending.label, pending.value);
+  if (pending.kind === "model") item.model = pending.value;
+}
+function applyAfter(item, after) {
+  if (!after) return;
+  if (after.status) item.noteText = after.status;
+  if (after.save) {
+    item.pending = item.pending || [];
+    item.pending.push(after.save);
+  }
+  if (after.model) item.model = after.model;
+  if (after.location) item.location = after.location;
+  if (after.facts) after.facts.forEach((fact) => upsertFact(item, fact.label, fact.value));
+  if (after.photoNotes) {
+    for (const photo of item.photos) {
+      if (after.photoNotes[photo.id]) Object.assign(photo, after.photoNotes[photo.id]);
+    }
+  }
+  if (after.photos) item.photos.push(...after.photos.map((photo) => Object.assign({}, photo)));
+  if (after.updates) {
+    for (const [id, patch] of Object.entries(after.updates)) {
+      const suggestion = item.suggestions.find((entry) => entry.id === id);
+      if (suggestion) Object.assign(suggestion, patch);
+    }
+  }
+}
+function rowsFor(item) {
+  const rows = item.suggestions.slice();
+  for (const leaving of state.leaving) {
+    if (leaving.itemId !== item.id) continue;
+    const copy = Object.assign({}, leaving.suggestion, { leaving: true });
+    rows.splice(Math.min(leaving.index, rows.length), 0, copy);
+  }
+  return rows;
+}
+function removeSuggestion(item, suggestion, after) {
+  const index = item.suggestions.findIndex((entry) => entry.id === suggestion.id);
+  if (index < 0) return;
+  const [removed] = item.suggestions.splice(index, 1);
+  if (after) applyAfter(item, after);
+  state.leaving.push({ itemId: item.id, suggestion: removed, index });
+  state.sheet = null;
+  render();
+  later(() => {
+    state.leaving = state.leaving.filter((entry) => entry.suggestion.id !== removed.id);
+    for (const entry of item.suggestions) delete entry.flashed;
+    const still = state.view === "detail" && state.itemId === item.id && !state.sheet;
+    if (still && !item.suggestions.length) render();
+    else document.querySelector(`[data-leaving="${removed.id}"]`)?.remove();
+  }, reducedMotion() ? 20 : 380);
+}
+function writeHash() {
+  let hash = "#/";
+  if (state.view === "detail" && state.itemId) {
+    hash = "#/item/" + state.itemId;
+    if (state.sheet) hash += "/" + state.sheet.action + "/" + state.sheet.suggestionId;
+  }
+  if (location.hash !== hash) history.replaceState(null, "", hash);
+}
+function go(view, id) {
+  if (view === "detail" && state.view !== "detail") state.from = "list";
+  state.view = view;
+  state.itemId = view === "detail" ? id : null;
+  state.sheet = null;
+  if (view === "detail") state.adviceOpen = false;
+  writeHash();
+  render();
+}
+function openSuggestion(item, suggestion) {
+  state.sheet = {
+    action: suggestion.kind === "photo" ? "shoot" : "fill",
+    suggestionId: suggestion.id,
+    phase: "edit",
+    manual: false
+  };
+  writeHash();
+  render();
+}
+function closeSheet() {
+  state.sheet = null;
+  writeHash();
+  render();
+}
+function resetDemo() {
+  generation += 1;
+  state.items = structuredClone(SEED);
+  state.view = "list";
+  state.itemId = null;
+  state.sheet = null;
+  state.leaving = [];
+  state.adviceOpen = false;
+  state.from = "list";
+  writeHash();
+  render();
+}
+function readHash() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  const [a, b, c, d] = parts;
+  state.sheet = null;
+  const item = b && itemById(b);
+  if (a === "item" && item) {
+    state.view = "detail";
+    state.itemId = b;
+    state.adviceOpen = false;
+    const suggestion = d && item.suggestions.find((entry) => entry.id === d);
+    const action = suggestion && suggestion.kind === "photo" ? "shoot" : "fill";
+    if (suggestion && (c === "shoot" || c === "fill")) {
+      state.sheet = { action, suggestionId: d, phase: "edit", manual: false };
+    }
+    return;
+  }
+  state.view = "list";
+}
+
+function footer() {
+  return h("div", {}, [
+    h("p", { class: "foot" }, ["假数据，只活在这个页面里。"]),
+    h("button", { class: "reset", type: "button", "data-reset": "1", onclick: resetDemo }, ["重置演示"])
+  ]);
+}
+function suggestionRow(item, suggestion) {
+  const content = [
+    h("span", { class: "kind " + suggestion.kind }, [kindText(suggestion.kind)]),
+    h("span", {}, [
+      h("strong", {}, [suggestion.title]),
+      h("em", {}, [suggestion.tip])
+    ]),
+    h("span", { class: "go", "aria-hidden": "true" }, ["›"])
+  ];
+  if (suggestion.leaving) {
+    return h("div", { class: "suggest-row out", "data-leaving": suggestion.id }, content);
+  }
+  return h("button", {
+    class: "suggest-row" + (suggestion.flashed ? " flash" : ""),
+    type: "button",
+    "data-sugg": suggestion.id,
+    "data-kind": suggestion.kind,
+    onclick: () => openSuggestion(item, suggestion)
+  }, content);
+}
+function noteBlock(item) {
+  if (!item.noteText && !(item.pending && item.pending.length)) return null;
+  const kids = [item.noteText || ""];
+  for (const pending of item.pending || []) {
+    kids.push(h("button", {
+      type: "button",
+      "data-note-save": pending.button,
+      onclick: () => {
+        applyPending(item, pending);
+        item.pending = item.pending.filter((entry) => entry !== pending);
+        if (!item.pending.length) item.noteText = pending.done || ((pending.label || "这项") + "已记下。");
+        render();
+      }
+    }, [pending.button]));
+  }
+  return h("div", { class: "note", "data-note": "1" }, kids);
+}
+function renderList() {
+  return h("div", { "data-view": "list" }, [
+    h("div", { class: "head" }, [
+      h("div", {}, [h("p", { class: "eyebrow" }, ["有物 · 原型"]), h("h1", {}, ["库存"])])
+    ]),
+    ...state.items.map((item) => h("button", {
+      class: "card",
+      type: "button",
+      "data-open-item": item.id,
+      onclick: () => go("detail", item.id)
+    }, [
+      art(item.id),
+      h("span", { class: "card-copy" }, [
+        h("h2", {}, [item.name]),
+        h("p", {}, [item.category.replace("/", " · ")])
+      ])
+    ])),
+    footer()
+  ]);
+}
+function renderDetail() {
+  const item = itemById(state.itemId);
+  if (!item) return renderList();
+  const rows = rowsFor(item);
+  const advice = h("details", { class: "advice", "data-advice": "1" }, [
+    h("summary", {}, [
+      h("span", { class: "twist", "aria-hidden": "true" }),
+      "补全建议"
+    ]),
+    noteBlock(item),
+    rows.length ? h("div", { class: "rows" }, rows.map((suggestion) => suggestionRow(item, suggestion))) : h("p", { class: "done", "data-empty": "1" }, ["没有要补的"])
+  ]);
+  if (state.adviceOpen) advice.open = true;
+  advice.addEventListener("toggle", () => { state.adviceOpen = advice.open; });
+  const place = h("p", { class: "meta" }, [
+    h("span", { class: item.location === "未定位" ? "warn" : "", "data-location": item.location }, [item.location]),
+    " · ",
+    h("span", { class: item.quantity === "数量未知" ? "warn" : "", "data-quantity": item.quantity }, [item.quantity])
+  ]);
+  return h("div", { "data-view": "detail", "data-item": item.id }, [
+    h("button", { class: "back", type: "button", "data-back": "1", onclick: () => go(state.from || "list") }, ["返回"]),
+    h("div", { class: "hero" }, [art(item.id)]),
+    h("h1", { class: "name" }, [item.name]),
+    item.model ? h("p", { class: "meta", "data-model": item.model }, ["型号 " + item.model]) : null,
+    h("p", { class: "meta" }, [item.category.replace("/", " · ")]),
+    place,
+    item.facts.length ? h("div", { class: "facts" }, item.facts.map((fact) => h("span", { class: "fact", "data-fact": fact.label }, [h("b", {}, [fact.label + " "]), fact.value]))) : null,
+    advice,
+    h("p", { class: "kicker" }, ["已有照片"]),
+    h("div", { class: "shots" }, item.photos.map((photo) => h("figure", { class: "shot" }, [
+      art(item.id),
+      h("figcaption", { class: photo.bad ? "bad" : "" }, [photo.label + " · " + photo.note])
+    ])))
+  ]);
+}
+
+function sheetFinder(suggestion, evaluating) {
+  if (evaluating) {
+    return h("div", { class: "finder evaluating", "data-phase": "eval" }, [
+      h("div", { class: "spin", "aria-hidden": "true" }),
+      h("p", { class: "eval-label" }, ["重新评估中…"])
+    ]);
+  }
+  return h("div", { class: "finder", "data-phase": "edit" }, [
+    h("div", { class: "frame " + (suggestion.guide || "label") }),
+    h("p", { class: "finder-tip" }, [suggestion.tip])
+  ]);
+}
+function renderSheet(root) {
+  if (!state.sheet) return;
+  const item = itemById(state.itemId);
+  const suggestion = item && item.suggestions.find((entry) => entry.id === state.sheet.suggestionId);
+  if (!item || !suggestion) {
+    state.sheet = null;
+    return;
+  }
+  const close = h("button", { class: "icon-x", type: "button", "aria-label": "关闭", onclick: closeSheet }, ["×"]);
+  let body;
+  if (state.sheet.action === "shoot" && !state.sheet.manual) {
+    const evaluating = state.sheet.phase === "eval";
+    body = [
+      h("div", { class: "sheet-top" }, [h("p", { class: "eyebrow" }, ["补拍"]), close]),
+      h("h2", {}, [suggestion.title]),
+      sheetFinder(suggestion, evaluating),
+      h("button", {
+        class: "shutter",
+        type: "button",
+        "data-shutter": "1",
+        "aria-label": "假装拍下",
+        disabled: evaluating,
+        onclick: () => {
+          state.sheet.phase = "eval";
+          render();
+          later(() => {
+            if (!state.sheet || state.sheet.suggestionId !== suggestion.id || state.sheet.phase !== "eval") return;
+            removeSuggestion(item, suggestion, suggestion.after);
+          }, reducedMotion() ? 280 : 1100);
+        }
+      }, [h("i")]),
+      h("p", { class: "shutter-label" }, ["假装拍下"]),
+      !evaluating && suggestion.manual ? h("button", {
+        class: "linkish",
+        type: "button",
+        "data-manual": "1",
+        onclick: () => {
+          state.sheet.manual = true;
+          state.sheet.action = "fill";
+          state.sheet.phase = "edit";
+          render();
+        }
+      }, ["改为手填"]) : null
+    ];
+  } else {
+    const manual = state.sheet.manual && suggestion.manual;
+    const editor = manual ? { type: "text", placeholder: suggestion.manual.placeholder } : suggestion.editor;
+    let draft = manual ? "" : (suggestion.prefill || "");
+    const title = manual ? suggestion.manual.title : suggestion.title;
+    const save = h("button", { class: "primary", type: "button", "data-save": "1" }, ["保存"]);
+    const sync = () => { save.disabled = !String(draft).trim(); };
+    let field;
+    if (editor.type === "chips" || editor.type === "place") {
+      const box = h("div", { class: editor.type === "place" ? "places" : "choices" });
+      for (const option of editor.options) {
+        const button = h("button", {
+          type: "button",
+          class: editor.type === "place" ? "place" : "choice",
+          "data-choice": option,
+          "aria-pressed": option === draft ? "true" : "false",
+          onclick: () => {
+            draft = option;
+            for (const other of box.querySelectorAll("button")) other.setAttribute("aria-pressed", other === button ? "true" : "false");
+            sync();
+          }
+        }, [option]);
+        box.append(button);
+      }
+      field = box;
+    } else {
+      const input = h("input", {
+        type: editor.type === "date" ? "date" : "text",
+        "data-input": "1",
+        placeholder: editor.placeholder || "",
+        value: draft,
+        oninput: (event) => { draft = event.target.value; sync(); }
+      });
+      field = input;
+    }
+    save.disabled = !String(draft).trim();
+    save.addEventListener("click", () => {
+      const value = String(draft).trim();
+      if (!value) return;
+      if (manual) upsertFact(item, suggestion.manual.fact, value);
+      else if (suggestion.kind === "location") item.location = value;
+      else if (suggestion.kind === "quantity") item.quantity = value;
+      else upsertFact(item, suggestion.fact, value);
+      if (manual) item.noteText = suggestion.manual.fact + "已手填。";
+      removeSuggestion(item, suggestion);
+    });
+    body = [
+      h("div", { class: "sheet-top" }, [h("p", { class: "eyebrow" }, [manual ? "手填" : kindText(suggestion.kind)]), close]),
+      h("h2", {}, [title]),
+      h("p", { class: "tip" }, [manual ? "这张标签你可以直接抄，不必先拍。" : suggestion.tip]),
+      field,
+      save
+    ];
+  }
+  root.append(h("div", { class: "sheet-back", "data-sheet": state.sheet.action, onclick: (event) => {
+    if (event.target === event.currentTarget) closeSheet();
+  } }, [h("div", { class: "sheet" }, [h("div", { class: "handle" }), ...body])]));
+}
+
+function render() {
+  const navKey = state.view + ":" + (state.itemId || "");
+  const previous = document.querySelector(".scroll");
+  const keepScroll = previous && state.lastNav === navKey ? previous.scrollTop : 0;
+  const app = document.getElementById("app");
+  const phone = h("div", { class: "phone" });
+  const scroll = h("div", { class: "scroll" });
+  const view = state.view === "detail" ? renderDetail() : renderList();
+  scroll.append(view);
+  phone.append(scroll);
+  renderSheet(phone);
+  app.replaceChildren(phone);
+  writeHash();
+  state.lastNav = navKey;
+  scroll.scrollTop = keepScroll;
+}
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && state.sheet) closeSheet();
+});
+window.addEventListener("hashchange", () => { readHash(); render(); });
+readHash();
+render();
+</script>
+</body>
+</html>
