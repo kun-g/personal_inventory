@@ -179,6 +179,27 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `.venv/bin/python -m pytest -q`：112 项通过；`node --test tests/*.test.cjs`：14 项通过；`tests/browser_batch.py`、`tests/browser_smoke.py` 均通过。模型单元测试使用假识别器；写入和浏览器测试只用临时数据库、合成照片。本轮未执行真实照片识别。
 - worktree 快照重新运行不带/带确认文件的只读预览：43 条；自动建议改值 38 条、需确认 25 条；带文件后建议改值 40 条，其中 39 条可写、1 条待定，用户确认 25 条，实际写入 0，失败 0。预览前后数据库逻辑摘要一致。未对 worktree 快照或主 checkout 执行 `--apply`，确认文件和预览仍仅在忽略目录；完整清单更新在 PR 描述。“待识别物品”仍待用户决定，既有批次草稿不处理。
 
+## 2026-10-09 PR #7 评审修复（MCP M1）
+
+- 合入最新 main 的模块级 `transaction_item`，用关键字参数 `creation_reason='首次登记'` 保留旧 POST/PUT 行为；agent 创建、候选入库和撤销仍记录 `[agent]` history。
+- 照片 URL 校验全部 DNS 地址、拒绝私网/回环及其他非公网地址，连接固定到已检查 IP，逐跳复核（最多 5 跳），总时限包含 DNS、响应头与正文。本机输入拒绝设备、FIFO 和目录，非阻塞打开后复查普通文件类型；支持 `INVENTORY_PHOTO_DIRS` 与符号链接目标检查。base64 接受 MIME 折行。
+- 配置优先级补入进程 `INVENTORY_PORT`，隐式 8765 只输出警告；非 loopback 库存地址要求 HTTPS。所有测试只用 mock 或临时库/随机端口，没有连接真实 8765，也没有实时模型调用。
+- 共享候选入库和识别入队事务函数，补候选 id 冲突 409、worker 唤醒；统一 agent 回执检查。新建和收集先按原始来源参数查回执，再处理照片，收集与回执原子提交，覆盖去重到其他批次 id 的情况。重放标记 `replayed=true`，识别重放附物品最新任务 `current_job`。
+- `.venv/bin/python -m pytest -q`：169 passed；`node --test tests/`：14 passed。真实 stdio 流程验证口令/免口令、新建、查看照片、分类、收集、候选核对、撤销与跨进程重放。新增回归还覆盖阻塞 DNS/响应头/慢速正文总时限、文件打开前替换为 FIFO、回执失败原子回滚。
+- `tests/browser_batch.py`、`tests/browser_smoke.py` 均通过。保留 main 的页面初始化等待；smoke 首次复现二维码元素已可见但图片未加载完成，增加等待图片完成后通过，原断言语义不变。仅使用桌面 Chromium 的手机视口、临时数据库和合成图片。
+- README 与工具说明明确位置创建、照片收集、启动识别不写物品 history；`note`/`photo_notes` 字段与原文透传不变，仍需 #6 才会用于识别。本轮不改表结构、不实现按组入口/视频或 M2，不修改 static/。
+
+## 2026-10-09 PR #7 第二轮修复：独立条目阶段
+
+按用户要求先完成清单第 1、3–11 项；第 2 项（PR #9 合并、说明字段合并与 photo_notes 序号映射）尚未开始，等待用户通知 #9 已合并后再同步 origin/main 并完成最终验收。本阶段没有输出结束标记。
+
+- 同一路径按路径与文件内容 SHA-256 判定操作；内容变化会新建，同一内容重放。上传前复查摘要，读取期间内容变化时报错。base64 按解码字节哈希，MIME 折行和 data URL 包装不再产生新操作。URL 保持原字符串，换内容需新 request_key；README 已明确。
+- 两个照片工具共用 50 秒整次调用时限，覆盖摘要、回执、所有照片和最后写入；仅查一次初始回执。下载按顺序尝试所有已检查的 IP，保留公网校验、逐跳检查及 60 秒下载总时限。
+- `INVENTORY_PHOTO_DIRS` 支持环境变量优先、其次 checkout `.inventory.env`，相对目录锚定 checkout，空值禁止所有本地文件。非法端口统一报 `INVENTORY_PORT 无效`。
+- 所有识别/建批通知均在事务提交后发出，事务内 helper 不唤醒。两个 worker 循环捕获异常、记录堆栈并继续轮询。测试注入数据库锁错误验证后续循环继续；监听通知验证不在事务内，回滚也不唤醒。
+- 共享物品、agent 与批次的持久回执比对；重放时通过 `X-Inventory-Replayed: true` 传递给 MCP，JSON/状态码不变，并发重叠 POST 也正确标记。候选校验只执行一次，入库消费同一事务内已验证字段；现有草稿、反馈与入库行为回归通过。识别不存在物品时返回中文错误。
+- `.venv/bin/python -m pytest -q`：185 passed；`node --test tests/`：14 passed；`tests/browser_smoke.py`、`tests/browser_batch.py` 均通过；`git diff --check` 通过。全程 mock 或临时库/随机端口，不访问真实 8765，不调用实时模型。
+
 
 
 ## 2026-10-09 Issue #3 云端照片识别
@@ -277,6 +298,17 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 
 继续使用临时数据目录、合成照片、假识别器和随机本机端口，未连接 `127.0.0.1:8765`。提示词及模型调用方式本轮未改。
 
+## 2026-10-09 PR #7 第二轮修复完成：合入 #9
+
+收到用户通知后，合入 `origin/main` 的 `99add0f`（PR #9），合并提交 `b0c3d43`。`docs/validation.md` 的双方记录完整保留；建批事务保留 #9 的说明类型/长度/总长校验、说明字段 INSERT、相同 id 的照片/位置/来源冲突、说明冲突，以及扫描所有历史批次优先匹配相同说明的规则。网页和 agent 建批均调用 `create_in_transaction`；结构化 409 保留 `code: batch_notes_conflict` 和原 `batch_id`，发生冲突时回滚且不记成功回执。唤醒仍在提交后。
+
+- `collect_photos.photo_notes` 支持 `photos` 输入数组的 `"1"`…`"n"` 序号和本批已知 photo_id。先按原始调用参数计算 operation_id，上传后按未去重的输入顺序映射 id，再提交去重照片。重复照片的相同说明合并，不同说明报错；原始键和文字仍在 `submitted_notes` 返回。删除工具、README 和 API 文档里的未生效说明，记录实际保存、识别参考及冲突行为。
+- 真正的 stdio 流程在口令与免口令模式下验证：按序号传整批/单张说明、持久保存为 photo_id、重复调用重放、后台重新整理、候选核对入库后保留全部原文且数量未知。新增回归覆盖已知 id、重复照片输入顺序、无效序号、说明别名冲突、agent 说明校验和 409 后无回执/原批次不变。
+- `.venv/bin/python -m pytest -q`：215 passed，包含 #9 全部说明、注入文本、长度/总长、幂等、草稿及历史记录回归；`node --test tests/`：25 passed。
+- `.venv/bin/python tests/browser_batch.py`、`.venv/bin/python tests/browser_smoke.py` 均通过；前者沿用 #9 的说明冲突恢复与新增照片保护测试。`git diff --check` 通过。测试仅使用 mock、合成照片、临时数据与随机端口，不连接真实 8765，不调用实时模型。
+
+第二轮清单 11 项均已完成，无跳过项。按组入口、视频与 #4 M2 仍未实现，PR #7 保持未合并。
+
 
 ## 2026-10-09 PR #10 第二轮完成（合并 #9 后）
 
@@ -288,3 +320,15 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `.venv/bin/python -m pytest -q`：235 passed；`node --test tests/`：28 passed。新增测试覆盖预览任务失败、已生成预览被移除、预览处理中继续等待、单件/批量错误一致且批量只尝试一次、原文件/说明/库存保留、手动核对、反馈失败保留候选与意见。
 - `tests/browser_batch.py`、`tests/browser_smoke.py` 均通过，前者同时覆盖 #9 的草稿/说明冲突恢复和新增云端告知。日志在 `artifacts/fix10-r2-browser-batch.log` 与 `artifacts/fix10-r2-browser-smoke.log`；均使用临时数据库、合成图片、假识别器及随机本机端口。
 - shell 语法检查、`git diff --check` 通过。完成前再次获取 origin/main，仍为 99add0f。第二轮没有调用真实 API、未连接 127.0.0.1:8765、未使用或修改真实库存；首轮的单张合成图片真实调用记录仍作为历史链路验证。
+
+## 2026-10-09 PR #7 合入 #10
+
+合入 `origin/main` 的 `ea2c810`（PR #10）。识别保留共享 `enqueue_in_transaction`，任务的模型字段改用 `vision_model()`；网页与 agent 入口仍在事务提交之后唤醒 worker，异常日志与下一轮继续执行的保护保留。单件、批次和反馈失败采用 #10 的云端文案与重试规则。README 同时保留云端配置、worktree 密钥引用说明和 MCP 文档；双方验证记录完整保留。
+
+收尾再次 fetch，合入最新 main `049e463`；相对 `ea2c810` 仅更新 `.gitignore` 中的本机编排状态忽略规则，应用和测试代码不变。
+
+- agent 识别回执回归补充配置模型断言，验证入队及完成后的任务都保留模型配置；既有测试继续覆盖提交后唤醒、回滚不唤醒、worker 锁错误后恢复，以及云端失败文案。
+- `.venv/bin/python -m pytest -q`：312 passed。
+- `node --test tests/`：28 passed。
+- `.venv/bin/python tests/browser_batch.py`、`.venv/bin/python tests/browser_smoke.py` 均通过。二维码等待保留同时检查加载完成和有效图片宽度的条件。
+- `git diff --check` 通过。测试仅使用临时数据、合成图片、假 HTTP 响应和随机本机端口；未连接真实库存 8765，未调用实时模型。PR #7 保持未合并。

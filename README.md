@@ -145,3 +145,76 @@ op run --env-file .inventory.secrets.env -- .venv/bin/python app.py --port "$INV
 通过 Orca 创建 worktree 时，`orca.yaml` 的 setup 钩子运行 `scripts/worktree_setup.sh`：从主 checkout 写时复制一份 `data/` 快照，软链接 `.venv`，并在被 Git 忽略的 `.inventory.env` 中分配一个固定端口（从 8766 起，跳过其他 worktree 已认领或正在监听的端口）。`start.command` 读取该端口，主 checkout 仍为 8765。快照不会与主干同步，需要刷新时删除 worktree 内的 `data/` 后重新运行脚本。不用 Orca 时可手动执行 `scripts/worktree_setup.sh <主 checkout> <worktree>`。
 
 setup 钩子还会复制主 checkout 的 `.inventory.secrets.env`（仅包含 `op://` 引用），新副本权限固定为 `0600`；只在目标 worktree 已将该文件加入 Git 忽略规则时复制，否则提示并跳过。目标已有文件时保留原配置，不复制或落盘解密后的密钥。自动测试使用临时数据目录和假的 HTTP 响应，不调用真实模型；云端连通性实测应单独通过 `op run` 发送合成图片，不使用库存照片。
+
+## MCP（M1：本机 stdio）
+
+`inventory_mcp.py` 是独立的 Python 进程，使用[官方 MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)，只通过 HTTP 调用库存应用。先安装锁定依赖并用 `start.command` 启动对应 checkout 的应用，再让客户端启动 MCP。MCP 自身不启动 Flask，也不打开 SQLite。当前固定使用 SDK 1.x 维护线；远程 HTTP MCP、OAuth 和手机客户端属于 #4 的 M2。
+
+地址按 `INVENTORY_URL` → 进程环境变量 `INVENTORY_PORT` → 脚本所在 checkout 的 `.inventory.env` 中 `INVENTORY_PORT` → `http://127.0.0.1:8765` 解析；`--checkout /绝对路径` 可指定配置归属。启动客户端的工作目录不影响选择。隐式回落到 8765 时会向 stderr 明确警告。显式 URL 必须是 HTTP(S) origin；明文 HTTP 仅允许 loopback 地址（含 localhost），其他主机必须使用 HTTPS。口令从同一 checkout 的 `data/access-code.txt` 读取；自定义数据目录用 `INVENTORY_DATA` 指定（环境变量优先于 `.inventory.env`，相对路径相对 checkout）。指定其他 URL 时也要把 `INVENTORY_DATA` 指向该实例的数据目录。服务端启用免口令模式时，通过 `/api/session` 自动识别，无需读取口令文件。请求附带 `X-Inventory-Client: web` 和与服务地址一致的 `Origin`。
+
+开发验证只用 worktree 端口或临时应用。8765 是真实库存，测试不得访问。不要把不同 worktree 的 MCP 注册为同一个名称；下面示例在目标 checkout 中运行，名称 `inventory-local` 可改成该 worktree 的专属名称。
+
+```sh
+inventory_checkout="$(pwd -P)"
+uv pip install --python "$inventory_checkout/.venv/bin/python" -r requirements.lock.txt
+
+# Claude Code
+claude mcp add --transport stdio --scope local inventory-local -- \
+  "$inventory_checkout/.venv/bin/python" "$inventory_checkout/inventory_mcp.py"
+
+# Codex
+codex mcp add inventory-local -- \
+  "$inventory_checkout/.venv/bin/python" "$inventory_checkout/inventory_mcp.py"
+```
+
+需要固定实例时，Claude Code 可在 `--transport` 前加 `--env INVENTORY_URL=http://127.0.0.1:8767 INVENTORY_DATA=/绝对路径/data`；Codex 可加 `--env INVENTORY_URL=http://127.0.0.1:8767 --env INVENTORY_DATA=/绝对路径/data`。端口请以目标 checkout 的 `.inventory.env` 为准。命令语法见 [Claude Code MCP](https://code.claude.com/docs/en/mcp) 和 [Codex MCP](https://developers.openai.com/codex/mcp)。
+
+Orca 中的 **Codex / Claude Code 终端会话**使用各自客户端的 MCP 配置。在对应 Orca worktree 终端执行上面的注册命令，然后开启新的对应客户端会话。例如，完成 Codex 注册后：
+
+```sh
+orca terminal create --worktree current --command 'codex' --json
+```
+
+这条 Orca 命令启动 Codex 会话；MCP 注册仍由 `codex mcp add` 完成。使用 Claude Code 时把命令中的 `codex` 换成 `claude`，并先执行 Claude Code 的注册命令。M1 不提供 Orca 独立 HTTP MCP 地址。
+
+| 工具 | 用途 |
+| --- | --- |
+| `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含历史及识别状态 |
+| `list_locations`、`list_review_queue` | 位置和待整理候选；指定 `batch_id` 可查询收集、重新整理的进展 |
+| `get_photo` | 将预览作为 MCP 图片交给 agent；未完成预览时提示稍后重试 |
+| `update_item`、`revert_change` | 修改指定字段；按历史编号恢复 before 快照 |
+| `create_item`、`commit_candidates` | 直接新建库存；核对选中候选并原子入库 |
+| `collect_photos`、`request_reorganize` | 收集照片进入后台整理；提交候选修改意见 |
+| `create_location`、`start_recognition` | 创建位置；触发单件识别，复用已有排队、运行或完成任务 |
+
+`create_item` 的 `photos` 接受 `[{"path":"/绝对路径/照片.jpg"}]`、`[{"url":"https://…"}]`、`[{"base64":"…"}]` 或 `[{"photo_id":"<sha256>.preview.jpg"}]`，每张只提供一种来源；最多 8 张，单张 20 MB。`collect_photos` 用相同结构，最多 20 张。URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公网：检查主机及全部 DNS 地址，连接固定到已检查 IP，每次跳转重新检查（最多 5 跳）；包含 DNS、响应头与正文的总时限为 60 秒。回环、私网、链路本地、未指定、组播及保留地址均拒绝。
+
+本机输入只接受普通文件，拒绝设备、FIFO 与目录。`INVENTORY_PHOTO_DIRS` 可放在进程环境或 checkout 的 `.inventory.env`（环境优先），用系统路径分隔符分隔允许目录（macOS/Linux 为 `:`），例如 `/Users/me/Photos:/Users/me/Scans`；相对目录锚定注册 checkout，符号链接按最终目标判断。未设置时允许读取任意位置的普通文件；设置为空则不允许本机文件。base64 支持空白和 MIME 折行；是否带 data URL 前缀或换行不影响同一内容的重放。两个照片写工具从内容摘要、回执查询到全部上传和最终写入，共用 50 秒总时限；超时后可用相同参数重试。
+
+`create_item.fields`、`update_item.changes` 和 `commit_candidates.changes[候选id]` 支持[需求文档第 9 节](docs/requirements.md#9-api-速查)的物品字段。数量默认 `quantity=null, precision=unknown`，身份默认 `identity=pending`；明确核实后才可传 `identity_verified=true` 并将身份设为 `confirmed`。分类规则、分类表、领域术语分别以 `inventory://classification`、`inventory://taxonomy`、`inventory://context` 提供。用户可授权 agent 直接核对入库，是否逐次确认交给客户端。
+
+`collect_photos` 支持 `note`（整批说明）与 `photo_notes`。单张说明的键可以是 `photos` 输入数组从 1 开始的字符串序号，例如 `{"1":"正面","2":"包装标签"}`，也可以是本批已知的 photo_id。上传后按输入顺序映射为实际照片 id，再去重保存；同一照片的多个键给出不同说明时会报错，避免丢失原文。`submitted_notes` 保留调用方原始键和文字，`result.note` / `result.photo_notes` 是后端保存的说明。
+
+说明原文保存为识别参考数据，并保留在相关候选的备注中；说明中的数量只作为文字，数量仍默认未知。每段最多 1,000 字，整批与单张说明合计最多 3,000 字。相同照片和说明复用原批次；说明不同时返回 409，不覆盖原批次。已分组照片、每组讲解和视频来源的专用入口仍是后续接口提案，本次不实现视频处理或按组建立候选。
+
+写工具自动读取所需的最新版本、生成稳定 `operation_id`，库存新建、修改、候选入库、撤销的 history 原因均带 `[agent]`。相同服务地址与调用参数默认视为同一操作：本机路径使用路径字符串与文件内容 SHA-256，同一路径换了照片会生成新操作，同一内容重放；base64 使用解码后字节的 SHA-256。URL 使用原始字符串，**同一 URL 换了内容需要新的 `request_key`**。`create_item` 和 `collect_photos` 先读取本机内容摘要/解码 base64，再查询持久回执；命中时跳过 URL 下载和全部上传。收集回执也保留后端按照片去重到其他批次的结果。服务端回执支持丢失响应和 MCP 重启后的重试。若有意再次执行同样的修改，传新的 `request_key`；发生 409 版本冲突时先重新查看。
+
+使用持久操作回执的工具以 `replayed: true` 标记历史回执（包括并发重叠后由服务端返回的回执），不代表本次刚写入或仍然生效；正常写入返回 `replayed: false`。`start_recognition` 重放另附 `current_job`，表示物品最新识别任务（可能是后续任务）；其他当前状态用 `get_item` 或 `list_review_queue` 查询。位置复用稳定 id，重新整理复用反馈 id。`revert_change` 会覆盖目标历史之后的字段修改，并新增历史；撤销 agent 新建或候选入库时标记 `disposed`，不物理删除物品或照片。
+
+`create_location`、`collect_photos`、`start_recognition` 不写入物品 history；请求中的 `[agent]` 原因不构成物品历史审计。持久化这几类操作的完整审计留待独立 issue，MCP 本轮不新增审计表结构。`request_reorganize` 的意见保存在批次反馈中。
+
+全部工具有 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`。可自动允许 5 个只读工具，写工具是否自动允许由用户决定。Claude Code 可在项目 `.claude/settings.local.json` 中合并以下名单：
+
+```json
+{"permissions":{"allow":[
+  "mcp__inventory-local__search_items",
+  "mcp__inventory-local__get_item",
+  "mcp__inventory-local__list_locations",
+  "mcp__inventory-local__list_review_queue",
+  "mcp__inventory-local__get_photo"
+]}}
+```
+
+支持工具审批配置的 Codex 版本可在 `[mcp_servers.inventory-local]` 下设置 `default_tools_approval_mode = "writes"`，使只读工具自动允许、写工具询问；逐工具覆盖见官方 MCP 文档。`enabled_tools` 只控制工具是否暴露，并不表示自动批准。Orca 终端中的会话沿用该客户端权限设置。
+
+验证命令：`.venv/bin/python -m pytest -q` 和 `node --test tests/`。`tests/test_inventory_mcp.py` 使用临时目录、随机端口和固定假识别器，通过真实 stdio 子进程验证完整收集、核对、撤销、重试流程；不依赖实时模型，也不访问 8765。

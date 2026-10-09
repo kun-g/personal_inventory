@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory, session
 from categories import category_table
+from operation_receipts import REPLAY_HEADER, replay
 from PIL import Image
 import qrcode
 from pillow_heif import register_heif_opener
@@ -52,18 +53,17 @@ def item_dict(row):
     return value
 
 
-def transaction_item(conn, b, fields, editing=False):
+def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次登记'):
     """Persist validated fields with the shared version, operation and history rules."""
     item_id = identifier(b.get('id'))
     op_id = identifier(b.get('operation_id'))
     payload_hash = hashlib.sha256(json.dumps(b, sort_keys=True).encode()).hexdigest()
     with conn:
         conn.execute('BEGIN IMMEDIATE')
-        op = conn.execute('SELECT * FROM operations WHERE id=?', (op_id,)).fetchone()
-        if op:
-            if op['payload_hash'] != payload_hash or op['kind'] != ('edit' if editing else 'create'):
-                abort(409, '该操作已经提交，请刷新查看记录')
-            return json.loads(op['result'])
+        previous = replay(conn, op_id, 'edit' if editing else 'create', item_id, payload_hash,
+                          conflict='该操作已经提交，请刷新查看记录')
+        if previous is not None:
+            return previous
         before = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
         if editing:
             if not before:
@@ -85,7 +85,7 @@ def transaction_item(conn, b, fields, editing=False):
             placeholders = ','.join('?' for _ in fields)
             conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{placeholders},?,?)',
                          (item_id, *fields.values(), now(), now()))
-            reason = '首次登记'
+            reason = creation_reason
         after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
         conn.execute('INSERT INTO history(item_id,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?)',
                      (item_id, json.dumps(item_dict(before)) if before else None, json.dumps(after), reason, now()))
@@ -125,6 +125,12 @@ def create_app(data_dir=None, password=None, testing=False):
         return g.db
 
     app.db = db
+
+    @app.after_request
+    def receipt_header(response):
+        if response.status_code < 400 and g.get('operation_replayed', False):
+            response.headers[REPLAY_HEADER] = 'true'
+        return response
 
     @app.teardown_appcontext
     def close_db(error):
@@ -350,6 +356,8 @@ def create_app(data_dir=None, password=None, testing=False):
     install(app)
     from batches import install as install_batches
     install_batches(app, validate_item, item_dict, now)
+    from agent_api import install as install_agent_api
+    install_agent_api(app, transaction_item, validate_item, item_dict, body, now)
     return app
 
 

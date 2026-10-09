@@ -163,8 +163,7 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('nav [data-view=locations]').click()
         page.locator('[data-label]').click()
         expect(page.locator('#print-area img')).to_be_visible()
-        expect(page.locator('#print-area img')).to_have_js_property('complete', True)
-        assert page.locator('#print-area img').evaluate('(img)=>img.complete && img.naturalWidth>0')
+        page.wait_for_function("() => { const img=document.querySelector('#print-area img'); return img.complete && img.naturalWidth>0; }")
         page.locator('#close-label').click()
         page.evaluate("switchView('capture')")
         # Recover a legacy queue with two expired photos using only one replacement.

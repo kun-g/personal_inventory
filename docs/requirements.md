@@ -219,6 +219,21 @@ AI 识别：可手动触发 `POST /api/items/<id>/recognition`，轮询 GET 获�
 
 候选字段在物品字段基础上增加 `id`、`selected`、`saved`、`feedback_history`。
 
+MCP M1 增量接口（沿用登录与同源校验，原接口行为不变）：
+
+POST/PUT 命中持久操作回执时附加响应头 `X-Inventory-Replayed: true`，JSON 和状态码保持原样；MCP 据此标记并发重叠的重放结果。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | /api/agent/operations/:operation_id | 返回 `{kind, result}` 写入回执；不存在返回 404，供丢失响应后的幂等重试 |
+| POST | /api/agent/items | 与新建物品相同字段，额外必填 `reason`；history 原因加 `[agent]` |
+| POST | /api/agent/batches | `{id, photos[1..20], location_id, operation_id, reason, note?, photo_notes?}`；沿用原批次去重行为，批次与操作回执原子提交，即使复用其他批次 id 也可按 operation_id 恢复；不写物品 history |
+| POST | /api/agent/batches/:id/commit | `{version, candidate_ids, changes?, operation_id, reason}`；changes 按候选 id 提供字段修改，仅提交现有未入库候选，保留其他候选与反馈；原子入库并记录 `[agent]` history |
+| POST | /api/agent/items/:id/recognition | `{operation_id, reason}`；复用现有排队、运行或完成识别任务，保存操作回执；重放是原快照，当前任务用 GET recognition 查询，不写物品 history |
+| POST | /api/items/:id/revert | `{version, history_id, operation_id, reason}`；恢复同一物品目标历史的 before 字段快照，版本递增并新增 history；agent 新建记录的 before 为空时仅标记 disposed |
+
+MCP `collect_photos` 支持可选 `note` 和 `photo_notes`，在 `submitted_notes` 保留原始键与文字。单张说明的键接受 `photos` 输入数组从 1 开始的字符串序号或本批已知 photo_id；上传后映射到实际照片 id，operation_id 仍使用调用方原始参数。重复照片的说明必须一致。两种建批入口共用说明校验、持久化和冲突规则，说明作为数据用于识别，数量仍默认未知。
+
 ## 10. 分支实验规则
 
 开始前需要在 main 上有一个基线提交（当前仓库还没有任何提交）。每个分支从基线开出，命名 `ui/<模型名>`，例如 `ui/claude-opus`、`ui/codex`、`ui/gemini`。建议用 worktree 并行，放在 `runtime/worktrees/personal_inventory-<模型名>/`。
