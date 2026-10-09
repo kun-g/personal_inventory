@@ -343,3 +343,15 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `git diff --check` 通过；CLI `--help` 已核对，客户端注册语法用本机 CLI help 核对。
 
 全部测试使用临时数据目录、合成照片与动态本机端口；未连接 `127.0.0.1:8765`，未读写 worktree 的库存快照，未调用真实模型。桌面客户端会话的手动连接未执行，协议连接由官方 MCP HTTP 客户端验证。
+
+## 2026-10-09 PR #24 第一轮修复：HTTP 认证与输入边界
+
+按协调者汇总修复 4 项必须修改，并处理 3 项附带建议，无跳过项。开工与全量测试前均获取并合并最新 `origin/main`（`6f6485a`），结果为 Already up to date。
+
+- HTTP 成功绑定后生成 256 位随机 bearer token，按监听地址和端口原子保存到数据目录中的 `0600` 文件；替换已有文件或符号链接不会读取旧目标。缺失、错误、重复 header 或上次启动的令牌均拒绝，GET/POST/DELETE 都需认证；stdio 不使用令牌。重复启动绑定失败不会覆盖运行中服务的令牌。新增 Git 忽略规则也保护自定义数据目录中的令牌文件，日志只显示路径。
+- HTTP 照片来源默认仅接受 base64 / URL；path 必须显式配置非空 `INVENTORY_PHOTO_DIRS` 并位于白名单内，校验先于读取、摘要与回执查询，符号链接按最终路径判断。HTTP 不接受 photo_id 来源；stdio 保留原来源规则。工具说明与 README 均写明差异。
+- 选择较低的明确上限：HTTP 单次 JSON 请求体总共 **32 MiB**，包含所有 base64、照片和其他参数；单张原始照片仍最多 20 MiB，大批输入需拆分。SDK 同时限制 Content-Length 与 chunked 请求，413 响应明确给出上限和分批提示；测试证明超过旧 4 MiB 上限的照片能成功入库、超过新上限的两种请求均不写入。
+- 默认 MCP 端口改为 **8760**，HTTP 启动拒绝 8765 和与后端相同的端口，包括后端隐式 80/443。README 更新 Claude Code bearer header、Codex bearer 环境变量、Orca 新终端的变量注入及重启后的令牌更新方式。
+- Host/Origin 增加带有效 session 的 POST tools/call 拒绝用例，并检查没有新位置写入；测试会话使用独立 HTTP client，超时放宽至 30 秒/流读取 60 秒。同步工具经 `anyio.to_thread` 执行，库存登录加锁并按认证代数合并并发刷新；测试覆盖首次登录与同时遇到 401 的两种竞争。
+
+验证：`.venv/bin/python -m pytest -q` **337 passed**，`node --test tests/` **28 passed**；其中 HTTP 专项 **25 passed**，IPv4/IPv6 均执行。`git diff --check` 与自定义数据目录的 token Git 忽略检查通过。所有测试使用临时数据、合成照片、受控 HTTP 响应或动态本机端口，未访问真实库存 8765、未读写 worktree 库存快照，未调用真实模型；桌面客户端手动会话仍未执行，注册参数用本机 CLI help 核对。
