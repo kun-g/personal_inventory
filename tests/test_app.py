@@ -755,3 +755,26 @@ def test_whitespace_notes_remain_stored_without_prompt_or_candidate_blocks(app, 
     batches.recognize_groups([Path(pid)],note=body['note'],photo_notes=body['photo_notes'])
     assert prompts[-1]==batches.PROMPT
     assert b['note']==body['note'] and b['photo_notes']==body['photo_notes']
+
+
+@pytest.mark.parametrize('changed', ['photos','location'])
+def test_batch_id_conflict_with_changed_photos_or_location_is_recoverable(app, client, location, changed):
+    pid=photo(client)[0]
+    body=dict(id=uid(),photos=[pid],location_id=location,note='原说明')
+    original=client.post('/api/batches',json=body,headers=H)
+    assert original.status_code==201
+    retry={**body}
+    if changed=='photos':
+        image=io.BytesIO();Image.new('RGB',(80,60),(12,34,56)).save(image,'PNG')
+        other=client.post('/api/photos',data={'photo':(io.BytesIO(image.getvalue()),'new.png')},headers=H).json['id']
+        retry['photos']=[pid,other]
+    else:
+        other=uid()
+        assert client.post('/api/locations',json=dict(id=other,name='新位置',code='NEW'),headers=H).status_code==201
+        retry['location_id']=other
+    response=client.post('/api/batches',json=retry,headers=H)
+    assert response.status_code==409
+    assert response.json.get('code')=='batch_notes_conflict'
+    assert response.json.get('batch_id')==body['id']
+    assert client.get('/api/batches/'+body['id']).json==original.json
+    assert len(client.get('/api/batches').json)==1

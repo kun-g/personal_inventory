@@ -5,8 +5,13 @@ const fs=require('node:fs');
 function harness(){
  const data=new Map();let writes=0,id=0,fail=false;
  const elements=new Map();
- const element=id=>{if(!elements.has(id))elements.set(id,{value:'',textContent:'',classList:{toggle(){},add(){},remove(){}}});return elements.get(id);};
- const context=vm.createContext({ArrayBuffer,Uint8Array,Blob,Error,Set,Promise,console,uid:()=>String(++id),$:element,store:async(name,mode,fn)=>{
+ const element=id=>{
+  if(!elements.has(id)){
+   const classes=new Set();elements.set(id,{value:'',textContent:'',classList:{contains:c=>classes.has(c),toggle(c,on){if(on??!classes.has(c))classes.add(c);else classes.delete(c);},add:c=>classes.add(c),remove:c=>classes.delete(c)}});
+  }
+  return elements.get(id);
+ };
+ const context=vm.createContext({ArrayBuffer,Uint8Array,Blob,Error,Set,Promise,console,setTimeout,uid:()=>String(++id),$:element,store:async(name,mode,fn)=>{
   const staged=new Map(data);const result=fn({get:k=>({result:structuredClone(data.get(k))}),put:(v,k)=>{if(v.bytes)writes++;staged.set(k,structuredClone(v));return {};},delete:k=>staged.delete(k)});
   if(fail){fail=false;throw new Error('disk full');}
   if(mode==='readwrite'){data.clear();for(const entry of staged)data.set(...entry);}return result?.result;
@@ -50,7 +55,10 @@ test('409 note conflict offers original batch navigation and resets the draft on
  const h=harness();
  await h.run("batchUpload={id:'retry-id',photos:[{id:'photo-id',bytes:new Uint8Array([1]).buffer}],location_id:'box',note:'未提交的修改'};persistBatchUpload()");
  h.element('batch-location').value='box';h.element('batch-note').value='未提交的修改';
- h.context.api=async()=>{throw Object.assign(new Error('说明不同，请打开原批次'),{status:409,code:'batch_notes_conflict',batch_id:'original-id'});};
+ h.context.api=async path=>{
+  if(path==='/api/batches/original-id')return {id:'original-id',photos:['photo-id']};
+  throw Object.assign(new Error('说明不同，请打开原批次'),{status:409,code:'batch_notes_conflict',batch_id:'original-id'});
+ };
  await h.element('batch-start').onclick();
  assert.doesNotMatch(h.element('batch-upload-status').textContent,/再次点击重试/);
  assert.match(h.element('batch-upload-status').textContent,/说明不同/);
@@ -66,6 +74,68 @@ test('409 note conflict offers original batch navigation and resets the draft on
  await h.run("batchRestored=false;batchUpload={};restoreBatchUpload();");
  assert.equal(h.run('batchUpload.recovered_note'),'未提交的修改');
 });
+test('adding photos after a conflict invalidates its action without deleting the new bytes',async()=>{
+ const h=harness();
+ await h.run("batchUpload={id:'retry-id',photos:[{id:'original-photo',bytes:new Uint8Array([1]).buffer}],location_id:'box',note:'说明'};persistBatchUpload()");
+ h.element('batch-location').value='box';
+ h.context.api=async path=>{
+  if(path==='/api/batches/original-id')return {photos:['original-photo']};
+  throw Object.assign(new Error('已有批次'),{status:409,code:'batch_notes_conflict',batch_id:'original-id'});
+ };
+ h.context.openReviewBatch=async()=>{};
+ await h.element('batch-start').onclick();
+ h.context.validatePhotos=()=>{};
+ h.context.snapshotBatchPhoto=async()=>({bytes:new Uint8Array([2]).buffer,name:'new.png'});
+ await h.run("addBatchPhotos({target:{files:[{}],value:'new.png'}})");
+ const manifest=structuredClone(h.data.get('batch-upload'));
+ const key=manifest.photos[1].draftKey;
+ await h.element('batch-open-original').onclick();
+ assert.deepEqual(h.data.get('batch-upload'),manifest);
+ assert.deepEqual([...new Uint8Array(h.data.get(key).bytes)],[2]);
+ assert.equal(h.run('batchConflict'),null);
+ assert.equal(h.element('batch-open-original').classList.contains('hidden'),true);
+});
+test('conflict recovery removes only photos the server batch actually owns',async()=>{
+ const h=harness();
+ await h.run("batchUpload={id:'retry-id',photos:[{id:'original-photo',bytes:new Uint8Array([1]).buffer},{id:'other-upload',bytes:new Uint8Array([2]).buffer}],location_id:'box',note:'说明'};persistBatchUpload()");
+ h.element('batch-location').value='box';
+ h.context.api=async path=>{
+  if(path==='/api/batches/original-id')return {photos:['original-photo']};
+  throw Object.assign(new Error('照片不同'),{status:409,code:'batch_notes_conflict',batch_id:'original-id'});
+ };
+ h.context.openReviewBatch=async()=>{};
+ await h.element('batch-start').onclick();
+ // Defensive check: even a stale/programmatic action cannot remove an unuploaded photo.
+ await h.run("batchUpload.photos.push({bytes:new Uint8Array([3]).buffer});persistBatchUpload()");
+ const before=h.data.get('batch-upload');
+ await h.element('batch-open-original').onclick();
+ const after=h.data.get('batch-upload');
+ assert.notEqual(after.id,before.id);
+ assert.deepEqual(after.photos.map(p=>p.draftKey),before.photos.slice(1).map(p=>p.draftKey));
+ assert.equal(h.data.has(before.photos[0].draftKey),false);
+ for(const p of before.photos.slice(1))assert.ok(h.data.get(p.draftKey).bytes);
+ await h.run('batchRestored=false;restoreBatchUpload()');
+ assert.equal(h.run('batchUpload.photos.length'),2);
+});
+for(const change of ['note','location','clear','submit'])test(`${change} invalidates a prior conflict`,async()=>{
+ const h=harness();await h.run("batchUpload.photos=[{id:'original-photo'}];batchUpload.location_id='box';persistBatchUpload()");
+ h.element('batch-location').value='box';
+ h.context.api=async()=>{throw Object.assign(new Error('已有批次'),{status:409,code:'batch_notes_conflict',batch_id:'original-id'});};
+ await h.element('batch-start').onclick();
+ if(change==='note'){h.element('batch-note').value='修改';await h.element('batch-note').oninput();}
+ if(change==='location'){h.element('batch-location').value='new-box';await h.element('batch-location').onchange();}
+ if(change==='clear')await h.element('batch-clear').onclick();
+ if(change==='submit'){
+  h.context.api=async()=>{
+   assert.equal(h.run('batchConflict'),null);
+   assert.equal(h.element('batch-open-original').classList.contains('hidden'),true);
+   throw new Error('网络中断');
+  };
+  await h.element('batch-start').onclick();
+ }
+ assert.equal(h.run('batchConflict'),null);
+ assert.equal(h.element('batch-open-original').classList.contains('hidden'),true);
+});
 test('returning to collection preserves note edits after a failed local save',async()=>{
  const h=harness();await h.run('restoreBatchUpload()');
  h.element('batch-note').value='旧说明';await h.element('batch-note').oninput();
@@ -79,7 +149,7 @@ test('successful submission with failed reset keeps note UI and memory consisten
  const h=harness();await h.run('restoreBatchUpload()');
  await h.run("batchUpload.photos=[{id:'photo-id'}];batchUpload.note='已经提交';persistBatchUpload()");
  h.element('batch-location').value='box';h.element('batch-note').value='已经提交';
- h.context.api=async()=>{h.fail();return {id:'server-id'};};
+ h.context.api=async()=>{h.fail();return {id:'server-id',photos:['photo-id']};};
  await h.element('batch-start').onclick();
  assert.equal(h.element('batch-note').value,h.run('batchUpload.note'));
  assert.match(h.element('batch-upload-status').textContent,/已保存/);

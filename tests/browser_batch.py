@@ -72,6 +72,20 @@ with tempfile.TemporaryDirectory() as temp:
         original_batch=conflict.value.json()['batch_id']
         expect(page.locator('#batch-open-original')).to_be_visible()
         expect(page.locator('#batch-upload-status')).not_to_contain_text('再次点击重试')
+        extra=Path(temp)/'after-conflict.png';Image.new('RGB',(200,200),(20,40,160)).save(extra)
+        page.locator('#batch-files').set_input_files(str(extra))
+        expect(page.locator('#batch-photo-draft img')).to_have_count(3)
+        expect(page.locator('#batch-open-original')).to_be_hidden()
+        # A queued click on the old action must be harmless after the draft changes.
+        page.evaluate("$('batch-open-original').onclick()")
+        expect(page.locator('#batch-photo-draft img')).to_have_count(3)
+        assert page.evaluate("""async()=>{
+            const p=batchUpload.photos[2];
+            const body=await store('draft','readonly',s=>s.get(p.draftKey));
+            return !p.id && body.bytes.byteLength>0;
+        }""")
+        page.locator('[data-batch-remove="2"]').click()
+        expect(page.locator('#batch-photo-draft img')).to_have_count(2)
         # Reverting to the original note still permits an idempotent retry.
         page.locator('#batch-note').fill(note)
         with page.expect_response(lambda response: response.url.endswith('/api/batches') and response.request.method=='POST') as retried:

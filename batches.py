@@ -159,8 +159,8 @@ def install(app, validate_item, item_dict, now):
     @app.get('/api/batches/<bid>')
     def detail(bid):return jsonify(public(get(bid)))
 
-    def notes_conflict(prior):
-        return jsonify(error='这些照片已提交且说明不同；新说明尚未保存，请打开原批次核对',
+    def notes_conflict(prior, error='这些照片已提交且说明不同；新说明尚未保存，请打开原批次核对'):
+        return jsonify(error=error,
                        code='batch_notes_conflict',batch_id=prior['id']),409
 
     @app.post('/api/batches')
@@ -183,7 +183,7 @@ def install(app, validate_item, item_dict, now):
             app.db().execute('BEGIN IMMEDIATE')
             old=app.db().execute('SELECT * FROM batches WHERE id=?',(bid,)).fetchone()
             if old:
-                if json.loads(old['photos'])!=photos or old['location_id']!=loc or old['source_item_id']!=source:abort(409,'该批次已提交，请重新打开')
+                if json.loads(old['photos'])!=photos or old['location_id']!=loc or old['source_item_id']!=source:return notes_conflict(old,'该批次已提交且照片、位置或来源不同；本次修改尚未保存，请打开原批次核对')
                 if old['note']!=note or json.loads(old['photo_notes'])!=photo_notes:return notes_conflict(old)
                 return jsonify(public(old))
             conflict=None
