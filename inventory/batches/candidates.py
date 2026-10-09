@@ -78,9 +78,19 @@ def candidate_notes(model_notes, batch, photos, quantity_quote=''):
 def candidate(photo, location, **values):
     return dict(id=str(uuid.uuid4()),name=values.get('name') or '待确认物品',model=values.get('model',''),category=values.get('category',''),notes=values.get('notes',''),photos=[photo],location_id=location,quantity=None,precision='unknown',unit='件',condition='untested',identity='pending',selected=False,saved=False)
 
-def recognized_candidate(row, batch, photos, location):
+def recognized_candidate(row, batch, photos, location, *, share_note=False):
     entry=candidate(photos[0],location,**row)
     entry['photos']=list(dict.fromkeys(photos))
     entry.update({k:row[k] for k in ('quantity','precision','unit','quantity_locked','quantity_evidence') if k in row})
     entry['notes']=candidate_notes(entry['notes'],batch,entry['photos'],row.get('quantity_quote',''))
+    raw=row.get('attributes') if isinstance(row.get('attributes'), dict) else None
+    if isinstance(raw, dict):
+        # Ground only this candidate's photos. The batch note is shared, so it
+        # counts only when the caller has already decided this is the sole item.
+        from attributes import accept_extraction
+        document=accept_extraction(entry.get('category') or '', raw,
+            note=batch.get('note', '') if share_note else '',
+            photo_notes=batch.get('photo_notes'), photos=entry['photos'])
+        if document['capabilities'] or document['parameters']:
+            entry['attributes']=document
     return entry

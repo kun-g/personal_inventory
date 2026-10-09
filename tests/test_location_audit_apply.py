@@ -97,12 +97,16 @@ def test_idle_candidates_skip_reserved_and_held_items(app, client):
     found = {row['item_id'] for row in recorded.json['idle_candidates']}
     assert found == {plain['id'], intended['id']}
     assert {row['item_id'] for row in plan(client, box['id'])['idle_candidates']} == found
-    before = current_item(client, reserved)
-    history = client.get(f'/api/items/{reserved["id"]}/history').json
-    refused = decide(client, reserved, box['id'], 'discard')[0]
-    assert refused.status_code == 409 and refused.json['code'] == 'idle_not_candidate'
-    assert current_item(client, reserved) == before
-    assert client.get(f'/api/items/{reserved["id"]}/history').json == history
+    commitments = client.get(f"/api/projects/{project['id']}").json['commitments']
+    for item in (reserved, held):
+        before = current_item(client, item)
+        history = client.get(f'/api/items/{item["id"]}/history').json
+        refused, body = decide(client, item, box['id'], 'discard')
+        assert refused.status_code == 409 and refused.json['code'] == 'idle_not_candidate'
+        assert current_item(client, item) == before
+        assert client.get(f'/api/items/{item["id"]}/history').json == history
+        assert client.get(f"/api/projects/{project['id']}").json['commitments'] == commitments
+        assert client.get(f'/api/agent/operations/{body["operation_id"]}').status_code == 404
 
 
 @pytest.mark.parametrize('action', ['reserve', 'checkout'])
@@ -127,6 +131,8 @@ def test_disposing_reserved_or_held_stock_leaves_data_unchanged(app, client, act
         assert failure.value.code == 'stock_committed'
     finally:
         conn.close()
+    refused = client.put(f'/api/items/{item["id"]}', headers=H, json=body)
+    assert refused.status_code == 409 and refused.json['code'] == 'stock_committed'
     assert current_item(client, item) == before
     assert client.get(f"/api/projects/{project['id']}").json['commitments'] == commitments
     assert client.get(f"/api/items/{item['id']}/history").json == history
