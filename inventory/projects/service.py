@@ -12,7 +12,7 @@ from inventory import _operations_impl as operations
 from inventory.commands import Command
 from inventory.errors import DomainError
 from inventory.values import identifier, now
-from inventory.quantities import quantity_value
+from inventory.quantities import quantity_value, exact_result
 from inventory.db import immediate
 from inventory.items.service import (change_stock_quantity, initialize_stock,
                                      backfill_stock_events)
@@ -52,13 +52,6 @@ def whole_version(value, message):
     if type(value) is not int or value < 1:
         fail('invalid', message)
     return value
-
-
-def exact_result(value):
-    result = float(value)
-    if Decimal(str(result)) != value:
-        fail('quantity_precision', '数量变化小于库存存储精度，请改用更小的单位并重新盘点')
-    return result
 
 
 def add(left, right):

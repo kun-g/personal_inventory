@@ -110,11 +110,19 @@ def validate_candidates(ctx, b, rows):
     if not set(saved).issubset(seen):raise DomainError('invalid','已入库条目不能从批次删除')
     return checked, fields_by_id
 
-def _commit(ctx, batch, rows, reason):
+def _separate_ids(payload, rows):
+    ids = payload.get('separate_candidate_ids', [])
+    selected = {row['id'] for row in rows if row['selected'] and not row['saved']}
+    if not isinstance(ids, list) or any(not isinstance(value, str) for value in ids) or set(ids) - selected:
+        raise DomainError('invalid', '只有本次选中候选可声明为另一件实物')
+    return ids
+
+
+def _commit(ctx, batch, rows, reason, separate_ids=()):
     for row in rows:
         if not row['selected'] or row['saved']:
             continue
-        if all(photo in batch['existing_links'] for photo in row['photos']):
+        if row['id'] not in separate_ids and all(photo in batch['existing_links'] for photo in row['photos']):
             raise DomainError('already_linked', '照片已关联库存，请打开已有物品，避免重复入库')
         create_candidate(ctx, row, batch['photos'], reason=reason)
         row.update(saved=True, selected=False)
@@ -167,13 +175,15 @@ class SaveDraft(Command):
         if self.commit:
             if not any(row['selected'] and not row['saved'] for row in rows):
                 raise DomainError('invalid', '请先勾选要入库的候选')
-            _commit(ctx, batch, rows, operations._reason(ctx, None, default='批量整理后确认入库'))
+            _commit(ctx, batch, rows, operations._reason(ctx, None, default='批量整理后确认入库'),
+                    _separate_ids(payload, rows))
         conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
                      (json.dumps(rows), now(), bid))
         return public(conn, get(conn, bid))
 
 
 class CommitBatch(SaveDraft):
+    fields = SaveDraft.fields | {'separate_candidate_ids'}
     kind = 'batch_commit'
     required_operation = True
     conflict = '操作已经提交，请重新打开批次'
@@ -181,7 +191,7 @@ class CommitBatch(SaveDraft):
 
 
 class CommitCandidates(Command):
-    fields = frozenset(('version', 'candidate_ids', 'changes', 'reason'))
+    fields = frozenset(('version', 'candidate_ids', 'changes', 'reason', 'separate_candidate_ids'))
     kind = 'agent_commit'
 
     def _execute(self, ctx):
@@ -209,7 +219,7 @@ class CommitCandidates(Command):
                 raise DomainError('invalid', '候选字段无效')
             fields = validate_candidate(ctx, {**row, **patch}, batch['photos'])
             row.update(fields, photos=json.loads(fields['photos']), selected=True)
-        _commit(ctx, batch, [row for row in rows if row['id'] in ids], reason)
+        _commit(ctx, batch, [row for row in rows if row['id'] in ids], reason, _separate_ids(payload, rows))
         conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
                      (json.dumps(rows), now(), bid))
         return public(conn, get(conn, bid))
@@ -283,3 +293,94 @@ class GiveFeedback(Command):
         conn.execute('UPDATE batches SET version=version+1,updated_at=? WHERE id=?', (now(), bid))
         ctx._notify('batches')
         return operations.Result(public(conn, get(conn, bid)), status=202)
+
+
+def review_candidate(conn, batch_id, candidate_id):
+    batch = public(conn, get(conn, batch_id))
+    candidate = next((row for row in batch['candidates'] if row['id'] == candidate_id and not row['saved']), None)
+    if candidate is None:
+        raise DomainError('not_found', '候选不存在或已经入库')
+    return batch, candidate
+
+
+def candidate_duplicates(conn, batch_id, candidate_id, photo_directory=None, *, item_id=None):
+    from inventory.items.service import candidate_duplicates as find, candidate_merge_plan
+    batch, candidate = review_candidate(conn, batch_id, candidate_id)
+    result = {'batch_id': batch_id, 'candidate_id': candidate_id, 'version': batch['version']}
+    if item_id is not None:
+        result['merge_plan'] = candidate_merge_plan(conn, candidate, item_id, photo_directory)
+    else:
+        result['matches'] = find(conn, candidate, photo_directory)
+    return result
+
+
+def _expect_reviewable(batch, version):
+    operations._expect_version(batch['version'], version, '批次已更新，请重新核对', strict=True)
+    if batch['status'] != 'ready' or any(job['status'] in ('queued', 'running') for job in batch['feedback']):
+        raise DomainError('busy', '请等待整理完成或转为手动整理')
+
+
+class MergeCandidate(Command):
+    kind = 'batch.merge_candidate'
+    fields = frozenset(('version', 'candidate_id', 'item_id', 'item_version', 'attribute_version',
+                        'quantity_mode', 'photos', 'choices', 'reason'))
+
+    def _execute(self, ctx):
+        from inventory.items.service import merge_candidate
+        batch, candidate = review_candidate(ctx.conn, self.target, self.payload.get('candidate_id'))
+        _expect_reviewable(batch, self.payload.get('version'))
+        validate_candidate(ctx, candidate, batch['photos'])
+        reason = operations._reason(ctx, self.payload.get('reason'))
+        source = f'合并自批次 {batch["id"]} 候选 {candidate["id"]}'
+        reason = reason[:100] + ' · ' + source
+        result = merge_candidate(ctx, candidate, self.payload, reason=reason)
+        merge_id = ctx._operation_id
+        candidate.update(saved=True, selected=False, merged_into=result['item']['id'], merge_id=merge_id)
+        ctx.conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
+                         (json.dumps(batch['candidates']), now(), batch['id']))
+        ctx.conn.execute('''INSERT INTO candidate_merges(id,batch_id,candidate_id,item_id,history_id,
+                         attribute_history_id,item_version,attribute_version,created_at) VALUES(?,?,?,?,?,?,?,?,?)''',
+                         (merge_id, batch['id'], candidate['id'], result['item']['id'], result['history_id'],
+                          result['attribute_history_id'], result['item']['version'], result['attribute_version'], now()))
+        return {**result, 'merge_id': merge_id, 'batch_id': batch['id'], 'candidate_id': candidate['id'],
+                'version': batch['version'] + 1}
+
+
+def merge_record(conn, merge_id):
+    record = conn.execute('SELECT * FROM candidate_merges WHERE id=?', (merge_id,)).fetchone()
+    if record is None:
+        raise DomainError('not_found', '合并记录不存在')
+    return {**dict(record), 'version': get(conn, record['batch_id'])['version']}
+
+
+class RevertCandidateMerge(Command):
+    kind = 'batch.revert_merge'
+    fields = frozenset(('version', 'reason'))
+
+    def _execute(self, ctx):
+        from inventory.items.service import revert_candidate_merge
+        record = merge_record(ctx.conn, self.target)
+        if record['reverted']:
+            raise DomainError('invalid_state', '这次合并已经撤销')
+        batch = public(ctx.conn, get(ctx.conn, record['batch_id']))
+        _expect_reviewable(batch, self.payload.get('version'))
+        candidate = next((row for row in batch['candidates'] if row.get('merge_id') == record['id']), None)
+        if candidate is None or candidate.get('merged_into') != record['item_id']:
+            raise DomainError('invalid_state', '候选关联已经变化，不能撤销')
+        reason = operations._reason(ctx, self.payload.get('reason'))
+        result = revert_candidate_merge(ctx, record, reason=reason[:190] + ' · 撤销合并 ' + record['id'])
+        candidate.update(saved=False, selected=False)
+        candidate.pop('merged_into', None)
+        candidate.pop('merge_id', None)
+        ctx.conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
+                         (json.dumps(batch['candidates']), now(), batch['id']))
+        ctx.conn.execute('UPDATE candidate_merges SET reverted=1,undo_attribute_history_id=? WHERE id=?',
+                         (result['undo_attribute_history_id'], record['id']))
+        return {'item': result['item'], 'merge_id': record['id'], 'batch_id': batch['id'],
+                'candidate_id': candidate['id'], 'version': batch['version'] + 1, 'reverted': True}
+
+
+def merge_attribute_history(conn, item_id):
+    """Read-only merge boundaries for the item domain's snapshot-undo guard."""
+    rows = conn.execute('SELECT attribute_history_id,undo_attribute_history_id FROM candidate_merges WHERE item_id=?', (item_id,))
+    return [value for row in rows for value in row if value is not None]

@@ -17,6 +17,15 @@ def quantity_value(value):
         raise ValueError() from exc
 
 
+def exact_result(value):
+    """Convert a final Decimal balance without silently losing a stock change."""
+    from inventory.errors import DomainError
+    result = float(value)
+    if Decimal(str(result)) != value:
+        raise DomainError('quantity_precision', '数量变化小于库存存储精度，请改用更小的单位并重新盘点')
+    return result
+
+
 ZH_DIGITS = {word: value for value, word in enumerate('零一二三四五六七八九')}
 ZH_DIGITS.update({'〇': 0, '两': 2})
 COUNT_UNITS = set('件块个袋根本台只张盒包套对双条瓶罐支枚颗把卷片组束捆串节部辆盘筒管桶盏盆棵份箱副打粒册')

@@ -242,8 +242,15 @@ class RevertItem(Command):
         else:
             restored = json.loads(history['before_json'])
         suffix = f' (revert #{history_id})'
-        return _write(ctx, item_id, validate_item(ctx, restored), before=current,
-                      reason=reason[:250 - len(suffix)] + suffix)
+        after = _write(ctx, item_id, validate_item(ctx, restored), before=current,
+                       reason=reason[:250 - len(suffix)] + suffix)
+        # Older imported snapshots can lack versions; restore their fields but
+        # never invent ancestry that could authorize a later composite undo.
+        restored_version = restored.get('version')
+        if history['before_json'] is not None and type(restored_version) is int:
+            from inventory.items.reversals import record
+            record(ctx, item_id, 'item', after['version'], restored_version)
+        return after
 
 
 class RequestRecognition(Command):
@@ -334,10 +341,15 @@ def assert_item_revert(conn, current, history):
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_item_events'").fetchone():
         return
     before = json.loads(history['before_json']) if history['before_json'] else None
-    event = conn.execute('SELECT MAX(version) FROM stock_item_events WHERE item_id=?',
-                         (current['id'],)).fetchone()[0]
-    if event is not None and (before is None or before.get('version', 0) < event):
-        raise DomainError('stock_committed', '这条历史跨过库存变动，请使用项目释放、归还或库存撤销；盘点请编辑并记录原因')
+    from inventory.items.reversals import active_events, restorations
+    events = {row['version']: row['history_id'] for row in conn.execute(
+        'SELECT version,history_id FROM stock_item_events WHERE item_id=?', (current['id'],))}
+    links = restorations(conn, current['id'], 'item')
+    previous = before.get('version', 0) if before else 0
+    if (history['id'] in events.values() or
+            active_events(current['version'], links, events) != active_events(previous, links, events)):
+        raise DomainError('stock_committed', '这条历史跨过库存变动，请使用项目释放、归还或整次合并撤销；盘点请编辑并记录原因')
+
 
 
 class MoveStock(Command):
@@ -409,3 +421,23 @@ def backfill_stock_events(conn):
                 history_id=COALESCE(stock_item_events.history_id,excluded.history_id),actor=excluded.actor''',
                 (movement['item_id'], after['version'], history['id'] if history else None,
                  movement['operation_id'], movement['actor'], 'project_stock'))
+
+
+def candidate_duplicates(conn, candidate, photo_directory=None):
+    from inventory.items.duplicates import matches
+    return matches(conn, candidate, photo_directory)
+
+
+def candidate_merge_plan(conn, candidate, item_id, photo_directory=None):
+    from inventory.items.merging import plan
+    return plan(conn, candidate, item_id, photo_directory)
+
+
+def merge_candidate(ctx, candidate, payload, *, reason):
+    from inventory.items.merging import merge
+    return merge(ctx, candidate, payload, reason=reason)
+
+
+def revert_candidate_merge(ctx, record, *, reason):
+    from inventory.items.merging import revert
+    return revert(ctx, record, reason=reason)

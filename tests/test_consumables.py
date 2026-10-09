@@ -6,6 +6,7 @@ import pytest
 
 from attributes import CONSUMABLE_CATEGORY, consumable_traits
 from inventory.context import Context
+from inventory.batches.service import merge_attribute_history
 from inventory.errors import DomainError
 from inventory.items.attributes import RevertAttributes, SetAttributes
 from inventory.items.consumables import ConsumableAction, list_consumables
@@ -163,7 +164,7 @@ def test_direct_apply_all_actions_receipts_versions_audit_and_revert(app, client
     attrs(client, item, **remaining(moisture_proof='是', expires_on='2027-01-31'))
     with app.app_context():
         conn = app.db()
-        ctx = Context(conn, actor='mcp')
+        ctx = Context(conn, actor='mcp', merge_attribute_history=merge_attribute_history)
         version = 1
         for action, extra in [('record_remaining', dict(quantity=0.2, precision='estimate', unit='卷')),
                               ('restock', dict(quantity=2, precision='estimate', unit='卷')),
@@ -517,7 +518,7 @@ def test_revert_removes_bad_observation_and_can_redo_branch(app, client, locatio
     bad = on_date(app, '2026-10-09')
     assert bad['rate_source'] == 'history' and 'expiring' not in bad['status']
     with app.app_context():
-        reverted = apply(Context(app.db()), RevertAttributes(dict(operation_id=uid(), version=2,
+        reverted = apply(Context(app.db(), merge_attribute_history=merge_attribute_history), RevertAttributes(dict(operation_id=uid(), version=2,
                          history_id=mistaken['history_id'], reason='撤销误记'), target=item['id']))
     restored = on_date(app, '2026-10-09')
     assert restored['rate_source'] == 'default' and restored['remaining_days'] == 112
@@ -525,7 +526,7 @@ def test_revert_removes_bad_observation_and_can_redo_branch(app, client, locatio
     for key in ('quantity', 'consumption_rate', 'runs_out_on', 'status'):
         assert restored[key] == original[key]
     with app.app_context():
-        apply(Context(app.db()), RevertAttributes(dict(operation_id=uid(), version=3,
+        apply(Context(app.db(), merge_attribute_history=merge_attribute_history), RevertAttributes(dict(operation_id=uid(), version=3,
               history_id=reverted['history_id'], reason='恢复先前记录'), target=item['id']))
     redone = on_date(app, '2026-10-09')
     assert redone['rate_source'] == 'history' and redone['quantity'] == bad['quantity']
@@ -539,7 +540,7 @@ def test_revert_older_edit_removes_later_overwritten_observations(app, client, l
     dated_action(app, item, monkeypatch, '2026-09-21', version=2, quantity=2, precision='estimate', unit='瓶')
     set_clock(monkeypatch, '2026-10-01')
     with app.app_context():
-        apply(Context(app.db()), RevertAttributes(dict(operation_id=uid(), version=3,
+        apply(Context(app.db(), merge_attribute_history=merge_attribute_history), RevertAttributes(dict(operation_id=uid(), version=3,
               history_id=first['history_id'], reason='撤销错误分支'), target=item['id']))
     result = on_date(app, '2026-10-01')
     assert result['rate_source'] == 'default' and result['observed_on'] == '2026-09-01'
@@ -558,7 +559,7 @@ def test_same_day_correction_replaces_bad_endpoint(app, client, location, monkey
     assert result['rate_source'] == 'default' and result['observed_on'] == '2026-10-08'
     assert result['remaining_days'] == 119 and 'expiring' in result['status']
     with app.app_context():
-        apply(Context(app.db()), RevertAttributes(dict(operation_id=uid(), version=3,
+        apply(Context(app.db(), merge_attribute_history=merge_attribute_history), RevertAttributes(dict(operation_id=uid(), version=3,
               history_id=corrected['history_id'], reason='撤销更正'), target=item['id']))
     assert on_date(app, '2026-10-09')['rate_source'] == 'history'
 
@@ -683,7 +684,7 @@ def test_legacy_revert_receipt_uses_unique_before_snapshot(app, client, location
     with app.app_context():
         conn = app.db()
         op = uid()
-        apply(Context(conn), RevertAttributes(dict(operation_id=op, version=2,
+        apply(Context(conn, merge_attribute_history=merge_attribute_history), RevertAttributes(dict(operation_id=op, version=2,
               history_id=mistaken['history_id'], reason='撤销误记'), target=item['id']))
         conn.execute("UPDATE operations SET result=json_remove(result,'$.reverted_history_id') WHERE id=?", (op,))
         conn.commit()
@@ -714,7 +715,7 @@ def test_ambiguous_legacy_revert_does_not_invent_observation_date(app, client, l
     with app.app_context():
         conn = app.db()
         op = uid()
-        apply(Context(conn), RevertAttributes(dict(operation_id=op, version=3,
+        apply(Context(conn, merge_attribute_history=merge_attribute_history), RevertAttributes(dict(operation_id=op, version=3,
               history_id=mistaken['history_id'], reason='撤销误记'), target=item['id']))
         conn.execute("UPDATE operations SET result=json_remove(result,'$.reverted_history_id') WHERE id=?", (op,))
         conn.commit()

@@ -10,6 +10,7 @@ REPLAY_HEADER = 'X-Inventory-Replayed'
 
 def context():
     app = current_app
+    from inventory.batches.service import merge_attribute_history
     # API routes run after app.protect has verified the session (or explicit NO_AUTH mode).
     actor = ('worker' if not has_request_context() else
              'mcp' if request.path.startswith('/api/agent/') else 'web')
@@ -21,7 +22,8 @@ def context():
                    showcase_view=getattr(app, 'current_showcase', None),
                    showcase_candidate_view=getattr(app, 'showcase_candidate_view', None),
                    showcase_background=getattr(app, 'showcase_background', None),
-                   photo_state=getattr(app, 'showcase_photo_state', None))
+                   photo_state=getattr(app, 'showcase_photo_state', None),
+                   merge_attribute_history=merge_attribute_history)
 
 
 def response(result, status=None):
