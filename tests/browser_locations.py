@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as temp:
             page.goto(base)
             page.locator('#password').fill('browser-test')
             page.locator('#login-form button').click()
-            expect(page.locator('#view-batch')).to_be_visible()
+            expect(page.locator('.view:not(.hidden)')).to_be_visible()
             page.locator('nav [data-view=locations]').click()
             def open_location(loc):
                 page.locator(f'[data-manage-location="{loc["id"]}"]').click()
@@ -84,7 +84,6 @@ with tempfile.TemporaryDirectory() as temp:
             page.locator('#location-archive').click()
             expect(page.locator('#location-edit-dialog')).not_to_be_visible()
             expect(page.locator(f'#batch-location option[value="{box["id"]}"]')).to_have_count(0)
-            expect(page.locator(f'#capture-location option[value="{box["id"]}"]')).to_have_count(0)
             expect(page.locator(f'#filter-location option[value="{box["id"]}"]')).to_have_count(1)
             expect(page.locator(f'#edit-location option[value="{box["id"]}"]')).to_have_count(1)
             page.locator(f'[data-label="{box["id"]}"]').click()
@@ -109,7 +108,7 @@ with tempfile.TemporaryDirectory() as temp:
             expect(page.locator('#location-edit-dialog')).not_to_be_visible()
             page.locator('nav [data-view=find]').click()
             page.locator('#filter-state').select_option('unlocated')
-            expect(page.locator('#result-count')).to_have_text('共 1 条记录')
+            expect(page.locator('#result-count')).to_have_text('筛选结果 · 1')
             expect(page.locator('.item-card')).to_contain_text('UNLOCATED')
             page.locator('nav [data-view=locations]').click()
             open_location(draft_location)
@@ -131,13 +130,7 @@ with tempfile.TemporaryDirectory() as temp:
             page.locator('#location-delete').click()
             expect(page.locator('#location-edit-dialog')).not_to_be_visible()
             expect(page.locator(f'[data-manage-location="{box["id"]}"]')).to_have_count(0)
-            # Both photo drafts retain their selected archived location across reloads and refresh.
-            page.evaluate("switchView('capture')")
-            page.locator('#capture-location').select_option(draft_location['id'])
-            page.locator('#item-name').fill('草稿照片')
-            page.locator('#album-input').set_input_files(str(image))
-            expect(page.locator('#photo-preview img')).to_have_count(1)
-            page.evaluate('draftChain')
+            # The unified collection preserves selected archived/deleted locations and bytes.
             page.locator('nav [data-view=collect]').click()
             page.locator('#batch-location').select_option(draft_location['id'])
             page.locator('#batch-files').set_input_files(str(image))
@@ -145,40 +138,23 @@ with tempfile.TemporaryDirectory() as temp:
             page.evaluate('batchLocalChain')
             assert change(draft_location, '/archive', archived=True).status_code == 200
             page.reload()
-            expect(page.locator('#view-batch')).to_be_visible()
-            page.locator('nav [data-view=collect]').click()
+            expect(page.locator('#view-collect')).to_be_visible()
             expect(page.locator('#batch-location')).to_have_value(draft_location['id'])
             expect(page.locator('#batch-location option:checked')).to_contain_text('已归档')
             expect(page.locator('#batch-photo-draft img')).to_have_count(1)
-            page.evaluate("switchView('capture')")
-            expect(page.locator('#capture-location')).to_have_value(draft_location['id'])
-            expect(page.locator('#capture-location option:checked')).to_contain_text('已归档')
-            expect(page.locator('#photo-preview img')).to_have_count(1)
-            page.evaluate('refresh()')
-            expect(page.locator('#capture-location')).to_have_value(draft_location['id'])
-            # A deleted location cannot strand an uploaded queue photo: repair changes only location.
-            page.locator('#capture-location').select_option(gone_location['id'])
-            page.route('**/api/items', lambda route: route.abort() if route.request.method == 'POST' else route.continue_())
-            page.locator('#save-item').click()
-            expect(page.locator('#queue-count')).to_have_text('1')
-            expect(page.locator('#queue-list')).to_contain_text('连接中断')
-            before = page.evaluate('queueSnapshot()')[0]
-            assert before['uploaded'] and before['photos']
-            assert change(gone_location, '/archive', archived=True).status_code == 200
-            page.evaluate('refresh()')
-            expect(page.locator('#queue-list option:checked')).to_contain_text('已归档')
+            page.locator('#batch-location').select_option(gone_location['id'])
             assert change(gone_location, method='delete').status_code == 200
-            page.unroute('**/api/items')
-            page.locator('#retry-all').click()
-            expect(page.locator('#queue-list [data-repair-location]')).to_be_visible()
-            expect(page.locator('#queue-list option:checked')).to_contain_text('已删除')
-            retained = page.evaluate('queueSnapshot()')[0]
-            assert retained['uploaded'] == before['uploaded'] and len(retained['photos']) == len(before['photos'])
-            page.locator('#queue-list [data-queue-location]').select_option(system['id'])
-            page.locator('#queue-list [data-repair-location]').click()
-            expect(page.locator('#queue-count')).to_have_text('0')
-            saved = next(i for i in client.get('/api/items').json if i['id'] == before['data']['id'])
-            assert saved['location_id'] == CARRY and saved['photos'] == before['uploaded']
+            page.locator('#batch-start').click()
+            expect(page.locator('#batch-upload-status')).to_contain_text('请先选择存放位置')
+            before=page.evaluate('batchUpload.photos.map(p=>({id:p.id,size:p.bytes.byteLength}))')
+            assert before[0]['id'] and before[0]['size']
+            page.evaluate('refresh()')
+            expect(page.locator('#batch-location option:checked')).to_contain_text('已删除')
+            page.locator('#batch-location').select_option(system['id'])
+            page.locator('#batch-start').click()
+            expect(page.locator('#view-batch')).to_be_visible()
+            saved=client.get('/api/batches').json[0]
+            assert saved['location_id']==CARRY and saved['photos']==[p['id'] for p in before]
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             assert not errors, errors
             browser.close()

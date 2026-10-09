@@ -1,37 +1,621 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#214f3c"><title>有物 · 个人库存</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/style.css"><script src="/static/photos.js" defer></script><script src="/static/app.js" defer></script><script src="/static/locations.js" defer></script><script src="/static/recognition.js" defer></script><script src="/static/upload.js" defer></script><script src="/static/edit-photos.js" defer></script><script src="/static/photo-previews.js" defer></script><script src="/static/batches.js" defer></script><script src="/static/review.js" defer></script></head>
-<body>
-<section id="login" class="login hidden"><div class="brandmark">物</div><p class="eyebrow">YOUR THINGS, WITHIN REACH</p><h1>把已有的东西<br>重新用起来。</h1><p class="muted">你的个人物品库。输入这台 Mac 上的访问口令。</p><form id="login-form"><label>访问口令<input id="password" type="password" autocomplete="current-password" required></label><button class="primary">进入物品库 →</button></form><p class="muted small">口令保存在应用数据目录的 access-code.txt 中。</p></section>
-<div id="shell" class="hidden">
-<header><a class="brand" href="/">▣ 有物 <span>个人库存</span></a><div class="header-actions"><span id="network" class="pill">已连接</span><span id="auth-mode" class="pill hidden">免口令试用</span><button id="logout" class="text-button">退出</button></div></header>
-<main>
-<section id="view-capture" class="view hidden">
-<div class="page-heading"><div><p class="eyebrow">ONE BOX AT A TIME</p><h1>从手边这一件开始。</h1><p class="muted">边整理，边记录。型号可以稍后补全。</p></div><div class="count"><strong id="total-count">0</strong><span>条库存记录</span></div></div>
-<div id="upload-status" class="panel soft hidden" role="status"></div>
-<div class="workspace"><div>
-<div class="location-bar"><span class="location-icon">⌑</span><label>当前放入<select id="capture-location" aria-label="当前放入位置"></select></label><button id="new-location-shortcut" class="text-button">＋ 新位置</button></div>
-<form id="capture-form" class="panel">
-<div class="section-heading"><h2>记录这一件</h2><span id="draft-status" class="muted small">照片与表单自动保存草稿</span></div>
-<div class="photo-drop"><div id="photo-preview" class="photo-preview"></div><div id="photo-empty"><span class="camera-icon">▧</span><h3>拍下它，记住它</h3><p class="muted small">可补拍包装、正反面和芯片丝印</p></div><div class="photo-actions"><label class="button primary">拍照<input id="camera-input" type="file" accept="image/*" capture="environment" hidden></label><label class="button secondary">从相册选择<input id="album-input" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple hidden></label></div><p class="small muted">最多 8 张 · JPEG / PNG / WebP / HEIC · 每张 20 MB 以内</p></div>
-<label>物品名称 <span class="optional">可稍后填写</span><input id="item-name" placeholder="例如：ESP32 开发板、一袋电阻" maxlength="150"></label>
-<div class="form-grid"><label>数量精度<select id="item-precision"><option value="unknown">未知，稍后清点</option><option value="exact">精确数量</option><option value="estimate">大约数量</option></select></label><label>数量<input id="item-quantity" type="number" min="0" step="any" inputmode="decimal" placeholder="未知" disabled></label><label>单位<select id="item-unit"><option>件</option><option>块</option><option>个</option><option>袋</option><option>盒</option><option>米</option><option>克</option></select></label></div>
-<div class="quick-actions"><button id="one-item" type="button" class="chip">就是 1 件</button><span class="small muted">混装袋先按袋登记，型号后补。</span></div>
-<details><summary>补充信息 <span class="optional">型号、类别、状态与备注</span></summary><label>型号<input id="item-model" maxlength="150" placeholder="完整型号与版本"></label><label>类别<input id="item-category" maxlength="80" placeholder="开发板 / 芯片 / 工具 / 日用品"></label><div class="form-grid two"><label>身份确认<select id="item-identity"><option value="pending">待识别 / 待确认</option><option value="confirmed">已人工确认</option></select></label><label>实物状态<select id="item-condition"><option value="untested">待测试 / 待复核</option><option value="usable">可用</option><option value="broken">损坏</option><option value="disposed">已处理 / 送人</option><option value="incoming">待发货</option></select></label></div><label>备注<textarea id="item-notes" maxlength="5000" placeholder="记下包装文字、用途或待确认的地方"></textarea></label></details>
-<button id="save-item" class="primary full" type="submit">保存并拍下一件 →</button><p class="small muted" id="save-explanation">保存后后台上传，未上传完成的记录保留在本机浏览器。</p>
-</form>
-</div><aside><div class="panel soft"><p class="eyebrow">THIS SESSION</p><h2>整理进行中</h2><div class="stat-row"><span>待上传</span><strong id="queue-count">0</strong></div><div class="stat-row"><span>待识别 / 确认</span><strong id="pending-count">0</strong></div><p class="small muted">先把东西放到找得到的位置，再慢慢补全信息。</p><p class="small muted">新登记的待确认物品会发送预览图到云端识别。点开物品查看建议，核对后再保存。</p></div><div id="queue-panel" class="panel hidden"><h2>上传队列</h2><div id="queue-list"></div><button id="retry-all" class="secondary full">重试上传</button></div><div class="panel"><div class="section-heading"><h2>最近登记</h2><button id="show-all" class="text-button">查看全部</button></div><div id="recent-list"></div></div></aside></div>
-</section>
-<section id="view-collect" class="view hidden"><p class="eyebrow">COLLECT NOW, REVIEW LATER</p><h1>拍下来，稍后整理。</h1><p class="muted">一件的多个角度、或者多件物品，都从这里收集。保存后会把照片预览和填写的说明发送到云端识别。</p><div class="panel"><label>存放位置<select id="batch-location"></select></label><button id="collect-location" class="text-button">＋ 新位置</button><div class="photo-actions"><label class="button primary">拍照<input id="batch-camera" type="file" accept="image/*" capture="environment" hidden></label><label class="button secondary"><span id="batch-picker-label">从相册添加</span><input id="batch-files" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple hidden></label></div><p class="muted">已选照片保留在下方，可点 × 移除。再次打开图库是添加照片；重复照片会跳过。</p><button id="batch-clear" class="text-button hidden" type="button">清空本次选择</button><div id="batch-photo-draft" class="photo-preview"></div><label>整批说明 <span class="optional">可选</span><textarea id="batch-note" maxlength="1000" placeholder="例如：这袋是买 ESP32 时送的杜邦线，大概 40 根"></textarea></label><p id="batch-upload-status" role="status">照片草稿保留在本机。</p><button id="batch-retry-draft" class="secondary hidden" type="button">重试读取草稿</button><button id="batch-open-original" class="secondary hidden" type="button">打开原批次</button><div id="batch-recovered" class="hidden"><label>未提交的说明（可复制到原批次备注）<textarea id="batch-recovered-note" readonly></textarea></label><button id="batch-clear-recovered" class="text-button" type="button">已复制，清除保留文字</button></div><button id="batch-start" class="primary full">保存照片并开始整理</button></div><button id="legacy-draft" class="secondary hidden">继续处理旧版草稿 / 上传队列</button></section>
-<section id="view-batch" class="view hidden"><div class="section-heading"><div><h1>待整理</h1><p id="review-summary" class="muted"></p></div><button id="review-collect" class="secondary">＋ 收集</button></div><div class="review-filters"><button id="review-all" class="chip">待核对</button><button id="review-existing" class="chip">已在库存</button><button id="review-refresh" class="text-button">刷新</button></div><p id="batch-feedback" role="status" aria-live="polite"></p><div id="batch-list"></div><div id="review-actions" class="review-actions"><span id="review-selected">已选 0 件</span><button id="review-merge" class="secondary">合并核对</button><button id="review-commit" class="primary">确认入库</button></div>
-</section>
-<section id="view-find" class="view hidden"><p class="eyebrow">EVERYTHING HAS A PLACE</p><h1>找得到，才用得上。</h1><p class="muted">按名称、型号、类别、备注或位置查找。</p><div class="search-bar"><input id="search" type="search" placeholder="搜索物品、型号或位置" aria-label="搜索物品"><select id="filter-location" aria-label="筛选位置"></select><select id="filter-state" aria-label="筛选状态"><option value="">全部状态</option><option value="pending">待确认</option><option value="usable">可用</option><option value="unlocated">未定位</option></select></div><p id="result-count" class="small muted"></p><div id="inventory-grid" class="inventory-grid"></div></section>
-<section id="view-locations" class="view hidden"><p class="eyebrow">A PLACE FOR EVERYTHING</p><h1>给每一盒一个位置。</h1><p class="muted">先建盒子，再建分格。扫码即可查看里面的物品。</p><div class="workspace"><div id="location-list"></div><aside><form id="location-form" class="panel"><h2>创建位置</h2><label>上级位置<select id="parent-location"></select></label><label>名称<input id="location-name" required maxlength="80" placeholder="电子元件盒 A"></label><label>短编号<input id="location-code" required maxlength="30" placeholder="A 或 A01"></label><button class="primary full">创建位置</button></form><div class="panel soft"><h3>先手写编号，也可以开始</h3><p class="muted small">之后再打印二维码。用手机系统相机扫码，会直接打开这个位置。</p><p class="muted small">局域网地址变化后需重新打印二维码，建议试用稳定后固定 Mac 的局域网地址。</p></div></aside></div></section>
-</main>
-<nav aria-label="主导航"><button data-view="collect"><span>＋</span>收集</button><button data-view="batch" class="active"><span>☷</span>待整理</button><button data-view="find"><span>⌕</span>库存</button><button data-view="locations"><span>▦</span>位置</button></nav>
-</div>
-<dialog id="detail-dialog"><div class="section-heading"><h2>物品详情</h2><button id="close-detail" class="text-button">关闭 ✕</button></div><form id="edit-form" novalidate><div id="detail-photos" class="photo-preview"></div><div class="photo-actions"><label class="button secondary">补拍照片<input id="edit-camera-input" type="file" accept="image/*" capture="environment" hidden></label><label class="button secondary">从相册添加<input id="edit-album-input" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple hidden></label></div><p id="edit-photo-status" class="small muted"></p><p id="preview-processing-status" class="small muted"></p><button id="retry-previews" type="button" class="secondary hidden">重试生成预览</button><p class="small muted">点击照片右上角 × 删除。增删在保存修改后生效；关闭详情放弃本次照片变更。</p><section id="recognition-panel" class="panel soft"><h3>AI 识别建议</h3><p class="small muted">照片预览会发送到云端 Claude 识别，结果需要你核对。</p><div id="recognition-result" role="status"></div><button id="recognize" class="secondary" type="button">识别照片</button><button id="apply-recognition" class="secondary hidden" type="button">填入编辑表单</button></section><button id="organize-existing" class="secondary" type="button">整理照片中的物品</button><p class="small muted">混装盒可拆出独立物品，原库存记录继续保留。</p><input id="edit-id" type="hidden"><label>名称<input id="edit-name" maxlength="150" required></label><label>存放位置<select id="edit-location"></select></label><div class="form-grid"><label>精度<select id="edit-precision"><option value="unknown">未知</option><option value="exact">精确</option><option value="estimate">估计</option></select></label><label>数量<input id="edit-quantity" type="number" min="0" step="any"></label><label>单位<input id="edit-unit" maxlength="20" required></label></div><label>型号<input id="edit-model" maxlength="150"></label><label>类别<input id="edit-category" maxlength="80" list="edit-categories"><datalist id="edit-categories"></datalist></label><div class="form-grid two"><label>身份<select id="edit-identity"><option value="pending">待确认</option><option value="confirmed">已人工确认</option></select></label><label>状态<select id="edit-condition"><option value="untested">待测试 / 待复核</option><option value="usable">可用</option><option value="broken">损坏</option><option value="disposed">已处理 / 送人</option><option value="incoming">待发货</option></select></label></div><label>备注<textarea id="edit-notes" maxlength="5000"></textarea></label><label>修改原因<input id="edit-reason" required maxlength="250" placeholder="例如：整理移到新盒子 / 核对型号"></label><p class="muted small">更换位置会移动整条记录。部分移动和项目领用将在后续版本提供。</p><div class="edit-actions"><p id="edit-save-status" role="status" aria-live="polite">修改后请保存</p><progress id="edit-upload-progress" class="hidden" max="100" aria-label="当前照片上传进度"></progress><button id="stop-upload" type="button" class="secondary full hidden">停止上传，保留照片</button><button id="edit-save" type="submit" class="primary full">保存修改</button></div></form><details><summary>变更记录</summary><div id="item-history"></div></details></dialog>
-<dialog id="review-dialog"><div class="section-heading"><h2>核对物品</h2><button id="review-close" class="text-button">关闭 ✕</button></div><div id="review-detail"></div><p id="review-detail-status" role="status" aria-live="polite"></p></dialog>
-<dialog id="location-edit-dialog"><div class="section-heading"><h2>管理位置</h2><button id="location-edit-close" class="text-button" type="button">关闭 ✕</button></div><form id="location-edit-form"><fieldset id="location-edit-fields"><label>名称<input id="location-edit-name" required maxlength="80"></label><label>短编号<input id="location-edit-code" required maxlength="30"></label><label>上级位置<select id="location-edit-parent"></select></label><button class="primary full" type="submit">保存位置</button><div class="actions"><button id="location-archive" class="secondary" type="button">归档位置</button><button id="location-delete" class="text-button" type="button">删除空位置</button></div></fieldset></form><p id="location-edit-status" role="status" aria-live="polite"></p></dialog>
-<dialog id="label-dialog"><div id="print-area"></div><div class="label-actions"><button id="print-label" class="primary">打印标签</button><button id="close-label" class="secondary">关闭</button></div></dialog>
-<div id="toast" role="status" class="hidden"></div>
-</body></html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f7f5f0" />
+    <title>有物 · 个人库存</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/static/style.css" />
+    <script src="/static/photos.js" defer></script>
+    <script src="/static/app.js" defer></script>
+    <script src="/static/locations.js" defer></script>
+    <script src="/static/recognition.js" defer></script>
+    <script src="/static/upload.js" defer></script>
+    <script src="/static/edit-photos.js" defer></script>
+    <script src="/static/photo-previews.js" defer></script>
+    <script src="/static/batches.js" defer></script>
+    <script src="/static/review.js" defer></script>
+    <script src="/static/showcase.js" defer></script>
+  </head>
+  <body>
+    <svg class="svg-library" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <symbol id="i-box" viewBox="0 0 24 24">
+          <path
+            d="m3 7 9-5 9 5v10l-9 5-9-5V7Zm0 0 9 5 9-5M12 12v10M7.5 4.5l9 5"
+          />
+        </symbol>
+        <symbol id="i-plus" viewBox="0 0 24 24">
+          <path d="M12 5v14M5 12h14" />
+        </symbol>
+        <symbol id="i-camera" viewBox="0 0 24 24">
+          <path d="M3 7h4l2-3h6l2 3h4v13H3Z" />
+          <circle cx="12" cy="13" r="4" />
+        </symbol>
+        <symbol id="i-list" viewBox="0 0 24 24">
+          <path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1" />
+        </symbol>
+        <symbol id="i-grid" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="7" rx="1" />
+          <rect x="14" y="3" width="7" height="7" rx="1" />
+          <rect x="3" y="14" width="7" height="7" rx="1" />
+          <rect x="14" y="14" width="7" height="7" rx="1" />
+        </symbol>
+        <symbol id="i-pin" viewBox="0 0 24 24">
+          <path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z" />
+          <circle cx="12" cy="10" r="2.5" />
+        </symbol>
+        <symbol id="i-search" viewBox="0 0 24 24">
+          <circle cx="10.5" cy="10.5" r="6.5" />
+          <path d="m16 16 5 5" />
+        </symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24">
+          <path d="m9 5 7 7-7 7" />
+        </symbol>
+        <symbol id="i-image" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="18" height="18" rx="3" />
+          <circle cx="8" cy="8" r="1" />
+          <path d="m3 17 6-6 4 4 3-3 5 5" />
+        </symbol>
+      </defs>
+    </svg>
+    <section id="login" class="login hidden">
+      <div class="brandmark">
+        <svg><use href="#i-box" /></svg>
+      </div>
+      <p class="kicker">有物 · 个人库存</p>
+      <h1>每件物品，<br />都有它的位置。</h1>
+      <form id="login-form">
+        <label
+          >访问口令<input
+            id="password"
+            type="password"
+            autocomplete="current-password"
+            required /></label
+        ><button class="primary full">打开我的物品库 →</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+    </section>
+    <div id="shell" class="hidden">
+      <header class="app-header">
+        <a class="brand" href="/" aria-label="有物首页"
+          ><span class="brandmark"
+            ><svg><use href="#i-box" /></svg></span
+          >有物<span class="brand-caption">把生活收好</span></a
+        >
+        <div class="header-actions">
+          <span id="auth-mode" class="mode hidden">免口令模式</span
+          ><button id="logout" class="text-button">退出</button>
+        </div>
+      </header>
+      <div class="global-status">
+        <span id="network" role="status">已连接</span
+        ><button id="global-draft" class="text-button hidden"></button>
+      </div>
+      <main>
+        <section id="view-find" class="view hidden">
+          <div class="page-heading">
+            <div>
+              <p class="kicker">我的物品库</p>
+              <h1>我的物品</h1>
+            </div>
+            <button
+              id="find-collect"
+              class="icon-button primary"
+              aria-label="收集照片"
+            >
+              <svg><use href="#i-plus" /></svg>
+            </button>
+          </div>
+          <div class="library-summary">
+            <div>
+              <strong id="total-count">0</strong><span>条物品记录</span>
+            </div>
+            <button id="pending-link">
+              <span class="status-dot"></span
+              ><span id="pending-count">0</span> 条待确认 <span>↗</span>
+            </button>
+          </div>
+          <div class="search-field">
+            <svg><use href="#i-search" /></svg
+            ><input
+              id="search"
+              type="search"
+              placeholder="找一件东西…"
+              aria-label="搜索物品、型号或位置"
+            />
+          </div>
+          <div class="filter-bar">
+            <select id="filter-location" aria-label="筛选位置"></select
+            ><select id="filter-state" aria-label="筛选状态">
+              <option value="">全部状态</option>
+              <option value="pending">待确认</option>
+              <option value="usable">可用</option>
+              <option value="unlocated">未定位</option>
+            </select>
+          </div>
+          <div id="location-context" class="location-context hidden">
+            <span id="location-context-path"></span
+            ><button id="collect-here" class="text-button">
+              收集到这里 ＋
+            </button>
+          </div>
+          <div class="section-heading inventory-heading">
+            <h2 id="result-count">全部物品</h2>
+            <span class="muted small">最近登记 ↓</span>
+          </div>
+          <div id="inventory-grid" class="inventory-grid"></div>
+        </section>
+        <section id="view-collect" class="view hidden">
+          <div class="page-heading">
+            <div>
+              <p class="kicker">把手边的东西收好</p>
+              <h1>收集照片</h1>
+            </div>
+            <span class="page-number">01</span>
+          </div>
+          <div class="collection-layout">
+            <div class="panel collect-panel">
+              <div class="section-heading">
+                <h2><span class="step">1</span> 放在哪里</h2>
+                <button id="collect-location" class="text-button">
+                  ＋ 新位置
+                </button>
+              </div>
+              <select id="batch-location" aria-label="存放位置"></select>
+              <div class="section-heading photo-heading">
+                <h2><span class="step">2</span> 拍下物品</h2>
+                <button
+                  id="batch-clear"
+                  class="text-button hidden"
+                  type="button"
+                >
+                  清空
+                </button>
+              </div>
+              <div class="capture-zone">
+                <div id="collect-empty">
+                  <div class="camera-art">
+                    <svg><use href="#i-camera" /></svg><span>＋</span>
+                  </div>
+                  <h3>从手边这一件开始</h3>
+                  <p>拍正面，也可以补拍细节。</p>
+                </div>
+                <div id="batch-photo-draft" class="photo-preview"></div>
+                <div class="photo-actions">
+                  <label class="button primary"
+                    ><svg><use href="#i-camera" /></svg>拍照<input
+                      id="batch-camera"
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      hidden /></label
+                  ><label class="button secondary"
+                    ><svg><use href="#i-image" /></svg
+                    ><span id="batch-picker-label">从相册添加</span
+                    ><input
+                      id="batch-files"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
+                      multiple
+                      hidden
+                  /></label>
+                </div>
+                <p class="small muted">可连续添加 · 每批最多 20 张</p>
+              </div>
+              <label class="note-label"
+                >整批说明 <span class="optional">选填 · 支持系统听写</span
+                ><textarea
+                  id="batch-note"
+                  maxlength="1000"
+                  placeholder="例如：这袋是买 ESP32 时送的线，大概 40 根"
+                ></textarea>
+              </label>
+              <p
+                id="batch-upload-status"
+                class="save-state"
+                role="status"
+                aria-live="polite"
+              >
+                本机草稿
+              </p>
+              <button
+                id="batch-retry-draft"
+                class="secondary hidden"
+                type="button"
+              >
+                重试读取草稿</button
+              ><button
+                id="batch-open-original"
+                class="secondary hidden"
+                type="button"
+              >
+                打开原批次
+              </button>
+              <div id="batch-recovered" class="notice hidden">
+                <label
+                  >未提交的说明<textarea
+                    id="batch-recovered-note"
+                    readonly
+                  ></textarea></label
+                ><button
+                  id="batch-clear-recovered"
+                  class="text-button"
+                  type="button"
+                >
+                  已复制，清除保留文字
+                </button>
+              </div>
+              <button id="batch-start" class="primary full">
+                保存照片，开始整理 →
+              </button>
+              <p class="privacy-note">
+                保存后会把照片预览和填写的说明发送到云端识别。核对后才入库。
+              </p>
+            </div>
+            <aside class="collection-aside">
+              <div class="aside-art">
+                <svg><use href="#i-box" /></svg>
+              </div>
+              <h2>先收集，再慢慢核对。</h2>
+              <p>一件物品的多个角度、多件物品，都放在这一次收集里。</p>
+              <div class="aside-line"><span>01</span> 照片收集</div>
+              <div class="aside-line"><span>02</span> 核对建议</div>
+              <div class="aside-line"><span>03</span> 找到它的位置</div>
+            </aside>
+          </div>
+        </section>
+        <section id="view-batch" class="view hidden">
+          <div class="page-heading">
+            <div>
+              <p class="kicker">收集之后，确认一下</p>
+              <h1>
+                待整理<span id="review-heading-count" class="heading-count"
+                  >0</span
+                >
+              </h1>
+            </div>
+            <button
+              id="review-collect"
+              class="icon-button secondary"
+              aria-label="继续收集"
+            >
+              <svg><use href="#i-plus" /></svg>
+            </button>
+          </div>
+          <p id="review-summary" class="muted small"></p>
+          <div class="review-filters">
+            <button id="review-all" class="chip active">待核对</button
+            ><button id="review-existing" class="chip">已在库存</button
+            ><button id="review-refresh" class="text-button">刷新 ↻</button>
+          </div>
+          <p
+            id="batch-feedback"
+            class="notice"
+            role="status"
+            aria-live="polite"
+          ></p>
+          <div id="review-recovery" class="notice hidden"></div>
+          <div id="batch-list"></div>
+          <div id="review-actions" class="review-actions">
+            <span id="review-selected">已选 0 条</span
+            ><button id="review-merge" class="secondary">合并</button
+            ><button id="review-commit" class="primary">确认入库</button>
+          </div>
+        </section>
+        <section id="view-locations" class="view hidden">
+          <div class="page-heading">
+            <div>
+              <p class="kicker">每一处，都找得到</p>
+              <h1>收纳位置</h1>
+            </div>
+            <button
+              id="new-location"
+              class="icon-button primary"
+              aria-label="新建位置"
+            >
+              <svg><use href="#i-plus" /></svg>
+            </button>
+          </div>
+          <div class="section-heading">
+            <p id="locations-summary" class="muted small"></p>
+            <button id="print-all-labels" class="text-button">打印标签</button>
+          </div>
+          <div id="location-list"></div>
+        </section>
+      </main>
+      <nav aria-label="主导航">
+        <button data-view="find">
+          <svg><use href="#i-grid" /></svg><span>库存</span></button
+        ><button data-view="collect">
+          <svg><use href="#i-camera" /></svg><span>收集</span></button
+        ><button data-view="batch">
+          <span class="nav-icon"
+            ><svg><use href="#i-list" /></svg
+            ><b id="review-badge" class="hidden">0</b></span
+          ><span>待整理</span></button
+        ><button data-view="locations">
+          <svg><use href="#i-pin" /></svg><span>位置</span>
+        </button>
+      </nav>
+    </div>
+    <section
+      id="detail-dialog"
+      class="sheet hidden"
+      data-sheet
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="detail-title"
+    >
+      <div class="sheet-inner">
+        <div class="sheet-header">
+          <button id="close-detail" class="text-button">‹ 关闭</button>
+          <h2 id="detail-title">物品详情</h2>
+          <span id="detail-version" class="small muted"></span>
+        </div>
+        <form id="edit-form" novalidate>
+          <div id="detail-photos" class="photo-preview detail-gallery"></div>
+          <div class="photo-actions">
+            <label class="button secondary"
+              >补拍照片<input
+                id="edit-camera-input"
+                type="file"
+                accept="image/*"
+                capture="environment"
+                hidden /></label
+            ><label class="button secondary"
+              >从相册添加<input
+                id="edit-album-input"
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
+                multiple
+                hidden
+            /></label>
+          </div>
+          <p id="edit-photo-status" class="small muted"></p>
+          <p id="preview-processing-status" class="small muted"></p>
+          <button id="retry-previews" type="button" class="secondary hidden">
+            重试生成预览</button
+          ><input id="edit-id" type="hidden" /><label
+            >名称<input id="edit-name" maxlength="150" required /></label
+          ><label>存放位置<select id="edit-location"></select></label>
+          <div class="form-grid">
+            <label
+              >数量精度<select id="edit-precision">
+                <option value="unknown">未知</option>
+                <option value="exact">精确</option>
+                <option value="estimate">估计</option>
+              </select></label
+            ><label
+              >数量<input
+                id="edit-quantity"
+                type="number"
+                min="0"
+                step="any"
+                inputmode="decimal" /></label
+            ><label>单位<input id="edit-unit" maxlength="20" required /></label>
+          </div>
+          <button id="edit-one" type="button" class="chip one-button">
+            设为 1 件
+          </button>
+          <div class="form-grid two">
+            <label>型号<input id="edit-model" maxlength="150" /></label
+            ><label
+              >分类<input
+                id="edit-category"
+                maxlength="80"
+                list="edit-categories" /><datalist
+                id="edit-categories"
+              ></datalist
+            ></label>
+          </div>
+          <div class="form-grid two">
+            <label
+              >身份<select id="edit-identity">
+                <option value="pending">待确认</option>
+                <option value="confirmed">已确认</option>
+              </select></label
+            ><label
+              >实物状态<select id="edit-condition">
+                <option value="untested">待测试</option>
+                <option value="usable">可用</option>
+                <option value="broken">损坏</option>
+                <option value="disposed">已处理</option>
+                <option value="incoming">待发货</option>
+              </select></label
+            >
+          </div>
+          <label
+            >备注<textarea id="edit-notes" maxlength="5000"></textarea></label
+          ><label
+            >修改补充 <span class="optional">选填</span
+            ><input
+              id="edit-reason"
+              maxlength="250"
+              placeholder="修改原因会自动记录"
+          /></label>
+          <div id="edit-conflict" class="notice hidden">
+            <p>物品已在别处更新。你的填写和照片仍保留。</p>
+            <button id="edit-rebase" type="button" class="secondary">
+              读取最新版本，保留填写
+            </button>
+          </div>
+          <div class="edit-actions">
+            <p id="edit-save-status" role="status" aria-live="polite"></p>
+            <progress
+              id="edit-upload-progress"
+              class="hidden"
+              max="100"
+              aria-label="当前照片上传进度"
+            ></progress
+            ><button
+              id="stop-upload"
+              type="button"
+              class="secondary full hidden"
+            >
+              停止上传，保留照片</button
+            ><button id="edit-save" type="submit" class="primary full">
+              保存修改
+            </button>
+          </div>
+        </form>
+        <details id="showcase-panel">
+          <summary>展示图 <span>抠图 / 实拍 / 候选</span></summary>
+          <div id="showcase-options"></div>
+          <p id="showcase-status" role="status"></p>
+        </details>
+        <details id="recognition-panel">
+          <summary>AI 识别建议</summary>
+          <p class="small muted">
+            照片预览会发送到云端 Claude 识别。新登记的待确认物品会发送预览图到云端识别，结果需核对。
+          </p>
+          <div id="recognition-result" role="status"></div>
+          <button id="recognize" class="secondary" type="button">
+            识别照片</button
+          ><button
+            id="apply-recognition"
+            class="secondary hidden"
+            type="button"
+          >
+            填入编辑表单</button
+          ><button id="organize-existing" class="text-button" type="button">
+            整理照片中的物品 →
+          </button>
+        </details>
+        <details>
+          <summary>变更记录</summary>
+          <div id="item-history"></div>
+        </details>
+      </div>
+    </section>
+    <section
+      id="review-dialog"
+      class="sheet hidden"
+      data-sheet
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="review-title"
+    >
+      <div class="sheet-inner">
+        <div class="sheet-header">
+          <button id="review-close" class="text-button">‹ 关闭</button>
+          <h2 id="review-title">核对物品</h2>
+          <span class="small muted">AI 建议</span>
+        </div>
+        <div id="review-detail"></div>
+        <p
+          id="review-detail-status"
+          class="notice"
+          role="status"
+          aria-live="polite"
+        ></p>
+      </div>
+    </section>
+    <section
+      id="location-create-dialog"
+      class="sheet hidden"
+      data-sheet
+      role="dialog"
+      aria-modal="true"
+      aria-label="新建位置"
+    >
+      <div class="sheet-inner">
+        <div class="sheet-header">
+          <button id="location-create-close" class="text-button">‹ 关闭</button>
+          <h2>新建位置</h2>
+          <span></span>
+        </div>
+        <form id="location-form">
+          <label>上级位置<select id="parent-location"></select></label
+          ><label
+            >名称<input
+              id="location-name"
+              required
+              maxlength="80"
+              placeholder="例如：书房的收纳柜" /></label
+          ><label
+            >短编号<input
+              id="location-code"
+              required
+              maxlength="30"
+              placeholder="例如：A03" /></label
+          ><button class="primary full">创建位置</button>
+          <p id="location-create-status" class="error" role="status"></p>
+        </form>
+      </div>
+    </section>
+    <section
+      id="location-edit-dialog"
+      class="sheet hidden"
+      data-sheet
+      role="dialog"
+      aria-modal="true"
+      aria-label="管理位置"
+    >
+      <div class="sheet-inner">
+        <div class="sheet-header">
+          <button id="location-edit-close" class="text-button" type="button">
+            ‹ 关闭
+          </button>
+          <h2>管理位置</h2>
+          <span></span>
+        </div>
+        <form id="location-edit-form">
+          <fieldset id="location-edit-fields">
+            <label
+              >名称<input
+                id="location-edit-name"
+                required
+                maxlength="80" /></label
+            ><label
+              >短编号<input
+                id="location-edit-code"
+                required
+                maxlength="30" /></label
+            ><label>上级位置<select id="location-edit-parent"></select></label
+            ><button class="primary full" type="submit">保存位置</button>
+            <div class="actions">
+              <button id="location-archive" class="secondary" type="button">
+                归档位置</button
+              ><button
+                id="location-delete"
+                class="text-button danger"
+                type="button"
+              >
+                删除空位置
+              </button>
+            </div>
+          </fieldset>
+        </form>
+        <p
+          id="location-edit-status"
+          class="notice"
+          role="status"
+          aria-live="polite"
+        ></p>
+      </div>
+    </section>
+    <section
+      id="label-dialog"
+      class="sheet hidden"
+      data-sheet
+      role="dialog"
+      aria-modal="true"
+      aria-label="位置标签"
+    >
+      <div class="sheet-inner">
+        <div class="sheet-header">
+          <button id="close-label" class="text-button">‹ 关闭</button>
+          <h2>位置标签</h2>
+          <button id="print-label" class="text-button">打印</button>
+        </div>
+        <div id="print-area"></div>
+      </div>
+    </section>
+    <div id="toast" role="status" class="hidden"></div>
+  </body>
+</html>
