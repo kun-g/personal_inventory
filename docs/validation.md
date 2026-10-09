@@ -223,3 +223,20 @@ AI 识别、项目配料、部分移动、混装袋拆分、预留领用归还�
 - `git diff --check` 和 `git merge-tree --write-tree origin/main HEAD`：通过。
 
 数据继续限定在临时库、合成照片、假识别器和随机本机端口，未连接 `127.0.0.1:8765`。本轮只更新 PR，不合并 PR；#7/#10 的后续冲突与云端说明仍由各自任务处理。
+
+## PR #9 第三轮修复（2026-10-09）
+
+按[协调者第三轮范围](https://github.com/kun-g/personal_inventory/pull/9#issuecomment-6072688457)只处理两项必须修改，其余建议未改。另将上轮记录中的本机修改清单引用改为 GitHub PR 评论链接。
+
+- **旧冲突入口误删新增照片**：照片增加、逐张移除、清空、位置改变（含新建位置后选中）、说明输入或再次提交都会清除旧冲突状态并隐藏按钮。恢复时先 GET 原批次，`resetBatchUpload` 只按 `p.id` 移除原批次照片列表中的照片；不属于原批次的已上传照片和未上传照片均保留，IndexedDB 字节与草稿键不删除。无法读取原批次或取得有效照片列表时不清理草稿。新增回归先复现了旧按钮删除新照片的清单与字节，再验证无效旧点击不再影响草稿，以及恢复时保留无关照片、刷新后仍可读。
+- **照片/位置变化后的同编号冲突卡住**：同编号的照片、位置或来源不一致现在也返回 HTTP 409、`code: batch_notes_conflict` 和 `batch_id`，复用原恢复路径。保留该错误码名称以兼容已实现的前端和 #7 对接，提示文字按实际冲突变化。新增照片和位置两个 API 用例验证原批次不被改写且恢复字段齐全。
+
+已获取最新 `origin/main`（`b983815`）并执行 `git merge --no-edit origin/main`，结果为 Already up to date。验证结果：
+
+- `.venv/bin/python -m pytest -q`：138 passed。
+- `node --test tests/`：25 passed。
+- `.venv/bin/python tests/browser_batch.py`：通过。补充真实浏览器场景：409 后添加第三张照片，旧按钮隐藏，模拟旧点击仍保留三张照片，并从 IndexedDB 验证新照片未上传且完整字节仍在。
+- `.venv/bin/python tests/browser_smoke.py`：通过。
+- `git diff --check`、`git merge-tree --write-tree origin/main HEAD`：通过。
+
+继续使用临时数据目录、合成照片、假识别器和随机本机端口，未连接 `127.0.0.1:8765`。提示词及模型调用方式本轮未改。
