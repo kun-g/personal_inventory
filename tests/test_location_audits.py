@@ -347,6 +347,7 @@ def test_missing_list_place_prompt_and_replay(app, client):
     moved, body = place_found(client, finding_id, shelf['id'])
     assert moved.status_code == 201, moved.json
     assert moved.json['moved'] is True and moved.json['location_id'] == shelf['id']
+    assert isinstance(moved.json['history_id'], int)
     assert finding_id in moved.json['closed_finding_ids']
     replay = client.post(f'/api/audits/findings/{finding_id}/place', headers=H, json=body)
     assert replay.status_code == 200 and replay.headers.get('X-Inventory-Replayed') == 'true'
@@ -373,6 +374,7 @@ def test_place_where_it_already_is_does_not_write_item_history(client):
     placed = place_found(client, finding_id, box['id'])[0]
     assert placed.status_code == 201, placed.json
     assert placed.json['moved'] is False and placed.json['version'] == item['version']
+    assert 'history_id' not in placed.json
     current = next(row for row in client.get('/api/items').json if row['id'] == item['id'])
     assert current['version'] == item['version'] and current['location_id'] == box['id']
     assert client.get(f'/api/items/{item["id"]}/history').json == history
@@ -483,6 +485,14 @@ def test_idle_candidates_actions_and_revert(app, client):
     assert kept.json['condition'] == rare['condition'] and kept.json['action'] == 'keep'
     assert '袖口起球' in kept.json['notes'] and kept.json['notes'].endswith('保留')
     assert kept.json['notes'].splitlines()[-1].startswith('复盘：')
+    kept_history = client.get(f'/api/items/{rare["id"]}/history').json
+    repeated = decide(client, rare, box['id'], 'keep')[0]
+    assert repeated.status_code == 201, repeated.json
+    assert repeated.json['version'] == kept.json['version'] and repeated.json['history_id'] is None
+    assert repeated.json['notes'] == kept.json['notes'] and repeated.json['condition'] == kept.json['condition']
+    quiet = next(row for row in client.get('/api/items').json if row['id'] == rare['id'])
+    assert quiet['version'] == kept.json['version'] and quiet['notes'] == kept.json['notes']
+    assert client.get(f'/api/items/{rare["id"]}/history').json == kept_history
     replay = client.post('/api/audits/idle', headers=H, json=keep_body)
     assert replay.status_code == 200 and replay.headers.get('X-Inventory-Replayed') == 'true'
     assert replay.json == kept.json

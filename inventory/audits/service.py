@@ -3,7 +3,8 @@
 Confirming a place, recording usage, placing a found item, reverting an audit, and
 deciding an idle candidate are commands. HTTP and MCP only build the command and
 call inventory.operations.apply. Audit tables are written here. Item rows and
-history go through the items service inside the same transaction.
+history go through the items service inside the same transaction. Intent rows on
+an audit-created item are cleared through the projects service in that transaction.
 """
 import json
 import uuid
@@ -16,6 +17,7 @@ from inventory.errors import NOT_FOUND_MESSAGE, DomainError
 from inventory.items.service import (USAGE_CODES, apply_item_changes, ensure_usage_frequency,
                                      insert_item, item_dict, usage_label)
 from inventory.locations.service import SYSTEM_TYPES
+from inventory.projects.service import clear_item_intents
 from inventory.values import identifier, now, text
 
 LINE_FIELDS = {'item_id', 'result', 'note', 'usage'}
@@ -197,9 +199,20 @@ def _open_missing_ids(conn, loc_id):
     return {row['item_id'] for row in rows}
 
 
-def _idle_of(item, stamp, missing_ids):
-    """Present, rarely used, and already in inventory for one default cycle."""
-    if item['id'] in missing_ids or item['condition'] in ('disposed', 'incoming'):
+def _project_busy_ids(conn):
+    """Reservations and holds. An intent row does not take the item off the idle list."""
+    if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_commitments'").fetchone():
+        return set()
+    rows = conn.execute(
+        "SELECT item_id FROM stock_commitments WHERE bucket IN ('reserved', 'held')").fetchall()
+    return {row['item_id'] for row in rows}
+
+
+def _idle_of(item, stamp, missing_ids, busy_ids=()):
+    """Present, rarely used, idle for one default cycle, and not reserved or held."""
+    if (item['id'] in missing_ids or item['id'] in busy_ids
+            or item['condition'] in ('disposed', 'incoming')):
         return None
     usage = item.get('usage_frequency')
     if usage not in ('rare', 'unused'):
@@ -214,7 +227,9 @@ def _idle_of(item, stamp, missing_ids):
 
 def _idle_candidates(conn, loc_id, stamp):
     missing_ids = _open_missing_ids(conn, loc_id)
-    return [row for item in _expected_items(conn, loc_id) if (row := _idle_of(item, stamp, missing_ids))]
+    busy_ids = _project_busy_ids(conn)
+    return [row for item in _expected_items(conn, loc_id)
+            if (row := _idle_of(item, stamp, missing_ids, busy_ids))]
 
 
 def _note_with(notes, prefix, line):
@@ -579,17 +594,19 @@ class RecordLocationAudit(Command):
 
 class RevertLocationAudit(Command):
     uuid_target = True
-    fields = REVERT_FIELDS | {'audit_id'}
+    fields = REVERT_FIELDS | {'audit_id', 'location_id'}
     kind = 'location_audit.revert'
     conflict = '该撤销编号已用于其他内容'
 
     def __init__(self, payload, *, location_id, target=None):
-        payload = _body(payload, self.fields)
+        payload = _body(payload, REVERT_FIELDS | {'audit_id'})
         payload['reason'] = _reason_text(payload, '请填写撤销原因')
         payload['audit_id'] = identifier(payload.get('audit_id'))
+        # location_id is part of the receipt digest. The same operation_id against
+        # another location conflicts instead of returning the stored receipt.
+        payload['location_id'] = identifier(location_id)
         super().__init__(payload, target=payload['audit_id'])
-        # Location is not part of the receipt digest; the audit id already names one row.
-        self.location_id = identifier(location_id)
+        self.location_id = payload['location_id']
 
     def _execute(self, ctx):
         conn = ctx.conn
@@ -629,6 +646,7 @@ class RevertLocationAudit(Command):
             (audit_id, audit_id)).fetchall()
         disposed = []
         for row in created:
+            clear_item_intents(conn, row['item_id'])
             current = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (row['item_id'],)).fetchone())
             apply_item_changes(ctx, current, {'condition': 'disposed'}, reason=reason)
             disposed.append(row['item_id'])
@@ -692,14 +710,18 @@ class PlaceFoundItem(Command):
         moved = item['location_id'] != target_id
         closed_ids = _close_item_anywhere(conn, item['id'], ctx._operation_id)
         version = item['version']
+        history_id = None
         if moved:
-            updated, _history_id = apply_item_changes(ctx, item, {'location_id': target_id}, reason=reason)
+            updated, history_id = apply_item_changes(ctx, item, {'location_id': target_id}, reason=reason)
             version = updated['version']
-        return operations.Result({
+        result = {
             'id': ctx._operation_id, 'finding_id': finding_id, 'item_id': item['id'],
             'name': item['name'], 'from_location_id': item['location_id'],
             'location_id': target_id, 'moved': moved, 'version': version,
-            'closed_finding_ids': closed_ids, 'reason': reason, 'warnings': warnings}, status=201)
+            'closed_finding_ids': closed_ids, 'reason': reason, 'warnings': warnings}
+        if history_id is not None:
+            result['history_id'] = history_id
+        return operations.Result(result, status=201)
 
 
 class DecideIdleCandidate(Command):
@@ -734,7 +756,8 @@ class DecideIdleCandidate(Command):
         stamp = now()
         if item['condition'] == 'disposed':
             _fail('idle_already_settled', '这件已经处理。要改去向请先撤销那次处理；系统不会自动再写一次。')
-        if item['location_id'] != loc_id or _idle_of(item, stamp, _open_missing_ids(conn, loc_id)) is None:
+        if item['location_id'] != loc_id or _idle_of(
+                item, stamp, _open_missing_ids(conn, loc_id), _project_busy_ids(conn)) is None:
             _fail('idle_not_candidate', '这件现在不是这个位置的闲置候选。')
         if action == 'keep':
             notes = _note_with(item['notes'], KEEP_PREFIX, f'复盘：{stamp[:10]} 保留')
@@ -742,6 +765,12 @@ class DecideIdleCandidate(Command):
         else:
             notes = _note_with(item['notes'], DISPOSE_PREFIX, f'处置：{IDLE_ACTIONS[action]}')
             condition = 'disposed'
+        if notes == (item.get('notes') or '') and condition == item['condition']:
+            return operations.Result({
+                'id': ctx._operation_id, 'item_id': item_id, 'name': item['name'],
+                'location_id': loc_id, 'action': action, 'action_label': IDLE_ACTIONS[action],
+                'condition': condition, 'notes': notes, 'version': item['version'],
+                'history_id': None, 'reason': reason}, status=201)
         updated, history_id = apply_item_changes(
             ctx, item, {'notes': notes, 'condition': condition}, reason=reason)
         return operations.Result({

@@ -5,7 +5,7 @@ const LOCATIONS = {
     due: 'overdue', interval: 90, changes: 1, residents: 3,
     items: [
       { id: 'shirt', name: '灰色打底衫', meta: '云灰色 / L · 1 张照片', heldDays: 400 },
-      { id: 'jeans', name: '星空纹牛仔裤', meta: 'M · 还没有照片', heldDays: 400 },
+      { id: 'jeans', name: '条纹长裤', meta: 'M · 还没有照片', heldDays: 400 },
       { id: 'belt', name: '皮带', meta: '黑色 · 入库 20 天', heldDays: 20 }
     ]
   },
@@ -49,8 +49,8 @@ const state = {
   draftPhoto: '',
   summary: null,
   findings: [
-    { id: 1, name: '星空纹牛仔裤', from: '卧室衣柜', fromId: 'wardrobe', note: '格子里没看到', age: 12, needs: false },
-    { id: 2, name: '洛奇咖啡杯', from: '家里', fromId: 'home', note: '上次巡检没看到', age: 200, needs: true }
+    { id: 1, name: '条纹长裤', from: '卧室衣柜', fromId: 'wardrobe', note: '格子里没看到', age: 12, needs: false },
+    { id: 2, name: '白瓷马克杯', from: '北墙抽屉', fromId: 'home', note: '上次巡检没看到', age: 200, needs: true }
   ],
   audited: {},
   placeId: null,
@@ -250,7 +250,7 @@ const screens = {
         <div class="progress"><span style="width:${(done / location.items.length) * 100}%"></span></div>
       </header>
       <div class="scroll">
-        <p class="item-name">${item.name}</p>
+        <p class="item-name">${escapeHtml(item.name)}</p>
         <p class="sub">${item.meta}</p>
         <div class="marks" style="margin-top:16px">
           ${['present', '在', 'missing', '不在', 'undecided', '待定'].reduce((html, token, index, list) => index % 2 ? html : html + `<button class="mark${mark === token ? ' on' : ''}" data-mark="${token}">${list[index + 1]}</button>`, '')}
@@ -264,11 +264,11 @@ const screens = {
             const value = state.marks[row.id];
             const label = value === 'present' ? '在' : value === 'missing' ? '不在' : value === 'undecided' ? '待定' : '还没看';
             const frequency = usageLabel(state.usage[row.id]);
-            return `<button class="choice${index === state.index ? ' on' : ''}" data-jump="${index}"><strong>${row.name}</strong><p>${label}${frequency ? ` · ${frequency}` : ''}</p></button>`;
+            return `<button class="choice${index === state.index ? ' on' : ''}" data-jump="${index}"><strong>${escapeHtml(row.name)}</strong><p>${label}${frequency ? ` · ${frequency}` : ''}</p></button>`;
           }).join('')}
         </div>
         <p class="note">${left ? `还有 ${left} 件未确认。待定要改成在或不在才能提交。` : '这一格都确认过了。'}</p>
-        ${state.extras.length ? `<h2>多出来的</h2><div class="stack">${state.extras.map(extra => `<div class="card"><strong>${extra.name}</strong><p>${extra.photo ? '已补拍，提交时登记' : '还没照片，先记待拍照'}</p></div>`).join('')}</div>` : ''}
+        ${state.extras.length ? `<h2>多出来的</h2><div class="stack">${state.extras.map(extra => `<div class="card"><strong>${escapeHtml(extra.name)}</strong><p>${extra.photo ? '已补拍，提交时登记' : '还没照片，先记待拍照'}</p></div>`).join('')}</div>` : ''}
       </div>
       <div class="actions">
         <button class="secondary" data-action="extra">多出来一件</button>

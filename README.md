@@ -301,13 +301,13 @@ MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delet
 
 ## 位置巡检（#37）
 
-打开一个位置（扫码仍是 `/?location=<位置 id>`，或从位置列表选中）后，`GET /api/locations/:id/audit` 给出**直接**放在这里的应有物品，不含子位置，也不含已处理（`disposed`）和待到货（`incoming`）。用户逐件标 `present`（在）或 `missing`（不在），可以跳过使用频率，并列出多出来的东西。`POST /api/locations/:id/audits` 一次写完：清单必须和当前应有物品一致，否则 `409 audit_stale` 并返回当前编号。不在只新增一条待查，不删除、不改实物状态、不改位置。频率没填或没变时不写物品 history；频率变了才写。多出来的物品带上已上传的实拍预览编号才入库（身份待确认、数量未知，history 原因即本次巡检原因）；没有照片只记待拍照，下次带同一 `observation_id` 和照片再入库。相同 `operation_id` 和相同的原因、清单、多出物品返回原回执。`POST .../audits/:audit_id/revert` 只能撤销该位置最近一次，把这次新建且仍未被修改的物品标为已处理，把这次写下且之后没再改过的频率恢复回去，并重新打开这次关掉的待查。
+打开一个位置（扫码仍是 `/?location=<位置 id>`，或从位置列表选中）后，`GET /api/locations/:id/audit` 给出**直接**放在这里的应有物品，不含子位置，也不含已处理（`disposed`）和待到货（`incoming`）。用户逐件标 `present`（在）或 `missing`（不在），可以跳过使用频率，并列出多出来的东西。`POST /api/locations/:id/audits` 一次写完：清单必须和当前应有物品一致，否则 `409 audit_stale` 并返回当前编号。不在只新增一条待查，不删除、不改实物状态、不改位置。频率没填或没变时不写物品 history；频率变了才写。多出来的物品带上已上传的实拍预览编号才入库（身份待确认、数量未知，history 原因即本次巡检原因）；没有照片只记待拍照，下次带同一 `observation_id` 和照片再入库。相同 `operation_id` 和相同的原因、清单、多出物品返回原回执。`POST .../audits/:audit_id/revert` 只能撤销该位置最近一次，把这次新建且仍未被修改的物品标为已处理，并清掉这些新建物品上的项目意向；把这次写下且之后没再改过的频率恢复回去，并重新打开这次关掉的待查。撤销回执包含位置，同一个 `operation_id` 换位置不会当成重放。
 
 巡检周期不由调用方指定。默认 90 天；该位置在 30 天内有 5 次及以上物品搬入、搬出或在此新建时，缩短为 30 天。计划上的 `interval_days`、`change_count` 和 `next_due_at` 按这个规则现算。`GET /api/audits/due` 只列出到期或从未巡检的位置。未定位和随身 / 在用没有周期，也不出现在待巡检里。没有推送。
 
-`GET /api/audits/findings` 是待查清单。`POST /api/audits/findings/:id/place` 一次把物品放到指定位置并关闭这件上所有未关闭的待查；位置没变时不写物品 history。未定位不能作为归位处。超过 180 天才在清单上提示确认处理，不改 `condition`。已处理的物品不能靠归位自动恢复。
+`GET /api/audits/findings` 是待查清单。`POST /api/audits/findings/:id/place` 一次把物品放到指定位置并关闭这件上所有未关闭的待查；位置有变化时返回 `history_id`，位置没变时不写物品 history。未定位不能作为归位处。超过 180 天才在清单上提示确认处理，不改 `condition`。已处理的物品不能靠归位自动恢复。
 
-提交结果里的 `idle_candidates` 是本位置的闲置候选：使用频率为很少或没用过，并且入库已满 90 天，这次又在位。`POST /api/audits/idle` 在用户确认后写入保留、送人、卖掉或丢弃。送人、卖掉、丢弃都是现有的 `disposed`，去向写在备注一行里。返回的 `history_id` 可以用物品撤销恢复。不记录上次使用时间。
+提交结果里的 `idle_candidates` 是本位置的闲置候选：使用频率为很少或没用过，入库已满 90 天，这次又在位，并且没有项目预留或占用。`POST /api/audits/idle` 在用户确认后写入保留、送人、卖掉或丢弃。送人、卖掉、丢弃都是现有的 `disposed`，去向写在备注一行里。备注或状态有变化时返回的 `history_id` 可以用物品撤销恢复；同一天重复保留且没有变化时不写 history。不记录上次使用时间。
 
 确认位置、记使用频率、归位、撤销和闲置处理都通过 `inventory.operations.apply` 写入。物品列仍由物品领域在同一事务里更新，不另开一条回执。
 
