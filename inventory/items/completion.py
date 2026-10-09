@@ -58,9 +58,11 @@ def bound_assessments(raw, photos):
 def _observations(conn, item_id, photos):
     result = {}
     latest = None
+    current_photos = set(photos)
     for job in conn.execute('SELECT * FROM recognition_jobs WHERE item_id=? ORDER BY rowid DESC', (item_id,)):
         job_photos = json.loads(job['photos'])
-        if latest is None and set(job_photos) == set(photos):
+        # Pure deletion keeps the original job: it still evaluates every remaining photo.
+        if latest is None and current_photos and current_photos.issubset(job_photos):
             latest = {'status': job['status'], 'error': job['error'] if job['status'] == 'failed' else None}
         if job['status'] != 'ready' or not job['candidate']:
             continue

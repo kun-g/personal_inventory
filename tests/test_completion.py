@@ -309,3 +309,53 @@ def test_truncated_batch_reports_actionable_error_without_repeating_same_request
     assert '截断' in batch['error'] and '减少' in batch['error'] and '手动' in batch['error']
     assert batch['photos'] == [pid] and len(calls) == 1
     assert not app.run_batch_job()
+
+
+@pytest.mark.parametrize('phase', ['queued', 'running'])
+@pytest.mark.parametrize('outcome', ['ready', 'failed'])
+def test_deleting_old_photo_keeps_covering_job_status_and_result(app, client, location, monkeypatch, phase, outcome):
+    record = item(client, location)
+    added = new_photo(client)
+    while app.run_photo_job():
+        pass
+    saved = client.put(f'/api/items/{record["id"]}', headers=H, json={
+        **record, 'photos': [*record['photos'], added], 'reason': '补拍洗标', 'operation_id': uid()}).json
+    original_job = client.get(f'/api/items/{record["id"]}/recognition').json
+    assert original_job['status'] == 'queued'
+    removed = []
+
+    def delete_old():
+        response = client.put(f'/api/items/{record["id"]}', headers=H, json={
+            **saved, 'photos': [added], 'reason': '删除旧照片', 'operation_id': uid()})
+        assert response.status_code == 200
+        view = suggestions(client, record['id'])
+        assert view['evaluation']['status'] == phase
+        assert not view['evaluation']['photos_assessed']
+        assert client.get(f'/api/items/{record["id"]}/recognition').json['id'] == original_job['id']
+        removed.append(True)
+
+    def fake(paths, *args):
+        assert [path.name for path in paths] == saved['photos']
+        if phase == 'running':
+            delete_old()
+        if outcome == 'failed':
+            raise recognition.ModelCallError('合成模型暂不可用', retryable=False)
+        return model_result(photo_assessments=[
+            {'index': index, 'angles': ['front', 'label'], 'issues': [], 'showcase_ok': True}
+            for index in (1, 2)])
+
+    monkeypatch.setattr(recognition, 'vision_json', fake)
+    if phase == 'queued':
+        delete_old()
+    assert app.run_recognition_job() and removed == [True]
+    view = suggestions(client, record['id'])
+    assert view['evaluation']['status'] == outcome
+    if outcome == 'ready':
+        assert view['evaluation']['photos_assessed']
+        assert not any(s['kind'] == 'photo' for s in view['suggestions'])
+    else:
+        assert view['evaluation']['error'] == '合成模型暂不可用'
+        assert any(s['kind'] == 'photo' for s in view['suggestions'])
+    with app.app_context():
+        assert app.db().execute('SELECT count(*) FROM recognition_jobs').fetchone()[0] == 1
+    assert not app.run_recognition_job()

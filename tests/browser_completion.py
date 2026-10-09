@@ -22,7 +22,15 @@ with tempfile.TemporaryDirectory() as temp:
     loc = client.post('/api/locations', headers=H, json=dict(id=uid(), code='A01', name='合成衣柜')).json
     record = client.post('/api/items', headers=H, json={**payload(client, loc['id']),
         'name': '测试卫衣', 'identity': 'confirmed', 'category': '衣物/上装'}).json
+    phase = os.environ.get('COMPLETION_DELETE_PHASE', 'queued')
+    outcome = os.environ.get('COMPLETION_OUTCOME', 'ready')
+    started, release = threading.Event(), threading.Event()
     def recognizer(paths):
+        if phase == 'running':
+            started.set()
+            assert release.wait(15), 'test did not release the running recognizer'
+        if outcome == 'failed':
+            raise ValueError('synthetic recognition failure')
         return dict(name='测试卫衣', category='衣物/上装', model='', evidence='', uses='', uncertainty='', confidence='medium',
             photo_assessments=normalize_assessments([{'index': n, 'angles': ['front', 'label'], 'issues': [], 'showcase_ok': True}
                 for n in range(1, len(paths) + 1)], [p.name for p in paths]))
@@ -62,14 +70,37 @@ with tempfile.TemporaryDirectory() as temp:
             expect(page.locator('#completion-result')).to_contain_text('正在重新评估')
             while app.run_photo_job():
                 pass
-            assert app.run_recognition_job()
-            expect(page.locator('#completion-result')).not_to_contain_text('补拍', timeout=10000)
+            worker = None
+            if phase == 'running':
+                worker = threading.Thread(target=app.run_recognition_job, daemon=True)
+                worker.start()
+                assert started.wait(5)
+            original_job = client.get(f'/api/items/{record["id"]}/recognition').json
+            assert original_job['status'] == phase
+            page.locator('[data-edit-remove="0"]').click()
+            page.locator('#edit-save').click()
+            expect(page.locator('#edit-photo-status')).to_contain_text('1 / 8')
+            expect(page.locator('#completion-result')).to_contain_text('正在重新评估')
+            assert client.get(f'/api/items/{record["id"]}/recognition').json['id'] == original_job['id']
+            if worker:
+                release.set()
+                worker.join(timeout=10)
+                assert not worker.is_alive()
+            else:
+                assert app.run_recognition_job()
+            if outcome == 'ready':
+                expect(page.locator('#completion-result')).not_to_contain_text('补拍', timeout=10000)
+            else:
+                expect(page.locator('#completion-result')).to_contain_text('暂未完成评估', timeout=10000)
+                expect(page.locator('#completion-result')).to_contain_text('补拍吊牌或洗标')
             expect(page.locator('#completion-result')).not_to_contain_text('重新评估')
+            with app.app_context():
+                assert app.db().execute('SELECT count(*) FROM recognition_jobs').fetchone()[0] == 1
             expect(page.locator('#completion-panel')).to_have_attribute('open', '')
             for width in (390, 1365):
                 page.set_viewport_size({'width': width, 'height': 844})
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-            screenshot = Path('artifacts/completion/implementation.png')
+            screenshot = Path(f'artifacts/completion/implementation-{phase}-{outcome}.png')
             screenshot.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(screenshot))
             page.goto((Path(__file__).resolve().parents[1] / 'docs/features/prototypes/completion/index.html').as_uri())
@@ -82,6 +113,7 @@ with tempfile.TemporaryDirectory() as temp:
             expect(page.locator('[data-sugg]').first).to_be_visible()
             assert not errors, errors
             browser.close()
-            print('PASS: folded entry, attribute removal, capture/save/automatic reevaluation, prototype, mobile/desktop layout')
+            print(f'PASS: folded entry, attribute removal, capture → delete while {phase} → original job {outcome} → automatic update, prototype, mobile/desktop layout')
     finally:
+        release.set()
         server.shutdown()
