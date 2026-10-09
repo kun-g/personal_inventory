@@ -1,6 +1,7 @@
 """Unit tests must never send inventory images or credentials to a real API."""
 import urllib.request
 import http.client
+import os
 
 import pytest
 import recognition
@@ -9,6 +10,10 @@ import book_lookup
 
 @pytest.fixture(autouse=True)
 def isolated_vision_http(monkeypatch):
+    # Ignore every inherited proxy spelling; proxy tests supply only fake values.
+    for name in tuple(os.environ):
+        if name.lower().endswith('_proxy'):
+            monkeypatch.delenv(name, raising=False)
     for name in ('INVENTORY_ANTHROPIC_API_KEY', 'INVENTORY_ANTHROPIC_BASE_URL', 'INVENTORY_VISION_MODEL', 'INVENTORY_GOOGLE_BOOKS_API_KEY'):
         monkeypatch.delenv(name, raising=False)
     unexpected = []

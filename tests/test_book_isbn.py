@@ -75,7 +75,7 @@ def test_invalid_isbn(value):
 
 def test_invalid_request_never_queries_or_writes(app, client, location, monkeypatch):
     item = book(client, location)
-    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: pytest.fail('must not query'))
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: pytest.fail('must not query'))
     reply = lookup(client, item, '9787111636152')
     assert reply.status_code == 400 and reply.json['code'] == 'invalid_isbn'
     with app.app_context():
@@ -86,7 +86,7 @@ def test_invalid_request_never_queries_or_writes(app, client, location, monkeypa
 
 def test_open_library_candidates_cache_and_confirmation(app, client, location, monkeypatch):
     calls = []
-    def fetch(url):
+    def fetch(url, *, headers=None):
         calls.append(url)
         return ol_data()
     monkeypatch.setattr(book_lookup, 'fetch_json', fetch)
@@ -124,11 +124,12 @@ def test_open_library_candidates_cache_and_confirmation(app, client, location, m
 def test_google_key_and_exact_edition_filter(app, client, location, monkeypatch):
     monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only-key')
     calls = []
-    def fetch(url):
+    def fetch(url, *, headers=None):
         calls.append(url)
         if 'openlibrary' in url:
             return {}
-        assert 'key=mock-only-key' in url and 'q=isbn%3A' in url
+        assert 'key=' not in url and 'q=isbn%3A' in url
+        assert headers == {'X-Goog-Api-Key': 'mock-only-key'}
         data = gb_data()
         data['items'] += gb_data('9780306406157')['items']
         return data
@@ -143,7 +144,7 @@ def test_google_key_and_exact_edition_filter(app, client, location, monkeypatch)
 
 def test_network_and_missing_key_fall_back_to_existing_cloud_vision(app, client, location, monkeypatch):
     calls = []
-    def fetch(url):
+    def fetch(url, *, headers=None):
         calls.append(url)
         raise book_lookup.CatalogError('network_error', '连接失败')
     monkeypatch.setattr(book_lookup, 'fetch_json', fetch)
@@ -167,7 +168,7 @@ def test_network_and_missing_key_fall_back_to_existing_cloud_vision(app, client,
     ('invalid', 'unavailable', 'photo_isbn_invalid'), ('vision_error', 'unavailable', 'vision_error')])
 def test_no_usable_result_is_explicit_and_never_writes_attributes(app, client, location, monkeypatch, mode, status, last):
     monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'fake')
-    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: {})
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: {})
     item = book(client, location)
     if mode == 'no_photos':
         response = client.put('/api/items/' + item['id'], headers=H, json={
@@ -193,7 +194,7 @@ def test_no_usable_result_is_explicit_and_never_writes_attributes(app, client, l
 
 
 def test_photo_extraction_drops_unconfirmed_inventions(app, client, location, monkeypatch):
-    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: {})
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: {})
     doc = photo_doc(publisher=fact('猜测', confidence='inferred'), author=fact('伪确认', source='user', confidence='confirmed'))
     del doc['parameters']['isbn']
     app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: doc
@@ -247,7 +248,7 @@ def test_concurrent_edits_reject_stale_candidates(app, client, location, monkeyp
             response = client.put('/api/items/' + item['id'], headers=H, json={
                 **item, 'operation_id': uid(), 'version': 1, 'reason': '改名', 'name': '修改后的名字'})
         assert response.status_code == 200
-    def fetch(url):
+    def fetch(url, *, headers=None):
         if edit == 'during_query':
             change()
         return ol_data()
@@ -266,7 +267,7 @@ def test_selected_patch_preserves_other_attributes_and_rejects_injected_confirma
     document = {'capabilities': [], 'parameters': {'edition': fact('第2版', 'user', 'confirmed')}}
     assert client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
         'operation_id': uid(), 'version': 0, 'reason': '用户版次', 'document': document}).status_code == 200
-    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: ol_data())
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: ol_data())
     result = lookup(client, {**item, 'id': item['id'].upper()}).json
     saved = client.post(f'/api/agent/items/{item["id"]}/book-lookup/apply', headers=H, json=acceptance(
         result, fields=['isbn', 'author'], source='user', confidence='confirmed', document=photo_doc()))
@@ -302,7 +303,7 @@ def test_transport_errors_are_bounded_and_redacted(monkeypatch, error, expected)
                                  headers={'User-Agent': 'YouwuInventory/test'})
     monkeypatch.setattr(book_lookup, 'catalog_client', client)
     with pytest.raises(book_lookup.CatalogError) as exc:
-        book_lookup.fetch_json('https://www.googleapis.com/books/v1/volumes?key=SECRET')
+        book_lookup.fetch_json('https://www.googleapis.com/books/v1/volumes', headers={'X-Goog-Api-Key': 'SECRET'})
     assert exc.value.code == expected and 'SECRET' not in str(exc.value)
 
 
@@ -319,7 +320,7 @@ def test_transport_malformed_size_redirect_and_cover_safety(monkeypatch):
 
 def test_mcp_query_confirm_lost_response_and_undo(app, client, location, monkeypatch):
     item = book(client, location)
-    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: ol_data())
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: ol_data())
     backend = httpx.WSGITransport(app)
     lost = []
     def handler(request):
@@ -356,7 +357,7 @@ def test_mcp_query_confirm_lost_response_and_undo(app, client, location, monkeyp
 def test_candidate_survives_restart_and_http_requires_auth(app, client, location, monkeypatch):
     from app import create_app
     item = book(client, location)
-    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url: ol_data())
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: ol_data())
     result = lookup(client, item).json
     assert app.test_client().post(f'/api/items/{item["id"]}/book-lookup', headers=H, json={'isbn': ISBN}).status_code == 401
     restarted = create_app(app.config['DATA_DIR'], password='test-password', testing=True)

@@ -38,13 +38,13 @@ def catalog_client():
         'Accept': 'application/json'})
 
 
-async def fetch_json_async(url):
+async def fetch_json_async(url, headers=None):
     # Cancellation bounds headers + every body chunk together, including slow trickles.
     # No detached worker or unfinished response remains after a deadline.
     try:
         with anyio.fail_after(CATALOG_DEADLINE):
             async with catalog_client() as client:
-                async with client.stream('GET', url) as reply:
+                async with client.stream('GET', url, headers=headers) as reply:
                     reply.raise_for_status()
                     raw = bytearray()
                     async for chunk in reply.aiter_bytes():
@@ -60,14 +60,14 @@ async def fetch_json_async(url):
         raise CatalogError('deadline_exceeded', '书目请求超过总时限，请稍后重新查询') from None
     except httpx.HTTPStatusError as exc:
         raise CatalogError('http_error', f'书目服务返回 HTTP {exc.response.status_code}，可稍后重新查询') from None
-    except httpx.HTTPError:
+    except (httpx.HTTPError, ImportError):
         raise CatalogError('network_error', '书目服务连接失败或超时，可稍后重新查询') from None
     except (ValueError, UnicodeError, RecursionError):
         raise CatalogError('invalid_response', '书目服务返回了无效或过大的响应') from None
 
 
-def fetch_json(url):
-    return anyio.run(fetch_json_async, url)
+def fetch_json(url, *, headers=None):
+    return anyio.run(fetch_json_async, url, headers)
 
 
 def safe_url(value, hosts):
@@ -164,8 +164,9 @@ class BookCatalog:
         key = os.environ.get('INVENTORY_GOOGLE_BOOKS_API_KEY', '').strip()
         if not key or key.startswith('op://'):
             raise CatalogError('missing_key', '未配置 INVENTORY_GOOGLE_BOOKS_API_KEY，请通过 op run 注入后重试')
+        # HTTPX logs request URLs at INFO: credentials must stay out of the URL.
         data = fetch_json('https://www.googleapis.com/books/v1/volumes?' + urlencode({
-            'q': 'isbn:' + isbn, 'key': key, 'maxResults': 5}))
+            'q': 'isbn:' + isbn, 'maxResults': 5}), headers={'X-Goog-Api-Key': key})
         entries = data.get('items', [])
         if not isinstance(entries, list):
             raise CatalogError('invalid_response', 'Google Books 书目格式无效')

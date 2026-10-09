@@ -96,6 +96,8 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 
 书籍详情的「按 ISBN 补全」依次查询 Open Library、Google Books，查不到时识别已保存的封面和版权页实拍照片。结果先作为候选，核对并选择字段后才写入结构化属性；保留来源和置信度，可撤销。缺 Key、网络失败、查无结果、ISBN 校验错误均显示原因。Google Key 通过 `INVENTORY_GOOGLE_BOOKS_API_KEY` 由现有 `op run` 注入，新增变量后需用启动器重启服务。接口、密钥引用及限制见 [书籍补全](docs/features/book-isbn.md)。
 
+书籍的公共书目查询会使用环境代理（`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`）；照片识别仍沿用下方的云端配置。
+
 ## 云端 AI 识别
 
 新登记且身份为“待确认”的物品自动排队识别；旧记录在“找东西 → 点开物品 → 识别照片”手动启动。候选包含名称、类别、可读型号、证据、可能用途及不确定点。点击“填入编辑表单”，核对后“保存修改”；需要时手动将身份改为“已人工确认”。不会自动更改数量、位置、可用状态或拆分混装物品。

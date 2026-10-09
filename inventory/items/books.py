@@ -15,7 +15,7 @@ from inventory.items.attribute_schema import AttributesInvalid, normalize_docume
 from inventory.values import identifier, now
 
 BOOK_CATEGORY = '书籍与资料/书籍'
-LOOKUPS_PER_BOOK = 20
+FAILED_LOOKUPS_PER_BOOK = 20
 
 
 def book_snapshot(conn, item_id):
@@ -95,10 +95,13 @@ class SaveBookLookup(Command):
             (id,item_id,isbn,item_version,attribute_version,result,created_at) VALUES(?,?,?,?,?,?,?)''',
             (ctx._operation_id, self.target, isbn, self.payload['item_version'],
              self.payload['attribute_version'], json.dumps(result, ensure_ascii=False), now()))
-        # Candidate retention is bounded per book; operation receipts/history remain auditable.
-        ctx.conn.execute('''DELETE FROM book_lookups WHERE item_id=? AND id NOT IN
-            (SELECT id FROM book_lookups WHERE item_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?)''',
-            (self.target, self.target, LOOKUPS_PER_BOOK))
+        # Retry cleanup must never invalidate a candidate awaiting review elsewhere.
+        # Only empty results count toward the limit; ready results and receipts remain.
+        ctx.conn.execute('''DELETE FROM book_lookups WHERE item_id=?
+            AND json_extract(result, '$.status') != 'ready' AND id NOT IN
+            (SELECT id FROM book_lookups WHERE item_id=? AND json_extract(result, '$.status') != 'ready'
+             ORDER BY created_at DESC, rowid DESC LIMIT ?)''',
+            (self.target, self.target, FAILED_LOOKUPS_PER_BOOK))
         return get_book_lookup(ctx.conn, self.target, ctx._operation_id)
 
 
