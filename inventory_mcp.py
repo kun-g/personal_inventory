@@ -25,6 +25,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from attributes import public_schemas
 from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, MCP_HOSTS, MCP_PORT,
                                 run_http, validate_http_port)
 
@@ -488,6 +489,10 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     def showcase_workflow() -> str:
         return (ROOT / '.agents/skills/item-showcase/SKILL.md').read_text()
 
+    @mcp.resource('inventory://attribute-schemas', mime_type='application/json')
+    def attribute_schemas() -> str:
+        return json.dumps(public_schemas(), ensure_ascii=False)
+
     @tool(annotations=READ)
 
     def search_items(query: str = '', name: str = '', model: str = '', category: str = '',
@@ -761,12 +766,44 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
 
-    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。物品和位置撤销都必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
+    @tool(annotations=READ)
+    def get_item_attributes(item_id: str) -> dict:
+        """读取该物品的属性、版本、历史和相对分类模式还缺的字段。"""
+        return client.json('GET', f'/api/items/{uuid.UUID(item_id)}/attributes')
+
+    @tool(annotations=READ)
+    def search_attributes(capability: str = '', category: str = '', parameter: str = '', value: str = '') -> dict:
+        """按能力、分类或参数精确筛选。能力用模式里的词，例如「联网」。参数须同时给出 parameter 和 value。"""
+        params = {key: item for key, item in
+                  (('capability', capability), ('category', category), ('parameter', parameter), ('value', value)) if item}
+        if not params or bool(parameter) != bool(value):
+            raise InventoryError('请给出能力、分类，或成对的参数名和参数值')
+        return client.json('GET', '/api/attributes/search', params=params)
+
+    @tool(annotations=WRITE, description='整份替换该物品的属性。document 同时包含 capabilities 和 parameters；每项含 value、source、confidence，资料来源另含 evidence。自动读取最新 version。相同参数与 request_key 重放；再次修改须使用新 request_key。409 后重新查看。撤销用 revert_change 且 entity=attributes。' + RETRY)
+    def set_item_attributes(item_id: str, document: dict, reason: str, request_key: str = '') -> dict:
+        item_id = str(uuid.UUID(item_id))
+        reason = reason_text(reason)
+
+        def prepare(op):
+            current = client.json('GET', f'/api/items/{item_id}/attributes')
+            return 'PUT', f'/api/agent/items/{item_id}/attributes', {
+                'version': current['version'], 'reason': reason, 'document': document}
+
+        return client.write('set_item_attributes', [item_id, document, reason], request_key, prepare)
+
+    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。entity=attributes 时 history_id 取自属性历史，只恢复属性文档，不修改物品字段。物品、位置和属性撤销都必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
     def revert_change(item_id: str, history_id: int, reason: str, request_key: str,
-                      entity: Literal['item', 'location'] = 'item') -> dict:
+                      entity: Literal['item', 'location', 'attributes'] = 'item') -> dict:
         require_request_key(request_key)
         item_id = str(uuid.UUID(item_id))
         reason = reason_text(reason)
+        if entity == 'attributes':
+            def prepare_attributes(op):
+                current = client.json('GET', f'/api/items/{item_id}/attributes')
+                return 'POST', f'/api/agent/items/{item_id}/attributes/revert', {
+                    'history_id': history_id, 'version': current['version'], 'reason': reason}
+            return client.write('revert_attributes', [item_id, history_id, reason], request_key, prepare_attributes)
         if entity == 'location':
             def prepare_location(op):
                 history = client.json('GET', f'/api/locations/{item_id}/history')

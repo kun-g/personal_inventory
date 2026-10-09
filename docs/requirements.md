@@ -236,6 +236,16 @@ POST/PUT 命中持久操作回执时附加响应头 `X-Inventory-Replayed: true`
 | POST | /api/agent/items/:id/recognition | `{operation_id, reason}`；复用现有排队、运行或完成识别任务，保存操作回执；重放是原快照，当前任务用 GET recognition 查询，不写物品 history |
 | POST | /api/items/:id/revert | `{version, history_id, operation_id, reason}`；恢复同一物品目标历史的 before 字段快照，版本递增并新增 history；agent 新建记录的 before 为空时仅标记 disposed |
 
+属性原型（#32）只新增下列接口。`GET /api/items` 与 `PUT /api/items/:id` 的字段不变。语义、来源和置信度见 [features/attributes.md](features/attributes.md)。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | /api/attribute-schemas | 按分类展开后的属性模式 |
+| GET | /api/items/:id/attributes | 属性文档、独立 version、历史和缺口 |
+| GET | /api/attributes/search | `capability`、`category`、成对的 `parameter` 与 `value`；至少给一个条件 |
+| PUT | /api/agent/items/:id/attributes | `{version, operation_id, reason, document}`；整份替换，原因带 `[agent]` |
+| POST | /api/agent/items/:id/attributes/revert | `{version, history_id, operation_id, reason}`；恢复属性历史的 before，不修改物品字段 |
+
 MCP `collect_photos` 支持可选 `note` 和 `photo_notes`，在 `submitted_notes` 保留原始键与文字。单张说明的键接受 `photos` 输入数组从 1 开始的字符串序号或本批已知 photo_id；上传后映射到实际照片 id，operation_id 仍使用调用方原始参数。重复照片的说明必须一致。两种建批入口共用说明校验、持久化和冲突规则，说明作为数据用于识别，数量遵循第 7.2 节的 #20 约定。
 
 ## 10. 分支实验规则
