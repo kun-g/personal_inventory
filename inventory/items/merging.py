@@ -1,14 +1,13 @@
 """Atomic item side of candidate merge, composed by the batch command."""
 import copy
 import json
-from decimal import Decimal, localcontext
 
 from inventory.items.attribute_schema import mask_document, normalize_document, AttributesInvalid
 from inventory import _operations_impl as operations
 from inventory.errors import DomainError
 from inventory.items.attributes import _stored, set_attributes, revert_attributes
 from inventory.items.service import item_dict, validate_item, _write
-from inventory.quantities import quantity_value, exact_result
+from inventory.quantities import quantity_value, add
 from inventory.items.reversals import record as record_restoration, require_restored
 
 MERGE_FIELDS = ('name', 'model', 'category', 'notes')
@@ -101,13 +100,7 @@ def merge(ctx, candidate, payload, *, reason):
             fields.update(quantity=None, precision='unknown')
         else:
             try:
-                left, right = Decimal(str(before['quantity'])), Decimal(str(candidate['quantity']))
-                # Align both operands' least significant places, with one extra
-                # digit for carry. Decimal must not round before exact_result.
-                with localcontext() as arithmetic:
-                    arithmetic.prec = max(left.adjusted(), right.adjusted()) - min(
-                        left.as_tuple().exponent, right.as_tuple().exponent) + 2
-                    quantity = quantity_value(exact_result(left + right))
+                quantity = quantity_value(add(before['quantity'], candidate['quantity']))
             except ValueError:
                 raise DomainError('invalid_quantity', '合并后的数量超出有效范围') from None
             fields.update(quantity=quantity, precision='estimate' if 'estimate' in (before['precision'], candidate['precision']) else 'exact')

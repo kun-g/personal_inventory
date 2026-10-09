@@ -12,7 +12,7 @@ from inventory.commands import Command
 from inventory.context import Context
 from inventory.errors import NOT_FOUND_MESSAGE, DomainError
 from inventory.values import identifier, now, text, photo_id as validate_photo_id
-from inventory.quantities import quantity_value
+from inventory.quantities import quantity_value, subtract
 from inventory.items.completion import bound_assessments
 
 ITEM_FIELDS = frozenset(('name', 'location_id', 'quantity', 'precision', 'unit', 'category',
@@ -360,7 +360,7 @@ class MoveStock(Command):
 
     def _execute(self, ctx):
         from inventory.projects.service import (require_formal, positive_quantity, bucket_sum,
-                                                 subtract, load_item, availability)
+                                                 load_item, availability)
         operations._reason(ctx, self.payload.get('reason'))
         conn, payload = ctx.conn, self.payload
         source = load_item(conn, self.target)
