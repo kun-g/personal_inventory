@@ -77,7 +77,7 @@ def test_missing_is_a_finding_and_present_does_not_touch_the_item(client):
     again = client.post(f'/api/locations/{box["id"]}/audits', headers=H, json=body)
     assert again.status_code == 200 and again.headers.get('X-Inventory-Replayed') == 'true'
     assert again.json == recorded.json
-    changed = dict(body, interval_days=180)
+    changed = dict(body, lines=[{**body['lines'][0], 'note': '另一句'}])
     conflict = client.post(f'/api/locations/{box["id"]}/audits', headers=H, json=changed)
     assert conflict.status_code == 409 and '已用于其他内容' in conflict.json['error']
     current = client.get('/api/items').json[0]
@@ -86,9 +86,13 @@ def test_missing_is_a_finding_and_present_does_not_touch_the_item(client):
     assert client.get(f'/api/items/{item["id"]}/history').json == before
     view = plan(client, box['id'])
     assert view['due_reason'] == 'scheduled' and view['due'] is False
-    assert view['open_findings'] == [{'kind': 'missing', 'item_id': item['id'], 'name': item['name'],
-                                      'note': '格子里没看到', 'audit_id': body['operation_id'],
-                                      'current_location_id': box['id'], 'still_here': True}]
+    assert view['interval_days'] == 90
+    finding = view['open_findings'][0]
+    assert finding['kind'] == 'missing' and finding['item_id'] == item['id']
+    assert finding['note'] == '格子里没看到' and finding['audit_id'] == body['operation_id']
+    assert finding['current_location_id'] == box['id'] and finding['still_here'] is True
+    assert finding['needs_confirmation'] is False and finding['age_days'] == 0
+    assert finding['confirmation_hint'] is None and finding['condition'] == item['condition']
     assert view['expected'][0]['open_missing'] is True
     assert view['last_audit']['counts'] == {'present': 0, 'missing': 1, 'extra_created': 0, 'extra_pending': 0}
 
@@ -207,18 +211,182 @@ def test_archived_location_can_be_audited_and_overdue_is_derived(app, client):
     archived = client.post(f'/api/locations/{box["id"]}/archive', headers=H,
                            json=dict(version=box['version'], operation_id=uid(), reason='先归档', archived=True))
     assert archived.status_code == 200, archived.json
-    recorded = audit(client, box['id'], [line(item)], interval_days=30)[0]
+    recorded = audit(client, box['id'], [line(item)])[0]
     assert recorded.status_code == 201, recorded.json
+    assert recorded.json['interval_days'] == 90
     assert recorded.json['warnings'][0]['code'] == 'location_archived'
     assert plan(client, box['id'])['warnings'][0]['code'] == 'location_archived'
-    old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
+    old = (datetime.now(timezone.utc) - timedelta(days=91)).isoformat()
     with app.app_context():
         app.db().execute('UPDATE location_audits SET completed_at=? WHERE id=?', (old, recorded.json['id']))
         app.db().commit()
     view = plan(client, box['id'])
-    assert view['due'] is True and view['due_reason'] == 'overdue'
+    assert view['due'] is True and view['due_reason'] == 'overdue' and view['interval_days'] == 90
     started = datetime.fromisoformat(old)
+    assert datetime.fromisoformat(view['next_due_at']) - started == timedelta(days=90)
+
+
+def findings(client):
+    response = client.get('/api/audits/findings')
+    assert response.status_code == 200, response.json
+    return response.json
+
+
+def due_locations(client):
+    response = client.get('/api/audits/due')
+    assert response.status_code == 200, response.json
+    return response.json
+
+
+def place_found(client, finding_id, location_id, **extra):
+    body = dict(operation_id=extra.pop('operation_id', None) or uid(), reason='在抽屉里找到了',
+                location_id=location_id, **extra)
+    return client.post(f'/api/audits/findings/{finding_id}/place', headers=H, json=body), body
+
+
+def test_frequent_moves_shorten_the_cycle_and_drop_out_of_the_window(app, client):
+    box = place(client, 'HOT')
+    other = place(client, 'COLD')
+    item = add_item(client, box['id'])
+    current = item
+    for target in (other['id'], box['id'], other['id']):
+        current = save(client, current, location_id=target)
+    quiet = audit(client, box['id'], [])[0]
+    assert quiet.status_code == 201, quiet.json
+    assert quiet.json['interval_days'] == 90 and quiet.json['change_count'] == 4
+    assert plan(client, box['id'])['interval_days'] == 90
+    current = save(client, current, location_id=box['id'])
+    view = plan(client, box['id'])
+    assert view['change_count'] == 5 and view['interval_days'] == 30
+    assert view['due'] is False and view['due_reason'] == 'scheduled'
+    started = datetime.fromisoformat(view['last_audit']['completed_at'])
     assert datetime.fromisoformat(view['next_due_at']) - started == timedelta(days=30)
+    recorded = audit(client, box['id'], [line(current)])[0]
+    assert recorded.status_code == 201, recorded.json
+    assert recorded.json['interval_days'] == 30 and recorded.json['change_count'] == 5
+    aged = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
+    with app.app_context():
+        app.db().execute('UPDATE location_audits SET completed_at=? WHERE location_id=?', (aged, box['id']))
+        app.db().commit()
+    overdue = plan(client, box['id'])
+    assert overdue['due'] is True and overdue['due_reason'] == 'overdue' and overdue['interval_days'] == 30
+    listed = due_locations(client)
+    hot = next(row for row in listed['locations'] if row['location_id'] == box['id'])
+    assert hot['interval_days'] == 30 and hot['due_reason'] == 'overdue'
+    assert listed['rule']['frequent_threshold'] == 5 and listed['rule']['default_days'] == 90
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
+    with app.app_context():
+        app.db().execute('UPDATE history SET created_at=?', (cutoff,))
+        app.db().commit()
+    cooled = plan(client, box['id'])
+    assert cooled['change_count'] == 0 and cooled['interval_days'] == 90 and cooled['due'] is False
+
+
+def test_due_list_excludes_system_locations_and_fresh_audits(client):
+    box = place(client, 'DUE')
+    fresh = place(client, 'FRESH')
+    add_item(client, box['id'])
+    kept = add_item(client, fresh['id'])
+    done = audit(client, fresh['id'], [line(kept)])[0]
+    assert done.status_code == 201, done.json
+    listed = due_locations(client)
+    ids = {row['location_id'] for row in listed['locations']}
+    assert box['id'] in ids and fresh['id'] not in ids
+    assert UNLOCATED not in ids and CARRY not in ids
+    row = next(item for item in listed['locations'] if item['location_id'] == box['id'])
+    assert row['due_reason'] == 'never' and row['interval_days'] == 90 and row['resident_count'] == 1
+    blocked = audit(client, CARRY, [line(kept)])[0]
+    assert blocked.status_code == 400 and blocked.json['code'] == 'audit_not_auditable'
+
+
+def test_missing_list_place_prompt_and_replay(app, client):
+    home = place(client, 'HOME')
+    shelf = place(client, 'SHELF')
+    item = add_item(client, home['id'])
+    other = add_item(client, home['id'])
+    recorded = audit(client, home['id'], [line(item, 'missing', '没看到'), line(other)])[0]
+    assert recorded.status_code == 201, recorded.json
+    found = findings(client)['findings']
+    assert len(found) == 1 and found[0]['item_id'] == item['id']
+    assert found[0]['location_id'] == home['id'] and found[0]['needs_confirmation'] is False
+    finding_id = found[0]['id']
+    original = next(row for row in client.get('/api/items').json if row['id'] == item['id'])
+    recent = (datetime.now(timezone.utc) - timedelta(days=179)).isoformat()
+    older = (datetime.now(timezone.utc) - timedelta(days=181)).isoformat()
+    with app.app_context():
+        app.db().execute('UPDATE location_audit_lines SET created_at=? WHERE id=?', (recent, finding_id))
+        app.db().commit()
+    assert findings(client)['findings'][0]['needs_confirmation'] is False
+    with app.app_context():
+        app.db().execute('UPDATE location_audit_lines SET created_at=? WHERE id=?', (older, finding_id))
+        app.db().commit()
+    prompted = findings(client)['findings'][0]
+    assert prompted['needs_confirmation'] is True and '180' in prompted['confirmation_hint']
+    current = next(row for row in client.get('/api/items').json if row['id'] == item['id'])
+    assert (current['condition'], current['version'], current['location_id']) == (
+        original['condition'], original['version'], home['id'])
+    rejected = place_found(client, finding_id, UNLOCATED)[0]
+    assert rejected.status_code == 400 and rejected.json['code'] == 'audit_not_auditable'
+    assert findings(client)['findings'][0]['id'] == finding_id
+    moved, body = place_found(client, finding_id, shelf['id'])
+    assert moved.status_code == 201, moved.json
+    assert moved.json['moved'] is True and moved.json['location_id'] == shelf['id']
+    assert finding_id in moved.json['closed_finding_ids']
+    replay = client.post(f'/api/audits/findings/{finding_id}/place', headers=H, json=body)
+    assert replay.status_code == 200 and replay.headers.get('X-Inventory-Replayed') == 'true'
+    assert replay.json == moved.json
+    stored = next(row for row in client.get('/api/items').json if row['id'] == item['id'])
+    assert stored['location_id'] == shelf['id'] and stored['version'] == original['version'] + 1
+    assert stored['condition'] == original['condition']
+    assert findings(client)['findings'] == []
+    assert plan(client, home['id'])['open_findings'] == []
+    assert plan(client, shelf['id'])['expected'][0]['item_id'] == item['id']
+    closed = place_found(client, finding_id, home['id'])[0]
+    assert closed.status_code == 409 and closed.json['code'] == 'audit_finding_closed'
+    conflict = place_found(client, finding_id, home['id'], operation_id=body['operation_id'])[0]
+    assert conflict.status_code == 409 and '已用于其他内容' in conflict.json['error']
+
+
+def test_place_where_it_already_is_does_not_write_item_history(client):
+    box = place(client)
+    item = add_item(client, box['id'])
+    recorded = audit(client, box['id'], [line(item, 'missing')])[0]
+    assert recorded.status_code == 201, recorded.json
+    finding_id = findings(client)['findings'][0]['id']
+    history = client.get(f'/api/items/{item["id"]}/history').json
+    placed = place_found(client, finding_id, box['id'])[0]
+    assert placed.status_code == 201, placed.json
+    assert placed.json['moved'] is False and placed.json['version'] == item['version']
+    current = next(row for row in client.get('/api/items').json if row['id'] == item['id'])
+    assert current['version'] == item['version'] and current['location_id'] == box['id']
+    assert client.get(f'/api/items/{item["id"]}/history').json == history
+    assert findings(client)['findings'] == []
+
+
+def test_place_closes_every_open_missing_line_and_refuses_a_disposed_item(client):
+    box = place(client, 'BOX')
+    shelf = place(client, 'NEXT')
+    item = add_item(client, box['id'])
+    kept = add_item(client, box['id'])
+    first = audit(client, box['id'], [line(item, 'missing'), line(kept)])[0]
+    assert first.status_code == 201, first.json
+    second = audit(client, box['id'], [line(item, 'missing'), line(kept)])[0]
+    assert second.status_code == 201, second.json
+    rows = findings(client)['findings']
+    assert len(rows) == 2 and {row['item_id'] for row in rows} == {item['id']}
+    disposed = save(client, item, condition='disposed')
+    refused = place_found(client, rows[0]['id'], shelf['id'])[0]
+    assert refused.status_code == 409 and refused.json['code'] == 'audit_place_conflict'
+    assert len(findings(client)['findings']) == 2
+    still = next(row for row in client.get('/api/items').json if row['id'] == item['id'])
+    assert still['condition'] == 'disposed' and still['location_id'] == box['id']
+    restored = save(client, disposed, condition='untested')
+    placed = place_found(client, rows[0]['id'], shelf['id'])[0]
+    assert placed.status_code == 201, placed.json
+    assert set(placed.json['closed_finding_ids']) == {row['id'] for row in rows}
+    assert findings(client)['findings'] == []
+    moved = next(row for row in client.get('/api/items').json if row['id'] == item['id'])
+    assert moved['location_id'] == shelf['id'] and moved['condition'] == restored['condition']
 
 
 def test_same_operation_different_body_conflicts_on_the_message(client):

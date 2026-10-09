@@ -1,9 +1,14 @@
 """One location inspection at a time: checklist in, findings and optional new items out.
 
-Callers do not pass a version. The write compares the submitted item ids with the
-rows still expected at this location, and a mismatch returns the current ids.
-Missing items stay in place; "待查" is an open finding, not a condition or a deletion.
+Callers do not pass a version or an interval. The write compares the submitted item
+ids with the rows still expected at this location, and a mismatch returns the current
+ids. Missing items stay in place; "待查" is an open finding, not a condition or a deletion.
 An extra becomes an item only when it already has a user photo.
+
+Receipts follow ADR-0002: kind is ``location_audit.*``, and the v2 hash covers only
+the declared command fields (not ``operation_id``). PR #22's ``inventory.operations.apply``
+is not on this branch, so these routes still commit through ``operation_receipts.replay``.
+Move the writes onto ``apply`` when that pipeline reaches main; do not grow a second one.
 """
 import hashlib
 import json
@@ -17,7 +22,27 @@ from operation_receipts import replay
 
 LINE_FIELDS = {'item_id', 'result', 'note'}
 EXTRA_FIELDS = {'name', 'note', 'photos', 'observation_id'}
+RECORD_FIELDS = {'operation_id', 'reason', 'lines', 'extras'}
+REVERT_FIELDS = {'operation_id', 'reason'}
+PLACE_FIELDS = {'operation_id', 'reason', 'location_id'}
 EXCLUDED_CONDITIONS = ('disposed', 'incoming')
+DEFAULT_INTERVAL_DAYS = 90
+FREQUENT_INTERVAL_DAYS = 30
+FREQUENT_CHANGE_THRESHOLD = 5
+FREQUENT_WINDOW_DAYS = 30
+CONFIRM_AFTER_DAYS = 180
+CONFIRM_HINT = '已超过 180 天仍未找到。请确认是否处理；不会自动改状态。'
+KIND_RECORD = 'location_audit.record'
+KIND_REVERT = 'location_audit.revert'
+KIND_PLACE = 'location_audit.place'
+RULE = {'default_days': DEFAULT_INTERVAL_DAYS, 'frequent_days': FREQUENT_INTERVAL_DAYS,
+        'frequent_threshold': FREQUENT_CHANGE_THRESHOLD, 'window_days': FREQUENT_WINDOW_DAYS,
+        'confirm_after_days': CONFIRM_AFTER_DAYS}
+
+
+def digest_of(canonical):
+    """ADR-0002 v2 receipt hash: declared fields only, same encoding as the write pipeline."""
+    return 'v2:' + hashlib.sha256(json.dumps(canonical, sort_keys=True).encode()).hexdigest()
 
 
 def install(app, transaction_item, validate_item, item_dict, body, now):
@@ -31,6 +56,44 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
 
     def due_at(completed_at, interval_days):
         return (datetime.fromisoformat(completed_at) + timedelta(days=interval_days)).isoformat()
+
+    def change_counts(conn, stamp):
+        """Item arrivals and departures in the window. An in-place edit does not count."""
+        cutoff = (datetime.fromisoformat(stamp) - timedelta(days=FREQUENT_WINDOW_DAYS)).isoformat()
+        counts = {}
+        rows = conn.execute('SELECT before_json, after_json FROM history WHERE created_at>=?', (cutoff,))
+        for row in rows:
+            before = json.loads(row['before_json']) if row['before_json'] else None
+            after = json.loads(row['after_json'])
+            before_loc = before.get('location_id') if before else None
+            after_loc = after.get('location_id')
+            if before_loc == after_loc:
+                continue
+            if before_loc:
+                counts[before_loc] = counts.get(before_loc, 0) + 1
+            if after_loc and after_loc != before_loc:
+                counts[after_loc] = counts.get(after_loc, 0) + 1
+        return counts
+
+    def interval_for(change_count):
+        if change_count >= FREQUENT_CHANGE_THRESHOLD:
+            return FREQUENT_INTERVAL_DAYS
+        return DEFAULT_INTERVAL_DAYS
+
+    def due_state(last, interval, stamp):
+        if last is None:
+            return True, 'never', None
+        next_due = due_at(last['completed_at'], interval)
+        due = datetime.fromisoformat(next_due) <= datetime.fromisoformat(stamp)
+        return due, ('overdue' if due else 'scheduled'), next_due
+
+    def latest_completed(conn, loc_id):
+        return conn.execute(
+            '''SELECT * FROM location_audits WHERE location_id=? AND status='completed'
+               ORDER BY completed_at DESC, id DESC LIMIT 1''', (loc_id,)).fetchone()
+
+    def system_of(location):
+        return location.get('system_type') or SYSTEM_TYPES.get(location['id'])
 
     with app.app_context():
         conn = app.db()
@@ -108,6 +171,31 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                          (resolved_by, *params))
         return [row['id'] for row in rows]
 
+    def missing_finding(conn, row, stamp, *, with_place=False):
+        current = conn.execute('SELECT location_id, name, condition FROM items WHERE id=?',
+                               (row['item_id'],)).fetchone()
+        opened = datetime.fromisoformat(row['created_at'])
+        moment = datetime.fromisoformat(stamp)
+        needs = opened + timedelta(days=CONFIRM_AFTER_DAYS) < moment
+        body = {'id': row['id'], 'kind': 'missing', 'item_id': row['item_id'], 'name': row['name'],
+                'note': row['note'], 'audit_id': row['audit_id'], 'opened_at': row['created_at'],
+                'age_days': (moment - opened).days, 'needs_confirmation': needs,
+                'confirmation_hint': CONFIRM_HINT if needs else None,
+                'current_location_id': current['location_id'] if current else None,
+                'still_here': bool(current and current['location_id'] == row['location_id']),
+                'condition': current['condition'] if current else None}
+        if with_place:
+            location = conn.execute('SELECT * FROM locations WHERE id=?', (row['location_id'],)).fetchone()
+            current_name = None
+            if current:
+                current_name = conn.execute('SELECT name FROM locations WHERE id=?',
+                                            (current['location_id'],)).fetchone()
+            body.update(location_id=row['location_id'],
+                        location_name=location['name'] if location else None,
+                        path=lineage(conn, dict(location)) if location else [],
+                        current_location_name=current_name['name'] if current_name else None)
+        return body
+
     @app.get('/api/locations/<loc_id>/audit')
     def location_audit_plan(loc_id):
         from app import identifier
@@ -116,17 +204,14 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
         location = location_row(conn, loc_id)
         reason = blocked_reason(location)
         expected = [] if reason else expected_items(conn, loc_id)
+        stamp = now()
         open_rows = conn.execute(
             '''SELECT * FROM location_audit_lines WHERE location_id=? AND status='open' ORDER BY id''',
             (loc_id,)).fetchall()
         findings = []
         for row in open_rows:
             if row['kind'] == 'missing':
-                current = conn.execute('SELECT location_id, name FROM items WHERE id=?', (row['item_id'],)).fetchone()
-                findings.append({'kind': 'missing', 'item_id': row['item_id'], 'name': row['name'],
-                                 'note': row['note'], 'audit_id': row['audit_id'],
-                                 'current_location_id': current['location_id'] if current else None,
-                                 'still_here': bool(current and current['location_id'] == loc_id)})
+                findings.append(missing_finding(conn, row, stamp))
             elif row['kind'] == 'extra_pending':
                 findings.append({'kind': 'extra_pending', 'observation_id': row['observation_id'],
                                  'name': row['name'], 'note': row['note'], 'audit_id': row['audit_id']})
@@ -140,15 +225,13 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
         audits = [dict(row) for row in conn.execute(
             'SELECT * FROM location_audits WHERE location_id=? ORDER BY completed_at DESC, id DESC', (loc_id,))]
         last = next((row for row in audits if row['status'] == 'completed'), None)
-        stamp = now()
         if reason:
             due, due_reason, next_due = False, 'not_auditable', None
-        elif last is None:
-            due, due_reason, next_due = True, 'never', None
+            interval, changes = None, 0
         else:
-            next_due = due_at(last['completed_at'], last['interval_days'])
-            due = datetime.fromisoformat(next_due) <= datetime.fromisoformat(stamp)
-            due_reason = 'overdue' if due else 'scheduled'
+            changes = change_counts(conn, stamp).get(loc_id, 0)
+            interval = interval_for(changes)
+            due, due_reason, next_due = due_state(last, interval, stamp)
         warnings = []
         if location['archived'] and not reason:
             warnings.append({'code': 'location_archived', 'message': '该位置已归档。巡检仍记在这个位置上，不会因此删除或恢复归档。'})
@@ -168,7 +251,8 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                                   'open_missing': item['id'] in by_item} for item in expected],
                        open_findings=findings, children=children,
                        last_audit=audit_brief(last) if last else None, due=due, due_reason=due_reason,
-                       next_due_at=next_due, recent=[audit_brief(row) for row in audits[:8]])
+                       interval_days=interval, change_count=changes, next_due_at=next_due,
+                       recent=[audit_brief(row) for row in audits[:8]])
 
     def line_shapes(raw):
         from app import identifier, text
@@ -218,13 +302,12 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
         from app import identifier, text
         loc_id = identifier(loc_id)
         payload = body()
+        if set(payload) - RECORD_FIELDS:
+            fail(400, 'audit_invalid', '请求里有无法识别的字段')
         operation_id = identifier(payload.get('operation_id'))
         reason = text(payload.get('reason', ''), 250)
         if not reason:
             fail(400, 'audit_invalid', '请填写巡检原因')
-        interval = payload.get('interval_days', 90)
-        if type(interval) is not int or not 30 <= interval <= 365:
-            fail(400, 'audit_invalid', '提醒间隔需为 30 到 365 天')
         if not isinstance(payload.get('lines'), list):
             fail(400, 'audit_invalid', '请提交本次应有物品的在位清单')
         extras_raw = payload.get('extras', [])
@@ -232,11 +315,11 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
             fail(400, 'audit_invalid', '多出来的物品需为列表')
         lines = line_shapes(payload['lines'])
         extras = extra_shapes(extras_raw)
-        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        digest = digest_of({'reason': reason, 'lines': lines, 'extras': extras})
         conn = app.db()
         with conn:
             conn.execute('BEGIN IMMEDIATE')
-            previous = replay(conn, operation_id, 'location_audit', loc_id, digest,
+            previous = replay(conn, operation_id, KIND_RECORD, loc_id, digest,
                               conflict='该巡检编号已用于其他内容')
             if previous is not None:
                 return jsonify(previous)
@@ -314,14 +397,16 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                     extra_pending += 1
                     public_extras.append({'name': name, 'note': note, 'observation_id': observation_id,
                                           'item_id': None, 'intake': 'pending_photo'})
+            changes = change_counts(conn, stamp).get(loc_id, 0)
+            interval = interval_for(changes)
             conn.execute('''INSERT INTO location_audits
                 (id,location_id,status,reason,interval_days,completed_at,present_count,missing_count,
                  extra_created_count,extra_pending_count) VALUES(?,?,?,?,?,?,?,?,?,?)''',
                 (operation_id, loc_id, 'completed', reason, interval, stamp, present_count,
                  missing_count, extra_created, extra_pending))
             result = {'id': operation_id, 'location_id': loc_id, 'status': 'completed', 'reason': reason,
-                      'interval_days': interval, 'completed_at': stamp,
-                      'next_due_at': due_at(stamp, interval),
+                      'interval_days': interval, 'change_count': changes,
+                      'completed_at': stamp, 'next_due_at': due_at(stamp, interval),
                       'counts': {'present': present_count, 'missing': missing_count,
                                  'extra_created': extra_created, 'extra_pending': extra_pending,
                                  'findings_closed': len(closed_ids)},
@@ -331,7 +416,7 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                                     'message': '该位置已归档。巡检仍记在这个位置上，不会因此删除或恢复归档。'}]
                       if location['archived'] else []}
             conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
-                         (operation_id, 'location_audit', loc_id, digest, json.dumps(result), stamp))
+                         (operation_id, KIND_RECORD, loc_id, digest, json.dumps(result), stamp))
         return jsonify(result), 201
 
     def dispose_created(conn, item_id, operation_id, reason):
@@ -354,15 +439,17 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
         from app import identifier, text
         loc_id, audit_id = identifier(loc_id), identifier(audit_id)
         payload = body()
+        if set(payload) - REVERT_FIELDS:
+            fail(400, 'audit_invalid', '请求里有无法识别的字段')
         operation_id = identifier(payload.get('operation_id'))
         reason = text(payload.get('reason', ''), 250)
         if not reason:
             fail(400, 'audit_invalid', '请填写撤销原因')
-        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        digest = digest_of({'audit_id': audit_id, 'reason': reason})
         conn = app.db()
         with conn:
             conn.execute('BEGIN IMMEDIATE')
-            previous = replay(conn, operation_id, 'location_audit_revert', audit_id, digest,
+            previous = replay(conn, operation_id, KIND_REVERT, audit_id, digest,
                               conflict='该撤销编号已用于其他内容')
             if previous is not None:
                 return jsonify(previous)
@@ -406,5 +493,115 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
                       'reason': reason, 'disposed_item_ids': disposed,
                       'reopened_finding_ids': [row['id'] for row in reopened_rows]}
             conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
-                         (operation_id, 'location_audit_revert', audit_id, digest, json.dumps(result), stamp))
+                         (operation_id, KIND_REVERT, audit_id, digest, json.dumps(result), stamp))
         return jsonify(result)
+
+    def resident_count(conn, loc_id):
+        return conn.execute(
+            f'''SELECT COUNT(*) FROM items WHERE location_id=?
+                AND condition NOT IN ({",".join("?" * len(EXCLUDED_CONDITIONS))})''',
+            (loc_id, *EXCLUDED_CONDITIONS)).fetchone()[0]
+
+    @app.get('/api/audits/due')
+    def locations_due_for_audit():
+        conn = app.db()
+        stamp = now()
+        counts = change_counts(conn, stamp)
+        due_rows = []
+        for row in conn.execute('SELECT * FROM locations ORDER BY code, name'):
+            location = dict(row)
+            if blocked_reason(location):
+                continue
+            changes = counts.get(location['id'], 0)
+            interval = interval_for(changes)
+            last = latest_completed(conn, location['id'])
+            due, due_reason, next_due = due_state(last, interval, stamp)
+            if not due:
+                continue
+            due_rows.append({
+                'location_id': location['id'], 'name': location['name'], 'code': location['code'],
+                'path': lineage(conn, location), 'archived': bool(location['archived']),
+                'due': True, 'due_reason': due_reason, 'interval_days': interval,
+                'change_count': changes, 'next_due_at': next_due,
+                'resident_count': resident_count(conn, location['id']),
+                'open_missing_count': conn.execute(
+                    '''SELECT COUNT(*) FROM location_audit_lines
+                       WHERE location_id=? AND kind='missing' AND status='open' ''',
+                    (location['id'],)).fetchone()[0],
+                'last_completed_at': last['completed_at'] if last else None})
+        due_rows.sort(key=lambda row: (0 if row['due_reason'] == 'overdue' else 1,
+                                       row['next_due_at'] or '', -row['resident_count'], row['name']))
+        return jsonify(rule=RULE, locations=due_rows)
+
+    @app.get('/api/audits/findings')
+    def missing_findings():
+        conn = app.db()
+        stamp = now()
+        rows = conn.execute(
+            '''SELECT * FROM location_audit_lines WHERE kind='missing' AND status='open'
+               ORDER BY created_at, id''').fetchall()
+        return jsonify(findings=[missing_finding(conn, row, stamp, with_place=True) for row in rows])
+
+    @app.post('/api/audits/findings/<int:finding_id>/place')
+    def place_found_item(finding_id):
+        from app import identifier, text
+        payload = body()
+        if set(payload) - PLACE_FIELDS:
+            fail(400, 'audit_invalid', '请求里有无法识别的字段')
+        operation_id = identifier(payload.get('operation_id'))
+        reason = text(payload.get('reason', ''), 250)
+        if not reason:
+            fail(400, 'audit_invalid', '请填写归位原因')
+        target_id = identifier(payload.get('location_id'))
+        digest = digest_of({'finding_id': finding_id, 'location_id': target_id, 'reason': reason})
+        conn = app.db()
+        with conn:
+            conn.execute('BEGIN IMMEDIATE')
+            previous = replay(conn, operation_id, KIND_PLACE, str(finding_id), digest,
+                              conflict='该归位编号已用于其他内容')
+            if previous is not None:
+                return jsonify(previous)
+            row = conn.execute('SELECT * FROM location_audit_lines WHERE id=?', (finding_id,)).fetchone()
+            if not row or row['kind'] != 'missing':
+                abort(404)
+            if row['status'] != 'open':
+                fail(409, 'audit_finding_closed', '这条待查已经关闭')
+            target = location_row(conn, target_id)
+            if system_of(target) == 'unlocated':
+                fail(400, 'audit_not_auditable', '未定位不是归位处。请选一个能放东西的位置。')
+            item_row = conn.execute('SELECT * FROM items WHERE id=?', (row['item_id'],)).fetchone()
+            if not item_row:
+                fail(409, 'audit_place_conflict', '待查的物品已不在库中')
+            item = item_dict(item_row)
+            if item['condition'] == 'disposed':
+                fail(409, 'audit_place_conflict', '这件已经处理。请先确认是否恢复；系统不会自动改状态。')
+            warnings = []
+            if target['archived']:
+                warnings.append({'code': 'location_archived',
+                                 'message': '归位到了已归档的位置。这次不会取消归档。'})
+            if system_of(target) == 'carry':
+                warnings.append({'code': 'placed_carry',
+                                 'message': '已归到随身 / 在用。这个位置不参与在位巡检。'})
+            moved = item['location_id'] != target_id
+            closed_ids = close_open(conn, "item_id=? AND kind='missing' AND status='open'",
+                                    (item['id'],), operation_id)
+            version = item['version']
+            if moved:
+                item_payload = {
+                    'id': item['id'], 'operation_id': child_id(operation_id, 'place-item'),
+                    'version': item['version'], 'reason': reason, 'name': item['name'],
+                    'location_id': target_id, 'quantity': item['quantity'], 'precision': item['precision'],
+                    'unit': item['unit'], 'category': item['category'], 'model': item['model'],
+                    'condition': item['condition'], 'identity': item['identity'],
+                    'notes': item['notes'], 'photos': item['photos']}
+                updated = transaction_item(conn, item_payload, validate_item(item_payload), True,
+                                           manage_transaction=False)
+                version = updated['version']
+            stamp = now()
+            result = {'id': operation_id, 'finding_id': finding_id, 'item_id': item['id'],
+                      'name': item['name'], 'from_location_id': item['location_id'],
+                      'location_id': target_id, 'moved': moved, 'version': version,
+                      'closed_finding_ids': closed_ids, 'reason': reason, 'warnings': warnings}
+            conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
+                         (operation_id, KIND_PLACE, str(finding_id), digest, json.dumps(result), stamp))
+        return jsonify(result), 201

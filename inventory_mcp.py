@@ -530,8 +530,18 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     @tool(annotations=READ)
     def get_location_audit(location_id: str) -> dict:
-        """一个位置的巡检计划：直接存放的应有物品、未关闭的待查和待拍照、子位置、上次巡检与是否到期。不含子位置中的物品。系统位置返回不可巡检原因。"""
+        """一个位置的巡检计划：直接存放的应有物品、未关闭的待查和待拍照、子位置、上次巡检与是否到期。不含子位置中的物品。未定位和随身 / 在用返回不可巡检原因。"""
         return client.json('GET', f'/api/locations/{uuid.UUID(location_id)}/audit')
+
+    @tool(annotations=READ)
+    def list_due_location_audits() -> dict:
+        """到了巡检周期的位置。默认 90 天；30 天内物品搬入或搬出达到 5 次的位置为 30 天。未定位和随身 / 在用不在列表里。"""
+        return client.json('GET', '/api/audits/due')
+
+    @tool(annotations=READ)
+    def list_missing_findings() -> dict:
+        """待查清单：巡检里标为找不到、尚未关闭的物品。超过 180 天的条目带确认提示，不会自动改状态。"""
+        return client.json('GET', '/api/audits/findings')
 
     @tool(annotations=READ)
     def list_review_queue(batch_id: str | None = None) -> list[dict]:
@@ -766,10 +776,9 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
 
-    @tool(annotations=WRITE, description='提交一次位置巡检，或撤销该位置最近一次。lines 正好覆盖 get_location_audit 的应有物品，result 为 present 或 missing。不在只记待查，不删除、不改实物状态、不改位置。extras 是多出来的：photos 为已上传实拍预览编号时才建档，没有照片只记待拍照。每次新巡检或撤销使用新 request_key，重试复用原值。撤销时只传 revert_audit_id。新建物品若已被另行修改，撤销会拒绝。清单与当前位置不一致时返回 audit_stale，需重新读取计划。' + RETRY)
+    @tool(annotations=WRITE, description='提交一次位置巡检，或撤销该位置最近一次。lines 正好覆盖 get_location_audit 的应有物品，result 为 present 或 missing。不在只记待查，不删除、不改实物状态、不改位置。周期由服务端决定，不要传间隔。extras 是多出来的：photos 为已上传实拍预览编号时才建档，没有照片只记待拍照。每次新巡检或撤销使用新 request_key，重试复用原值。撤销时只传 revert_audit_id。新建物品若已被另行修改，撤销会拒绝。清单与当前位置不一致时返回 audit_stale，需重新读取计划。' + RETRY)
     def record_location_audit(location_id: str, reason: str, request_key: str, lines: list[dict] | None = None,
-                              extras: list[dict] | None = None, interval_days: int = 90,
-                              revert_audit_id: str = '') -> dict:
+                              extras: list[dict] | None = None, revert_audit_id: str = '') -> dict:
         require_request_key(request_key)
         location_id = str(uuid.UUID(location_id))
         reason = reason_text(reason)
@@ -782,11 +791,20 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                                             {'reason': reason}))
         if lines is None:
             raise InventoryError('请提交本次应有物品的在位清单')
-        if type(interval_days) is not int or not 30 <= interval_days <= 365:
-            raise InventoryError('提醒间隔需为 30 到 365 天')
-        payload = {'reason': reason, 'interval_days': interval_days, 'lines': lines, 'extras': extras or []}
+        payload = {'reason': reason, 'lines': lines, 'extras': extras or []}
         return client.write('record_location_audit', [location_id, payload], request_key,
                             lambda op: ('POST', f'/api/locations/{location_id}/audits', payload))
+
+    @tool(annotations=WRITE, description='把一条待查归到指定位置，并关闭这件物品上仍开着的待查。一次完成。未定位不能作为归位处。新的归位用新 request_key，重试复用原值。超过 180 天的确认提示不会自动改状态。' + RETRY)
+    def place_found_item(finding_id: int, location_id: str, reason: str, request_key: str) -> dict:
+        require_request_key(request_key)
+        if type(finding_id) is not int or finding_id < 1:
+            raise InventoryError('待查编号无效')
+        location_id = str(uuid.UUID(location_id))
+        reason = reason_text(reason)
+        payload = {'location_id': location_id, 'reason': reason}
+        return client.write('place_found_item', [finding_id, payload], request_key,
+                            lambda op: ('POST', f'/api/audits/findings/{finding_id}/place', payload))
 
     @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。entity=location 时 item_id 填位置 ID，可撤销编辑、归档和删除；删除后只能先撤销最近的删除。恢复时仍检查短编号唯一和层级无环。物品和位置撤销都必须给出非空 request_key，每次新撤销使用新值、重试复用原值。' + RETRY)
     def revert_change(item_id: str, history_id: int, reason: str, request_key: str,

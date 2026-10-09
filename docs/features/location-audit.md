@@ -1,14 +1,21 @@
 # 位置巡检盘点（F10）
 
-2026-10-09，Issue #37 的原型。功能提案见 [proposals.md](proposals.md) 的 F10。本文回答 issue 里的四个问题，并记录在本 worktree 数据快照上的一次试跑。
-
-原型，等待用户确认，不要合并。
+2026-10-09，Issue #37。功能提案见 [proposals.md](proposals.md) 的 F10。用户确认沿用巡检流程，待查单独成清单，周期按下面的规则。交互原型在 [static/prototypes/audit/index.html](../../static/prototypes/audit/index.html)（内存数据，手机 390px）。正式勾选界面并入正在进行的前端重做，按这个原型的步骤来做。
 
 ## 结论
 
-巡检是一次对**一个位置**的在位确认，不是删改库存，也不是识别。推荐一个深的写操作：调用方提交「在 / 不在 / 多出来」，服务端在同一个事务里核对清单、记下待查、有照片才入库，并留下可重放的回执。不在场不删除、不改实物状态。提醒是计划上的到期日，默认 90 天，不另做推送。
+巡检是一次对**一个位置**的在位确认，不是删改库存，也不是识别。调用方提交「在 / 不在 / 多出来」，服务端在同一个事务里核对清单、记下待查、有照片才入库，并留下可重放的回执。不在场不删除、不改实物状态。
 
-应用里的勾选界面以后接同一接口。这一版没有改前端。抽屉全景照片对照应有清单，留到位置数据可信、而且 #3 / #8 能稳定看清一格里的多件物品之后。
+周期由服务端计算，调用方不传间隔：
+
+- 默认 **90 天**。
+- 该位置在 **30 天内**发生 **5 次及以上**物品变动时，缩短为 **30 天**。一次变动是：物品在此新建、从别处搬入、或从这里搬出。原地改名称或备注不算。
+- 到期看**现在**的变动次数，不锁死在上次巡检写下的间隔上。上次写下的间隔留在 `location_audits.interval_days`，作为当时的记录。
+- **未定位**和**随身 / 在用**不参加巡检，也不出现在待巡检列表。没有推送。`GET /api/audits/due` 供人问「哪里该巡检了」。
+
+待查清单是全部未关闭的「找不到」。在别处找到时，`POST /api/audits/findings/:id/place` 一次更新位置并关闭这件物品上所有未关闭的待查。超过 **180 天**（严格大于）仍未找到的，清单带确认提示，不自动改状态。
+
+抽屉全景照片对照应有清单，留到位置数据可信、而且 #3 / #8 能稳定看清一格里的多件物品之后。
 
 ## 方案比较
 
@@ -51,7 +58,7 @@ D 的接口窄：调用方不传版本。清单和当前位置对不上时返回
 
 每次成功提交是一行 `location_audits` 加若干 `location_audit_lines`，并用现有 `operations` 表记下回执。相同 `operation_id` 和相同内容返回当时的结果，并带 `X-Inventory-Replayed: true`。同一个编号换了内容返回 409，文案沿用回执助手已有的「已用于其他内容」，不再单做一套错误码。
 
-提醒周期存在这次巡检上，默认 **90 天**，允许 **30–365**。计划返回 `next_due_at`、`due` 和 `due_reason`：
+提醒周期按上面的规则计算，请求里若带 `interval_days` 或其他未声明字段，返回 `400 audit_invalid`，不写库。计划返回 `next_due_at`、`due`、`due_reason`、`interval_days` 和 `change_count`：
 
 | `due_reason` | 含义 |
 | --- | --- |
@@ -60,7 +67,17 @@ D 的接口窄：调用方不传版本。清单和当前位置对不上时返回
 | `overdue` | 过了 `next_due_at` |
 | `not_auditable` | 系统位置，不参加提醒 |
 
-没有推送、没有后台定时任务。人或 agent 打开位置、或问「该盘哪里」时读计划即可。待查和待拍照即使还没到期也会出现在 `open_findings` 里。
+没有推送、没有后台定时任务。问「哪里该巡检了」时读 `GET /api/audits/due`，只含到期或从未巡检的可巡检位置。待查和待拍照即使还没到期也会出现在该位置计划的 `open_findings` 里。全局待查清单只含 `kind=missing` 且仍开着的行。
+
+找到并归位：
+
+- 目标位置必须存在，且不能是未定位。随身 / 在用可以，结果带 `placed_carry`，因为之后不再巡检它的在位。
+- 位置有变化时，走现有的物品更新（版本、history、回执）。位置没变时只关待查，不写物品 history。
+- 同一件上若有多条未关闭的待查，一次全部关闭。
+- 物品已是 `disposed` 时拒绝，不自动恢复。
+- 打开超过 180 天的待查带 `needs_confirmation` 和 `confirmation_hint`。这只是提示。
+
+回执 kind 为 `location_audit.record`、`location_audit.revert`、`location_audit.place`。哈希是 ADR-0002 的 `v2:`，只覆盖声明过的字段，不含 `operation_id`。PR #22 的 `inventory.operations.apply` 尚未进入 main，所以仍由 `operation_receipts.replay` 写入现有 `operations` 表；管线合并后应改走 `apply`，不要在这里再长出一套。
 
 只能撤销**该位置最近一次**未撤销的巡检。撤销会：把这次新建、且版本仍为 1、状态仍不是已处理的物品标为 `disposed`（保留照片和 history，不物理删除）；重新打开这次关掉的待查或待拍照；把这次自己的行记为作废。物品若已被另行修改，返回 `409 audit_revert_conflict`，不部分撤销。
 
@@ -96,22 +113,25 @@ D 的接口窄：调用方不传版本。清单和当前位置对不上时返回
 | 方法 / 路径 | 行为 |
 | --- | --- |
 | GET `/api/locations/:id/audit` | 计划。系统位置返回 `auditable: false`，而不是 404 |
-| POST `/api/locations/:id/audits` | 提交。要 `operation_id`、非空 `reason`、`lines`；`extras` 和 `interval_days` 可选 |
+| GET `/api/audits/due` | 待巡检位置。不含未定位和随身 / 在用 |
+| GET `/api/audits/findings` | 待查清单。超过 180 天的条目带确认提示 |
+| POST `/api/locations/:id/audits` | 提交。要 `operation_id`、非空 `reason`、`lines`；`extras` 可选。不接受 `interval_days` |
 | POST `/api/locations/:id/audits/:audit_id/revert` | 撤销最近一次。要 `operation_id` 和非空 `reason` |
+| POST `/api/audits/findings/:id/place` | 找到并归位。要 `operation_id`、`location_id`、非空 `reason` |
 
-写操作错误码：`audit_invalid`、`audit_not_auditable`、`audit_stale`、`audit_observation_used`、`audit_not_latest`、`audit_revert_conflict`。照片不合法时沿用现有「照片尚未上传完成」等文案，并且整次提交回滚，不会留下半条巡检。
+写操作错误码：`audit_invalid`、`audit_not_auditable`、`audit_stale`、`audit_observation_used`、`audit_not_latest`、`audit_revert_conflict`、`audit_finding_closed`、`audit_place_conflict`。照片不合法时沿用现有「照片尚未上传完成」等文案，并且整次提交回滚，不会留下半条巡检。
 
 ### MCP
 
-`get_location_audit` 只读。`record_location_audit` 是写工具，非空 `request_key`：同一次提交的重试复用，下一次巡检或撤销换新值，避免两张相同清单被收成同一次。原因经 `reason_text` 加上 `[agent]`。撤销用同一个工具的 `revert_audit_id`，不再加第三个工具。
-
-这个工具不接收文件。照片继续走 `/api/photos` 的校验和来源规则，调用方只提交预览编号。skill 见 [.agents/skills/location-audit/SKILL.md](../../.agents/skills/location-audit/SKILL.md)。
+`get_location_audit`、`list_due_location_audits`、`list_missing_findings` 只读。`record_location_audit` 提交或撤销，`place_found_item` 归位。写工具要非空 `request_key`：同一次的重试复用，下一次换新值。原因经 `reason_text` 加上 `[agent]`。撤销仍用 `record_location_audit` 的 `revert_audit_id`。这些工具不接收文件。照片继续走 `/api/photos`。skill 见 [.agents/skills/location-audit/SKILL.md](../../.agents/skills/location-audit/SKILL.md)，「哪里该巡检了」和「待查清单」也写在 [inventory-assistant](../../.agents/skills/inventory-assistant/SKILL.md)。
 
 ### 前端
 
-这一版不改 `static/`。现有行为保持不变：二维码打开找东西并选中该位置，位置页仍是编辑 / 管理。以后的「盘点」模式只调用上面的接口，逐件勾选，多出来的走现有拍照上传再把预览编号交回去。
+正式的找东西和位置页没有改。二维码仍打开 `/?location=<位置 id>`。可点的手机原型是独立页面 [static/prototypes/audit/index.html](../../static/prototypes/audit/index.html)：内存假数据，不请求接口。步骤是扫码或选择位置、逐件确认在 / 不在 / 待定、为多出来的物品补拍并登记、提交小结、进入待查清单、在别处找到后归位。正式界面以后只调用上面的接口。
 
-## 试跑
+## 附录：原型试跑（规则确认之前）
+
+下面这次试跑发生在周期改为服务端计算之前。当时请求可以自带 `interval_days`。数字只说明当时的快照，不作为现在的接口样例。
 
 试跑写在本 worktree 的 `data/` 快照上，HTTP 只访问 `127.0.0.1:8776`（`.inventory.env` 的 `INVENTORY_PORT`）。没有连接 `127.0.0.1:8765`。
 
