@@ -14,7 +14,9 @@
 - Obsidian 只读导入，保留原文和来源，重复导入跳过已有记录。
 - SQLite 与原照片备份、恢复检查、访问口令登录。
 
-尚未实现：项目推荐与配料、部分移动、预留领用归还、完整离线浏览同步。AI 建议需人工核对后保存。无图片的历史条目可查询编辑，新录入需要照片。
+已实现项目记录、预留/领用/归还/消耗及精确数量的部分移动，HTTP/MCP 接口与最小项目页面见 [项目库存](docs/features/reservations.md)。物品详情显示可用、预留和项目占用。
+
+尚未实现：项目推荐与自动配料、完整项目操作界面、完整离线浏览同步。AI 建议需人工核对后保存。无图片的历史条目可查询编辑，新录入需要照片。
 
 ## 启动
 
@@ -211,7 +213,7 @@ orca terminal create --worktree current --command 'codex' --json
 
 | 工具 | 用途 |
 | --- | --- |
-| `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含历史及识别状态 |
+| `search_items`、`get_item` | 按名称、型号、分类、位置和状态查询；详情包含可用/预留/项目占用、历史及识别状态 |
 | `list_locations`、`list_review_queue` | 位置和待整理候选；指定 `batch_id` 可查询收集、重新整理的进展 |
 | `get_location_audit`、`list_due_location_audits` | 一个位置的应有物品和是否到期；到了周期的位置 |
 | `list_missing_findings`、`place_found_item` | 待查清单；找到后一次归位并关闭待查 |
@@ -223,6 +225,11 @@ orca terminal create --worktree current --command 'codex' --json
 | `update_location`、`delete_location`、`archive_location` | 编辑、删除空位置、归档/取消归档；返回位置撤销参数 |
 | `record_location_audit` | 提交一次位置巡检，或撤销该位置最近一次。周期由服务端计算；可以顺手记使用频率 |
 | `decide_idle_candidate` | 确认巡检小结里的一条闲置候选：保留、送人、卖掉或丢弃 |
+| `get_project` | 只读项目列表；指定 project_id 查看用料、意向、预留、占用、逐单位消耗及变动 |
+| `project_stock` | 项目创建、预留/释放、领用、归还、消耗、关闭/重开与撤销；兼容 `list/get/availability`。规则见 [项目库存](docs/features/reservations.md) |
+| `move_stock` | 将未预留的精确库存原子移动到另一个位置的新份额；自动读版本，重试复用 request_key |
+| `get_showcase_candidates`、`get_showcase_image` | 只读展示图候选与图片 |
+| `submit_showcase_candidate`、`set_item_showcase`、`request_item_cutout` | 提交/选择展示图候选或重新抠图 |
 
 stdio 下，`create_item` 的 `photos` 接受 `[{"path":"/绝对路径/照片.jpg"}]`、`[{"url":"https://…"}]`、`[{"base64":"…"}]` 或 `[{"photo_id":"<sha256>.preview.jpg"}]`，每张只提供一种来源；最多 8 张，单张 20 MiB。`collect_photos` 用相同结构，最多 20 张。HTTP 下默认仅接受 base64 和 URL 来源；只有显式设置非空 `INVENTORY_PHOTO_DIRS` 才接受白名单内的 path，不接受 photo_id 来源。
 
@@ -244,7 +251,7 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 
 `create_location`、`collect_photos`、`start_recognition` 不写入物品 history；请求中的 `[agent]` 原因不构成物品历史审计。`request_reorganize` 的意见保存在批次反馈中。位置编辑、归档、删除和撤销写入独立 `location_history`，见下方位置管理。
 
-全部工具有 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`。下面这份名单可以自动允许只读查询，写工具是否自动允许由用户决定。Claude Code 可在项目 `.claude/settings.local.json` 中合并：
+全部工具有 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`。可自动允许只读工具，写工具是否自动允许由用户决定。Claude Code 可在项目 `.claude/settings.local.json` 中合并以下名单：
 
 ```json
 {"permissions":{"allow":[
@@ -255,13 +262,22 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
   "mcp__inventory-local__get_photo",
   "mcp__inventory-local__get_location_audit",
   "mcp__inventory-local__list_due_location_audits",
-  "mcp__inventory-local__list_missing_findings"
+  "mcp__inventory-local__list_missing_findings",
+  "mcp__inventory-local__get_project",
+  "mcp__inventory-local__get_showcase_candidates",
+  "mcp__inventory-local__get_showcase_image"
 ]}}
 ```
 
 支持工具审批配置的 Codex 版本可在 `[mcp_servers.inventory-local]` 下设置 `default_tools_approval_mode = "writes"`，使只读工具自动允许、写工具询问；逐工具覆盖见官方 MCP 文档。`enabled_tools` 只控制工具是否暴露，并不表示自动批准。Orca 终端中的会话沿用该客户端权限设置。
 
 验证命令：`.venv/bin/python -m pytest -q` 和 `node --test tests/`。`tests/test_inventory_mcp.py` 使用临时目录、随机端口和固定假识别器，通过真实 stdio 子进程验证完整收集、核对、撤销、重试流程；不依赖实时模型，也不访问 8765。
+
+## 项目库存（#36）
+
+精确数量的可用量 = 现存量 − 有效预留；领用在同一事务内扣现存并释放本项目预留，可回收部分记为占用，消耗单独记账；归还只从占用移回原份额。估计和未知数量只能标注意向。历史消耗保留原单位，不阻止结清后的补货和重新盘点。物品详情显示「可用 / 预留 / 项目占用」，项目页提供简单列表、创建和用料查看。
+
+HTTP 提供 `/api/projects`、项目库存动作和物品可用量接口，并保留 `/api/agent/` 别名；MCP 提供 `get_project`、`project_stock` 与 `move_stock`。所有写入通过统一 `inventory.operations.apply`，校验原因和版本，保存审计及幂等回执。规则、接口和数据升级说明见 [docs/features/reservations.md](docs/features/reservations.md)，本轮验证见 [docs/validation/2026-10-09-issue-36.md](docs/validation/2026-10-09-issue-36.md)。
 
 ## 位置管理（#29）
 
@@ -292,6 +308,8 @@ MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delet
 `GET /api/audits/findings` 是待查清单。`POST /api/audits/findings/:id/place` 一次把物品放到指定位置并关闭这件上所有未关闭的待查；位置没变时不写物品 history。未定位不能作为归位处。超过 180 天才在清单上提示确认处理，不改 `condition`。已处理的物品不能靠归位自动恢复。
 
 提交结果里的 `idle_candidates` 是本位置的闲置候选：使用频率为很少或没用过，并且入库已满 90 天，这次又在位。`POST /api/audits/idle` 在用户确认后写入保留、送人、卖掉或丢弃。送人、卖掉、丢弃都是现有的 `disposed`，去向写在备注一行里。返回的 `history_id` 可以用物品撤销恢复。不记录上次使用时间。
+
+确认位置、记使用频率、归位、撤销和闲置处理都通过 `inventory.operations.apply` 写入。物品列仍由物品领域在同一事务里更新，不另开一条回执。
 
 交互原型（内存数据，不写库存）在 [static/prototypes/audit/index.html](static/prototypes/audit/index.html)，手机宽度 390px。正式界面会并入前端重做。详情见 [docs/features/location-audit.md](docs/features/location-audit.md)。
 

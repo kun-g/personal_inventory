@@ -28,7 +28,7 @@
 | C. 现在就做位置页「盘点」模式 | 扫码后逐件打勾，顺手拍照 | 手机上顺 | 界面成本高于这一轮要验证的规则。二维码已经能打开该位置（`/?location=`） |
 | D. 一次巡检命令（推荐） | `GET` 计划 + `POST` 提交，外加撤销。MCP 和 skill 只做薄适配 | 四个问题都能落在数据上 | 比 A 多两张表和两个接口。规则只在这一处 |
 
-D 的接口窄：调用方不传版本。清单和当前位置对不上时返回 `409 audit_stale` 和当前物品编号，而不是让调用方自己做版本比较。物品新建仍走现有的 `transaction_item`（幂等回执、版本、history），巡检模块不复制这套规则。
+D 的接口窄：调用方不传版本。清单和当前位置对不上时返回 `409 audit_stale` 和当前物品编号，而不是让调用方自己做版本比较。多出来的物品在同一次 `inventory.operations.apply` 里创建（版本、history），不自动排队识别，巡检模块不另开一条回执，也不复制这套规则。
 
 ## 逐条回答
 
@@ -74,12 +74,12 @@ D 的接口窄：调用方不传版本。清单和当前位置对不上时返回
 找到并归位：
 
 - 目标位置必须存在，且不能是未定位。随身 / 在用可以，结果带 `placed_carry`，因为之后不再巡检它的在位。
-- 位置有变化时，走现有的物品更新（版本、history、回执）。位置没变时只关待查，不写物品 history。
+- 位置有变化时，在同一次归位操作里更新物品（版本、history）。位置没变时只关待查，不写物品 history。
 - 同一件上若有多条未关闭的待查，一次全部关闭。
 - 物品已是 `disposed` 时拒绝，不自动恢复。
 - 打开超过 180 天的待查带 `needs_confirmation` 和 `confirmation_hint`。这只是提示。
 
-回执 kind 为 `location_audit.record`、`location_audit.revert`、`location_audit.place`、`location_audit.idle`。哈希是 ADR-0002 的 `v2:`，只覆盖声明过的字段，不含 `operation_id`。频率没填时不进入提交哈希，因此「不填」和「这次跳过」与改规则之前的回执一致。PR #22 的 `inventory.operations.apply` 尚未进入 main，所以仍由 `operation_receipts.replay` 写入现有 `operations` 表；管线合并后应改走 `apply`，不要在这里再长出一套。
+回执 kind 为 `location_audit.record`、`location_audit.revert`、`location_audit.place`、`location_audit.idle`。哈希是 ADR-0002 的 `v2:`，只覆盖声明过的字段，不含 `operation_id`。频率没填时不进入提交哈希。确认位置、使用频率、归位、撤销和闲置处理都经 `inventory.operations.apply` 写入；物品列和 history 由物品领域在同一事务里更新，不嵌套第二条 apply。闲置处理返回的 `history_id` 仍用物品撤销恢复。
 
 只能撤销**该位置最近一次**未撤销的巡检。撤销会：把这次新建、且版本仍为 1、状态仍不是已处理的物品标为 `disposed`（保留照片和 history，不物理删除）；把这次改过、且当前频率仍是这次写下的值的物品恢复成写下之前的频率；重新打开这次关掉的待查或待拍照；把这次自己的行记为作废。新建物品已被另行修改，或频率在巡检之后又被改过，返回 `409 audit_revert_conflict`，不部分撤销。
 
@@ -91,7 +91,7 @@ D 的接口窄：调用方不传版本。清单和当前位置对不上时返回
 | --- | --- |
 | 这次没填 | 不写物品，不产生 history |
 | 和当前值相同 | 不写物品 |
-| 换了一个档 | 走现有的 `transaction_item`：版本、history、回执。原因就是这次巡检的原因 |
+| 换了一个档 | 在这次巡检的 apply 事务里更新物品：版本和 history。原因就是这次巡检的原因 |
 
 闲置候选只出现在提交结果和该位置计划的 `idle_candidates` 里，规则只在服务端：
 

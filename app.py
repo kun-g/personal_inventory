@@ -1,6 +1,5 @@
 """Single-user inventory. Run with .venv/bin/python app.py."""
 import argparse
-import hashlib
 import io
 import json
 import os
@@ -9,14 +8,19 @@ import secrets
 import sqlite3
 import threading
 import time
-import uuid
-from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, g, has_request_context, jsonify, request, send_file, send_from_directory, session
+from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory, session
 from categories import category_table
-from operation_receipts import REPLAY_HEADER, replay
-from quantities import quantity_value
+from inventory import db as inventory_db
+from inventory.errors import DomainError
+from inventory.items import service as items_service
+# Compatibility exports for existing callers; rules are owned by inventory.
+from inventory.items import item_dict
+from inventory.values import identifier, now, text
+from inventory.operations import apply
+from operation_http import context as operation_context, response as operation_response
+
 from PIL import Image
 import qrcode
 from pillow_heif import register_heif_opener
@@ -29,93 +33,14 @@ ROOT = Path(__file__).resolve().parent
 Image.MAX_IMAGE_PIXELS = 45_000_000
 
 
-def now():
-    return datetime.now(timezone.utc).isoformat()
-
-
-def identifier(value):
-    try:
-        return str(uuid.UUID(str(value)))
-    except (ValueError, TypeError, AttributeError):
-        abort(400, '记录编号无效')
-
-
-def text(value, limit=200):
-    if not isinstance(value, str) or len(value) > limit:
-        abort(400, '文本格式不正确或过长')
-    return value.strip()
-
-
-def item_dict(row):
-    value = dict(row)
-    value['photos'] = json.loads(value['photos'])
-    value.pop('original', None)
-    return value
+def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次登记'):
+    """Compatibility name for in-flight branches; HTTP writes validate inside apply."""
+    command = items_service.UpdateItem(b) if editing else items_service.CreateItem(b)
+    return apply(operation_context(), command)
 
 
 def require_location(conn, location_id):
-    if not conn.execute('SELECT 1 FROM locations WHERE id=?', (location_id,)).fetchone():
-        response = jsonify(error='请选择有效的存放位置', code='location_missing')
-        response.status_code = 400
-        abort(response)
-
-
-def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次登记', manage_transaction=True):
-    """Persist validated fields with the shared version, operation and history rules.
-
-    Pass manage_transaction=False only when the caller already holds BEGIN IMMEDIATE
-    on this connection and will commit or roll back the whole operation.
-    """
-    item_id = identifier(b.get('id'))
-    op_id = identifier(b.get('operation_id'))
-    payload_hash = hashlib.sha256(json.dumps(b, sort_keys=True).encode()).hexdigest()
-
-    def persist():
-        # A nested write must not mark the outer HTTP response as a receipt hit.
-        replayed_before = g.get('operation_replayed', False) if has_request_context() else False
-        previous = replay(conn, op_id, 'edit' if editing else 'create', item_id, payload_hash,
-                          conflict='该操作已经提交，请刷新查看记录')
-        if previous is not None:
-            if not manage_transaction and has_request_context():
-                g.operation_replayed = replayed_before
-            return previous
-        # Recheck after acquiring the write lock: the earlier field validation may race deletion.
-        if 'location_id' in fields:
-            require_location(conn, fields['location_id'])
-        before = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
-        if editing:
-            if not before:
-                abort(404)
-            if b.get('version') != before['version']:
-                abort(409, '记录已被修改，请重新打开后编辑')
-            reason = text(b.get('reason', ''), 250)
-            if not reason:
-                abort(400, '请填写修改原因')
-            assignments = ','.join(f'{key}=?' for key in fields)
-            conn.execute(f'UPDATE items SET {assignments}, updated_at=?,version=version+1 WHERE id=?',
-                         (*fields.values(), now(), item_id))
-        else:
-            if before:
-                abort(409, '该记录已经存在，请刷新查看')
-            if not json.loads(fields['photos']):
-                abort(400, '请先添加一张照片')
-            names = ','.join(fields)
-            placeholders = ','.join('?' for _ in fields)
-            conn.execute(f'INSERT INTO items(id,{names},created_at,updated_at) VALUES(?,{placeholders},?,?)',
-                         (item_id, *fields.values(), now(), now()))
-            reason = creation_reason
-        after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
-        conn.execute('INSERT INTO history(item_id,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?)',
-                     (item_id, json.dumps(item_dict(before)) if before else None, json.dumps(after), reason, now()))
-        conn.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',
-                     (op_id, 'edit' if editing else 'create', item_id, payload_hash, json.dumps(after), now()))
-        return after
-
-    if not manage_transaction:
-        return persist()
-    with conn:
-        conn.execute('BEGIN IMMEDIATE')
-        return persist()
+    return items_service.require_location(conn, location_id)
 
 
 def create_app(data_dir=None, password=None, testing=False, *, start_workers=False):
@@ -143,18 +68,10 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
 
     def db():
         if 'db' not in g:
-            g.db = sqlite3.connect(data / 'inventory.sqlite3', timeout=20)
-            g.db.row_factory = sqlite3.Row
-            g.db.execute('PRAGMA foreign_keys=ON')
+            g.db = inventory_db.connect(data / 'inventory.sqlite3')
         return g.db
 
     app.db = db
-
-    @app.after_request
-    def receipt_header(response):
-        if response.status_code < 400 and g.get('operation_replayed', False):
-            response.headers[REPLAY_HEADER] = 'true'
-        return response
 
     @app.teardown_appcontext
     def close_db(error):
@@ -213,6 +130,16 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     def http_error(error):
         return jsonify(error=error.description), error.code
 
+    @app.errorhandler(DomainError)
+    def domain_error(error):
+        payload = error.to_dict()
+        if error.code == 'location_version_conflict':
+            payload['version'] = error.details['current']
+        elif error.details and (error.code.startswith(('audit_', 'idle_'))
+                                or error.code in ('location_not_empty', 'batch_notes_conflict')):
+            payload.update(error.details)
+        return jsonify(payload), error.status
+
     @app.errorhandler(sqlite3.IntegrityError)
     def integrity_error(error):
         return jsonify(error='记录冲突，请刷新后重试'), 409
@@ -253,7 +180,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
             abort(400, '需要 JSON 对象')
         return value
 
-    from locations import install as install_locations, SYSTEM_TYPES
+    from locations import install as install_locations
     install_locations(app, body, identifier, text, now)
 
     @app.get('/api/categories')
@@ -267,41 +194,13 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
 
     @app.post('/api/locations')
     def create_location():
-        b = body()
-        loc_id = identifier(b.get('id'))
-        if loc_id in SYSTEM_TYPES:
-            abort(400, '系统位置编号保留，不能用于新建位置')
-        name = text(b.get('name', ''), 80)
-        code = text(b.get('code', ''), 30).upper()
-        parent = b.get('parent_id') or None
-        if not name or not code:
-            abort(400, '请填写位置名称和短编号')
-        if parent:
-            parent = identifier(parent)
-        with db():
-            db().execute('BEGIN IMMEDIATE')
-            if parent and not db().execute('SELECT 1 FROM locations WHERE id=?', (parent,)).fetchone():
-                abort(400, '上级位置不存在')
-            existing = db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone()
-            if existing:
-                if (existing['name'], existing['code'], existing['parent_id']) != (name, code, parent):
-                    abort(409, '位置编号已用于其他记录')
-                return jsonify(dict(existing))
-            if db().execute('SELECT 1 FROM location_history WHERE location_id=?', (loc_id,)).fetchone():
-                abort(409, '该位置曾被删除，请通过变更历史恢复或使用新编号')
-            db().execute('INSERT INTO locations(id,code,name,parent_id,created_at,is_system,system_type) VALUES(?,?,?,?,?,?,?)',
-                         (loc_id, code, name, parent, now(), 0, None))
-            created = dict(db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())
-        return jsonify(created), 201
+        from inventory.locations.service import CreateLocation
+        return operation_response(apply(operation_context(), CreateLocation(body())))
 
     @app.patch('/api/locations/<loc_id>')
     def rename_location(loc_id):
-        b = body()
-        name = text(b.get('name', ''), 80)
-        if not name:
-            abort(400, '位置名称不能为空')
-        app.rename_location(loc_id, name)
-        return jsonify(ok=True)
+        from inventory.locations.service import RenameLocation
+        return operation_response(apply(operation_context(), RenameLocation(body(), target=loc_id)))
 
     @app.get('/api/locations/<loc_id>/qr')
     def location_qr(loc_id):
@@ -328,59 +227,19 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         return response
 
     def validate_item(b):
-        precision = b.get('precision', 'unknown')
-        if precision not in ('exact', 'estimate', 'unknown'):
-            abort(400, '数量精度无效')
-        quantity = None
-        if precision != 'unknown':
-            try:
-                quantity = quantity_value(b['quantity'])
-            except (ValueError, TypeError, KeyError):
-                abort(400, '请填写有效的非负数量')
-        location = identifier(b.get('location_id'))
-        require_location(db(), location)
-        photos = b.get('photos', [])
-        if not isinstance(photos, list) or len(photos) > 8:
-            abort(400, '每条记录最多 8 张照片')
-        for photo_id in photos:
-            if not isinstance(photo_id, str) or len(photo_id) != 76 or not photo_id.endswith('.preview.jpg') or any(c not in '0123456789abcdef' for c in photo_id[:64]) or not app.photo_exists(photo_id):
-                abort(400, '照片尚未上传完成')
-            app.require_user_photo(photo_id)
-        condition = b.get('condition', 'untested')
-        identity = b.get('identity', 'pending')
-        if condition not in ('untested', 'usable', 'broken', 'disposed', 'incoming') or identity not in ('pending', 'confirmed'):
-            abort(400, '物品状态无效')
-        unit = text(b.get('unit', '件'), 20)
-        if not unit:
-            abort(400, '请填写单位')
-        fields = dict(name=text(b.get('name', ''), 150) or '待识别物品', location_id=location,
-                      quantity=quantity, precision=precision, unit=unit,
-                      category=text(b.get('category', ''), 80), model=text(b.get('model', ''), 150),
-                      condition=condition, identity=identity, notes=text(b.get('notes', ''), 5000),
-                      photos=json.dumps(photos))
-        # Absent key leaves the column alone, so older clients do not clear a frequency.
-        if 'usage_frequency' in b:
-            from location_audits import usage_code
-            try:
-                fields['usage_frequency'] = usage_code(b.get('usage_frequency'))
-            except ValueError:
-                abort(400, '使用频率无效')
-        return fields
+        return items_service.validate_item(operation_context(), b)
 
     @app.post('/api/items')
     def create_item():
         b = body()
-        item = transaction_item(db(), b, validate_item(b))
-        if item['identity'] == 'pending':
-            app.enqueue_recognition(item['id'])
-        return jsonify(item), 201
+        return operation_response(transaction_item(db(), b, b))
 
     @app.put('/api/items/<item_id>')
     def update_item(item_id):
         b = body()
         if b.get('id') != item_id:
             abort(400)
-        return jsonify(transaction_item(db(), b, validate_item(b), True))
+        return operation_response(transaction_item(db(), b, b, True))
 
     @app.get('/api/items')
     def items():
@@ -399,12 +258,16 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_batches(app, validate_item, item_dict, now)
     from agent_api import install as install_agent_api
     install_agent_api(app, transaction_item, validate_item, item_dict, body, now)
+    from reservations import install as install_reservations
+    install_reservations(app, body)
     from showcase_processing import install as install_showcase_processing
     install_showcase_processing(app)
     from item_showcase import install as install_item_showcase
     install_item_showcase(app, body, now)
     from location_audits import install as install_location_audits
-    install_location_audits(app, transaction_item, validate_item, item_dict, body, now)
+    install_location_audits(app, body, now)
+    from operation_http import install_agent_routes
+    install_agent_routes(app)
     return app
 
 
