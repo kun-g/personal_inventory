@@ -71,6 +71,18 @@ def _collect(ctx, b):
     ctx._notify('batches')
     return public(conn, get(conn, bid)), True
 
+def committed_photo_assessments(conn, item_id):
+    """Read trusted observations retained on the candidate that created an item."""
+    from inventory.items.service import bound_assessments
+    result = []
+    for batch in conn.execute("""SELECT b.candidates FROM batches b WHERE EXISTS
+        (SELECT 1 FROM json_each(b.candidates) c WHERE json_extract(c.value,'$.id')=?)""", (item_id,)):
+        for candidate in json.loads(batch['candidates']):
+            if candidate.get('id') == item_id and candidate.get('saved'):
+                result.extend(bound_assessments(candidate.get('photo_assessments'), candidate['photos']))
+    return result
+
+
 def validate_candidates(ctx, b, rows):
     if not isinstance(rows,list) or len(rows)>240:raise DomainError('invalid','最多 240 个候选')
     saved={r['id']:r for r in b['candidates'] if r['saved']}

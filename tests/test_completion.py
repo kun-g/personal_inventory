@@ -165,24 +165,45 @@ def test_normalization_rejects_unbound_and_malformed_assessments():
         {'photo_id': 'one', 'angles': ['front'], 'issues': ['blur'], 'showcase_ok': False}]
 
 
-def test_batch_assessment_survives_commit_but_client_cannot_forge_it(app, client, location, monkeypatch):
+@pytest.mark.parametrize('feedback', [False, True])
+def test_batch_assessment_survives_commit_but_client_cannot_forge_it(app, client, location, monkeypatch, feedback):
     pid = photo(client)[0]
     calls = []
     def fake(paths, prompt, *args):
         calls.append(prompt)
-        return {'items': [{**model_result(), 'notes': '', 'photo_indices': [1]}]}
+        angles = ['front'] if feedback and len(calls) == 1 else ['front', 'label']
+        return {'items': [{**model_result(angles=angles), 'notes': '', 'photo_indices': [1]}]}
     monkeypatch.setattr(batches, 'vision_json', fake)
     batch = client.post('/api/batches', headers=H, json={'id': uid(), 'photos': [pid], 'location_id': location}).json
     assert app.run_batch_job()
     batch = client.get('/api/batches/' + batch['id']).json
     row = batch['candidates'][0]
+    if feedback:
+        original_id = row['id']
+        response = client.post('/api/batches/' + batch['id'] + '/feedback', headers=H, json={
+            'version': batch['version'], 'operation_id': uid(),
+            'candidate_ids': [original_id], 'opinion': '请核对洗标照片'})
+        assert response.status_code == 202
+        assert app.run_batch_job()
+        batch = client.get('/api/batches/' + batch['id']).json
+        row = batch['candidates'][0]
+        assert row['id'] != original_id
+        assert row['photo_assessments'][0]['angles'] == ['front', 'label']
+        row['photo_assessments'] = [{'photo_id': pid, 'angles': [], 'issues': ['blur'], 'showcase_ok': False}]
+        saved = client.put('/api/batches/' + batch['id'], headers=H, json={
+            'version': batch['version'], 'candidates': [row]})
+        assert saved.status_code == 200
+        batch = client.get('/api/batches/' + batch['id']).json
+        row = batch['candidates'][0]
+        assert row['photo_assessments'][0]['angles'] == ['front', 'label']
+        assert row['photo_assessments'][0]['issues'] == []
     row['selected'] = True
     row['photo_assessments'] = []  # the client cannot overwrite the server observation
     response = client.post('/api/batches/' + batch['id'] + '/commit', headers=H, json={
         'version': batch['version'], 'operation_id': uid(), 'candidates': [row]})
     assert response.status_code == 200, response.json
     view = suggestions(client, row['id'])
-    assert len(calls) == 1 and 'photo_assessments' in calls[0]
+    assert len(calls) == (2 if feedback else 1) and all('photo_assessments' in call for call in calls)
     assert view['evaluation']['photos_assessed']
     assert not any(s['kind'] == 'photo' for s in view['suggestions'])
 
@@ -202,3 +223,89 @@ def test_mcp_completion_reads_the_http_projection(app, client, location, tmp_pat
             content = content[0]
         assert json.loads(content.text) == suggestions(client, record['id'])
     anyio.run(check)
+
+
+@pytest.mark.parametrize('keep', ['one', 'none', 'reorder'])
+def test_deleting_or_reordering_photos_reuses_assessments_without_inference(app, client, location, monkeypatch, keep):
+    first = photo(client)[0]
+    second = new_photo(client)
+    while app.run_photo_job():
+        pass
+    record = item(client, location, photos=[first, second])
+    result = model_result()
+    result['photo_assessments'] = [
+        {'index': 1, 'angles': ['front'], 'issues': [], 'showcase_ok': True},
+        {'index': 2, 'angles': ['label'], 'issues': [], 'showcase_ok': True},
+    ]
+    recognize(app, client, record['id'], monkeypatch, result)
+    remaining = {'one': [first], 'none': [], 'reorder': [second, first]}[keep]
+    notifications = []
+    with app.test_request_context():
+        ctx = context()
+        ctx.notifications['recognition'] = lambda: notifications.append('called')
+        apply(ctx, UpdateItem({**record, 'photos': remaining, 'reason': '整理照片',
+                              'operation_id': uid()}, target=record['id']))
+        assert app.db().execute('SELECT count(*) FROM recognition_jobs').fetchone()[0] == 1
+    assert notifications == [] and not app.run_recognition_job()
+    view = suggestions(client, record['id'])
+    ids = {s['id'] for s in view['suggestions']}
+    assert view['evaluation']['photos_assessed'] == bool(remaining)
+    assert ('photo:front' in ids) == (keep == 'none')
+    assert ('photo:label' in ids) == (keep != 'reorder')
+
+
+@pytest.mark.parametrize('raw', [
+    None, [], {'unknown': []}, {'fields': 'model'}, {'fields': ['secret']},
+    {'fields': ['model', 'model']}, {'photos': {}}, {'photos': [None]},
+    {'photos': [{'label': '正面', 'tip': '拍全'}]},
+    {'photos': [{'angle': 'front', 'tip': '拍全'}]},
+    {'photos': [{'angle': 'front', 'label': '正面'}]},
+    {'photos': [{'angle': 'unknown', 'label': '正面', 'tip': '拍全'}]},
+    {'photos': [{'angle': 'front', 'label': ' ', 'tip': '拍全'}]},
+    {'photos': [{'angle': 'front', 'label': '正面', 'tip': '拍全', 'fields': ['private']}]},
+    {'photos': [{'angle': 'front', 'label': '正面', 'tip': '拍全'}] * 2},
+])
+def test_completion_schema_rejects_malformed_local_config_before_serving(raw):
+    from attributes import AttributesInvalid, _expand
+    with pytest.raises(AttributesInvalid, match='补全模式'):
+        _expand({'completion': raw})
+
+
+def test_completion_field_titles_use_the_field_label(app, client, location, monkeypatch):
+    from attributes import SCHEMAS, _expand
+    schema = _expand({'completion': {'fields': ['notes', 'model'], 'photos': []}})
+    monkeypatch.setitem(SCHEMAS, '衣物/上装', schema)
+    record = item(client, location)
+    titles = {s['id']: s['title'] for s in suggestions(client, record['id'])['suggestions']}
+    assert titles == {'field:model': '补充型号', 'field:notes': '补充备注'}
+
+
+def test_batch_output_budget_scales_with_photos_and_feedback_candidates(monkeypatch):
+    from pathlib import Path
+    calls = []
+    def fake(paths, prompt, max_tokens):
+        calls.append(max_tokens)
+        return {'items': [{'name': '物品', 'photo_indices': [1]}]}
+    monkeypatch.setattr(batches, 'vision_json', fake)
+    for count, originals in [(1, None), (5, None), (20, None), (1, [{}] * 20)]:
+        batches.recognize_groups([Path(str(n)) for n in range(count)], originals=originals)
+    assert 5000 < calls[0] < calls[1] < calls[2] <= 24000
+    assert calls[3] > calls[0]  # known candidate count matters even for one crowded photo
+
+
+def test_truncated_batch_reports_actionable_error_without_repeating_same_request(app, client, location, monkeypatch):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'test-key')
+    calls = []
+    def fake(*args, **kwargs):
+        calls.append(1)
+        return io.BytesIO(json.dumps({'stop_reason': 'max_tokens',
+            'content': [{'type': 'text', 'text': '{"items":['}]}).encode())
+    monkeypatch.setattr(recognition, '_open', fake)
+    pid = photo(client)[0]
+    batch = client.post('/api/batches', headers=H, json={'id': uid(), 'photos': [pid], 'location_id': location}).json
+    assert app.run_batch_job()
+    batch = client.get('/api/batches/' + batch['id']).json
+    assert batch['status'] == 'failed' and batch['retry_at'] is None
+    assert '截断' in batch['error'] and '减少' in batch['error'] and '手动' in batch['error']
+    assert batch['photos'] == [pid] and len(calls) == 1
+    assert not app.run_batch_job()

@@ -8,6 +8,7 @@ import json
 from inventory.errors import DomainError
 
 ANGLES = ('front', 'back', 'label', 'ports', 'contents')
+FIELD_LABELS = {'name': '名称', 'category': '分类', 'model': '型号', 'notes': '备注'}
 ISSUES = {
     'blur': '稳住相机，对焦在主体上后重拍',
     'glare': '改用侧面的柔光，避开标签和表面的反光',
@@ -67,14 +68,10 @@ def _observations(conn, item_id, photos):
         for row in bound_assessments(candidate.get('photo_assessments'), job_photos):
             if row['photo_id'] in photos:
                 result.setdefault(row['photo_id'], row)
-    # Batch commit retains the trusted candidate, including its photo bindings.
-    for batch in conn.execute("""SELECT b.candidates FROM batches b WHERE EXISTS
-        (SELECT 1 FROM json_each(b.candidates) c WHERE json_extract(c.value,'$.id')=?)""", (item_id,)):
-        for candidate in json.loads(batch['candidates']):
-            if candidate.get('id') == item_id and candidate.get('saved'):
-                for row in bound_assessments(candidate.get('photo_assessments'), candidate['photos']):
-                    if row['photo_id'] in photos:
-                        result.setdefault(row['photo_id'], row)
+    from inventory.batches.service import committed_photo_assessments
+    for row in committed_photo_assessments(conn, item_id):
+        if row['photo_id'] in photos:
+            result.setdefault(row['photo_id'], row)
     return list(result.values()), latest
 
 
@@ -124,7 +121,8 @@ def completion(conn, item_id, *, showcase=None):
         suggestions.append({'id': 'attribute:' + gap['key'], 'kind': 'attribute',
                             'title': '补充' + gap['label'], 'tip': gap['capture'],
                             'source': 'rule', 'target': {'parameter': gap['key']}})
-    for field, title in [('category', '分类'), *[(f, '型号') for f in checklist.get('fields', [])]]:
+    for field in dict.fromkeys(['category', *checklist.get('fields', [])]):
+        title = FIELD_LABELS[field]
         if not item.get(field):
             suggestions.append({'id': 'field:' + field, 'kind': 'field', 'title': '补充' + title,
                                 'tip': '填写已确认的信息即可。', 'source': 'rule', 'target': {'field': field}})

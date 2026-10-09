@@ -85,7 +85,7 @@ def _write(ctx, item_id, fields, *, before=None, reason):
     after = item_dict(conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone())
     operations._record_history(ctx, item_id, item_dict(before) if before is not None else None, after, reason)
     if (before is not None and after['photos'] and
-            set(after['photos']) != set(json.loads(before['photos'])) and ctx.enqueue_recognition is not None):
+            set(after['photos']) - set(json.loads(before['photos'])) and ctx.enqueue_recognition is not None):
         ctx.enqueue_recognition(ctx.conn, item_id)
         ctx._notify('recognition')
     return after

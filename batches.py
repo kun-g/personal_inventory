@@ -9,7 +9,7 @@ from categories import normalize_model_result, prompt_categories
 from flask import current_app, has_app_context, jsonify, request
 from recognition import ModelOutputError, recognition_error, vision_json
 from inventory.operations import apply
-from inventory.items.completion import PHOTO_PROMPT, normalize_assessments
+from inventory.items.completion import PHOTO_PROMPT, normalize_assessments, bound_assessments
 from inventory.batches import service as batch_service
 from operation_http import context as operation_context, response as operation_response
 
@@ -31,6 +31,19 @@ from inventory.batches.candidates import (NOTE_START, NOTE_END, without_source_n
     candidate, recognized_candidate)
 
 
+def batch_output_budget(photo_count, candidate_count=0):
+    """Estimate two objects per photo (or the known feedback candidates).
+
+    Allow 400 tokens per identity and 100 per photo observation, with up to
+    eight linked views per candidate. The floor handles a crowded single photo;
+    the cap bounds dense 20-photo batches. Truncation is reported explicitly.
+    """
+    photos = min(20, max(1, photo_count))
+    candidates = min(40, max(4, photos * 2, candidate_count))
+    estimate = 1000 + candidates * (400 + min(photos, 8) * 100) + photos * 150
+    return min(24000, max(6000, estimate))
+
+
 def recognize_groups(paths, feedback=None, originals=None, *, note='', photo_notes=None, normalization=None):
     prompt = PROMPT + PHOTO_PROMPT
     if feedback:
@@ -42,7 +55,7 @@ def recognize_groups(paths, feedback=None, originals=None, *, note='', photo_not
     if note or references:
         prompt += NOTE_PROMPT + json.dumps({'note':note,'photo_notes':references},ensure_ascii=False) + NOTE_REMINDER
     # Grammar-constrained decoding (response_format json_schema) sent this local model into repetition loops; parse leniently instead.
-    try:value = vision_json(paths, prompt, 5000)
+    try:value = vision_json(paths, prompt, batch_output_budget(len(paths), len(originals or [])))
     except ModelOutputError as exc:
         record_model_output(paths,'unparseable',exc.raw);raise
     context=normalization or dict(batch=dict(note=note,photo_notes=photo_notes or {}),photos=[Path(p).name for p in paths],originals=originals)
@@ -238,6 +251,7 @@ def install(app, validate_item, item_dict, now):
                     for r in checked:
                         match=next((n for n in new if n['id']==r['id']),None)
                         if match:
+                            r['photo_assessments'] = bound_assessments(match.get('photo_assessments'), r['photos'])
                             for key in ('feedback_history','quantity_locked','quantity_evidence','attributes'):
                                 if key in match:r[key]=match[key]
                     conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',(json.dumps(checked),now(),job['batch_id']))

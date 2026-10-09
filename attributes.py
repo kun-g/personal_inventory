@@ -55,6 +55,42 @@ class AttributesInvalid(ValueError):
     pass
 
 
+def _completion(raw):
+    """Reject malformed local configuration at schema load, before serving reads."""
+    from inventory.items.completion import ANGLES, FIELD_LABELS
+
+    def fields(value):
+        if (not isinstance(value, list) or
+                any(not isinstance(f, str) or f not in FIELD_LABELS for f in value) or
+                len(value) != len(set(value))):
+            raise AttributesInvalid('补全模式的 fields 必须是不重复的物品文本字段')
+        return list(value)
+
+    if not isinstance(raw, dict) or set(raw) - {'fields', 'photos'}:
+        raise AttributesInvalid('补全模式必须是 fields/photos 对象')
+    result = {'fields': fields(raw.get('fields', []))}
+    if 'photos' not in raw:
+        return result
+    if not isinstance(raw['photos'], list):
+        raise AttributesInvalid('补全模式的 photos 必须是数组')
+    photos, seen = [], set()
+    for photo in raw['photos']:
+        if not isinstance(photo, dict) or set(photo) - {'angle', 'label', 'tip', 'fields'}:
+            raise AttributesInvalid('补全模式的照片项无效')
+        angle = photo.get('angle')
+        if not isinstance(angle, str) or angle not in ANGLES or angle in seen:
+            raise AttributesInvalid('补全模式的照片 angle 无效或重复')
+        for key, limit in [('label', 80), ('tip', 300)]:
+            value = photo.get(key)
+            if not isinstance(value, str) or not value.strip() or len(value) > limit:
+                raise AttributesInvalid(f'补全模式的照片 {key} 缺失或无效')
+        photos.append({'angle': angle, 'label': photo['label'].strip(), 'tip': photo['tip'].strip(),
+                       'fields': fields(photo.get('fields', []))})
+        seen.add(angle)
+    result['photos'] = photos
+    return result
+
+
 def _expand(entry):
     if 'template' in entry:
         base = copy.deepcopy(_RAW['templates'][entry['template']])
@@ -80,7 +116,7 @@ def _expand(entry):
         raise AttributesInvalid('属性模式的能力词无效或重复')
     expanded = {'capabilities': capabilities, 'parameters': parameters}
     if 'completion' in entry:
-        expanded['completion'] = copy.deepcopy(entry['completion'])
+        expanded['completion'] = _completion(entry['completion'])
     if entry.get('shared_with'):
         expanded['shared_with'] = entry['shared_with']
     return expanded

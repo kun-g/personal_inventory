@@ -284,7 +284,7 @@ def test_cloud_paths_send_only_resized_oriented_previews(app, client, location, 
     assert result.status_code == 202
     assert app.run_batch_job()
     assert client.get('/api/batches/'+batch['id']).json['feedback'][0]['status'] == 'ready'
-    assert [body['max_tokens'] for body in calls] == [2600, 5000, 5000]
+    assert [body['max_tokens'] for body in calls] == [2600, 6000, 6000]
     for body in calls[1:]:
         prompt = body['messages'][0]['content'][0]['text']
         assert prompt.count('整批合成卡片') == prompt.count('合成红色正面') == 1
@@ -779,7 +779,7 @@ def test_batch_notes_survive_recognition_feedback_and_commit(app, client, locati
         assert photo_notes[ids[1]] not in row['notes'] and photo_notes[ids[1]] in ungrouped['notes']
     else:
         assert calls[0][1]==batches.PROMPT + batches.PHOTO_PROMPT and row['notes']=='模型证据'
-    assert calls[0][2]==5000
+    assert calls[0][2]==6000
     opinion='这两张是同一件的正反面，请重新整理'
     feedback=client.post('/api/batches/'+b['id']+'/feedback',json=dict(
         version=b['version'],operation_id=uid(),candidate_ids=[row['id']],opinion=opinion),headers=H)

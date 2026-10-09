@@ -45,6 +45,7 @@ with tempfile.TemporaryDirectory() as temp:
             expect(page.locator('#inventory-grid')).not_to_contain_text('可补全')
             page.locator(f'#inventory-grid [data-item="{record["id"]}"]').click()
             expect(page.locator('#completion-panel')).not_to_have_attribute('open', '')
+            # Collapsed panels make no completion requests; opening performs the read.
             page.locator('#completion-panel summary').click()
             size = page.locator('#completion-result button').filter(has_text='补充尺码')
             size.click()
@@ -71,7 +72,7 @@ with tempfile.TemporaryDirectory() as temp:
             screenshot = Path('artifacts/completion/implementation.png')
             screenshot.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(screenshot))
-            page.goto((Path(__file__).resolve().parents[1] / 'static/prototypes/completion/index.html').as_uri())
+            page.goto((Path(__file__).resolve().parents[1] / 'docs/features/prototypes/completion/index.html').as_uri())
             expect(page.locator('body')).not_to_contain_text('体检')
             expect(page.locator('body')).not_to_contain_text('可补全')
             expect(page.locator('body')).not_to_contain_text('件可补')

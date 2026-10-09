@@ -105,6 +105,8 @@ def vision_json(paths, prompt, max_tokens=1800):
         raise ModelCallError('云端识别连接失败或超时，请检查网络和 INVENTORY_ANTHROPIC_BASE_URL 后重试。') from None
     except (ValueError, UnicodeError):
         raise ModelCallError('云端识别响应格式无效，请稍后重试。') from None
+    if isinstance(message, dict) and message.get('stop_reason') == 'max_tokens':
+        raise ModelCallError('识别结果超过单次输出上限，已被截断。原照片已保留，请减少一次识别的照片或物品数量后重试，也可手动填写。', retryable=False)
     try:
         blocks = message['content']
         if not isinstance(blocks, list):

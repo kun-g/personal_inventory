@@ -1,16 +1,27 @@
 'use strict';
 let completionTimer, completionRequest = 0;
+const COMPLETION_POLL_MS = 2000;
+const COMPLETION_POLL_LIMIT = 90;
+const COMPLETION_POLL_DURATION_MS = 180000;
 
-async function loadCompletion(id) {
+function stopCompletionPolling() {
   clearTimeout(completionTimer);
-  const request = ++completionRequest;
+  completionRequest++;
+}
+
+async function loadCompletion(id, startedAt = Date.now(), attempt = 0) {
+  stopCompletionPolling();
+  if (!$('completion-panel').open || !$('detail-dialog').open || editItem?.id !== id) return;
+  const request = completionRequest;
   const box = $('completion-result');
+  if (attempt === 0) box.textContent = '正在读取补全建议…';
   try {
     const view = await api('/api/items/' + id + '/completion');
     if (request !== completionRequest || editItem?.id !== id || !$('detail-dialog').open) return;
     const evaluation = view.evaluation;
     const pending = ['queued', 'running'].includes(evaluation.status);
-    const status = pending ? '照片已保存，正在重新评估…' : evaluation.status === 'failed' ?
+    const exhausted = attempt + 1 >= COMPLETION_POLL_LIMIT || Date.now() - startedAt >= COMPLETION_POLL_DURATION_MS;
+    const status = pending && exhausted ? '评估仍在进行，已暂停自动刷新。收起再展开可查看最新结果。' : pending ? '照片已保存，正在重新评估…' : evaluation.status === 'failed' ?
       '照片已保存，暂未完成评估。可在 AI 识别建议里重试。' : !evaluation.photos_assessed ?
       '有些照片尚未评估，下面的拍摄角度可供参考。' : '';
     box.innerHTML = (status ? `<p class="small muted" role="status">${escapeHTML(status)}</p>` : '') +
@@ -20,7 +31,9 @@ async function loadCompletion(id) {
     box.querySelectorAll('[data-completion]').forEach(button => {
       button.onclick = () => focusCompletion(view.suggestions[Number(button.dataset.completion)]);
     });
-    if (pending) completionTimer = setTimeout(() => loadCompletion(id), 2000);
+    if (pending && !exhausted) {
+      completionTimer = setTimeout(() => loadCompletion(id, startedAt, attempt + 1), COMPLETION_POLL_MS);
+    }
   } catch (error) {
     if (request === completionRequest && editItem?.id === id) box.textContent = error.message;
   }
@@ -43,7 +56,8 @@ function focusCompletion(suggestion) {
   } else toast('表单正在加载，请稍后再试。');
 }
 
-$('detail-dialog').addEventListener('close', () => {
-  clearTimeout(completionTimer);
-  completionRequest++;
+$('completion-panel').addEventListener('toggle', () => {
+  if ($('completion-panel').open && editItem) return loadCompletion(editItem.id);
+  stopCompletionPolling();
 });
+$('detail-dialog').addEventListener('close', stopCompletionPolling);
