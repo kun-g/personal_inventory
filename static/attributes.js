@@ -11,13 +11,25 @@ let attributeView = null;
 let attributeSchemas = null;
 let pendingCandidateAttributes = null;
 
+function attributeMasks(schemas) {
+  const keys = new Set();
+  for (const schema of Object.values((schemas || {}).schemas || {})) {
+    for (const [key, spec] of Object.entries(schema.parameters || {})) {
+      if (spec && spec.mask) keys.add(key);
+    }
+  }
+  return keys;
+}
+globalThis.attributeMasks = attributeMasks;
+
 function attributeFacts(document) {
   if (!document) return [];
+  const masked = attributeMasks(attributeSchemas);
   const bits = [];
   for (const cap of document.capabilities || []) if (cap && cap.value) bits.push(String(cap.value));
   for (const [key, fact] of Object.entries(document.parameters || {})) {
     if (!fact || fact.value == null || fact.value === '') continue;
-    bits.push(key === 'serial_number' ? maskSerial(fact.value) : String(fact.value));
+    bits.push(masked.has(key) ? maskSerial(fact.value) : String(fact.value));
   }
   return bits;
 }
@@ -42,7 +54,7 @@ async function loadAttributes(id) {
   if (button) button.disabled = true;
   try {
     if (!attributeSchemas) attributeSchemas = await api('/api/attribute-schemas');
-    const view = await api('/api/items/' + id + '/attributes');
+    const view = await api('/api/items/' + id + '/attributes?reveal=1');
     if (editItem?.id !== id || !$('detail-dialog').open) return;
     attributeView = view;
     renderAttributes();
@@ -173,3 +185,6 @@ function bindAttributeEditor() {
 }
 
 bindAttributeEditor();
+if (typeof api === 'function' && !attributeSchemas) {
+  api('/api/attribute-schemas').then(schemas => { attributeSchemas = schemas; }).catch(() => {});
+}

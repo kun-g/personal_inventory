@@ -162,7 +162,7 @@ def install(app):
         app.db().commit()
 
     def enqueue_in_transaction(conn, item_id, retry=False):
-        """Caller owns BEGIN/commit and notifies the worker after commit."""
+        """Participates in the caller transaction; operations.apply owns commit and worker notification."""
         item = conn.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()
         if not item:
             abort(404, '物品不存在')
@@ -176,12 +176,12 @@ def install(app):
         return job
 
     def enqueue(item_id, retry=False):
-        conn = app.db()
-        with conn:
-            conn.execute('BEGIN IMMEDIATE')
-            job = enqueue_in_transaction(conn, item_id, retry)
-        wake.set()
-        return job
+        from inventory.context import Context
+        from inventory.items.service import QueueRecognition
+        from inventory.operations import apply
+        ctx = Context(app.db(), enqueue_recognition=enqueue_in_transaction,
+                      notifications={'recognition': wake.set})
+        return apply(ctx, QueueRecognition({'retry': retry}, target=item_id)).value
 
     def public(job):
         value = dict(job)

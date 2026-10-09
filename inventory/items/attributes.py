@@ -1,0 +1,142 @@
+"""Attribute document writes. HTTP and MCP only construct these commands.
+
+The stored operation result is the document just written, its version and the
+new history id. It does not embed the growing history list.
+"""
+import json
+
+from inventory import _operations_impl as operations
+from inventory.commands import Command
+from inventory.errors import DomainError
+from inventory.values import now
+
+
+def _blank():
+    return {'capabilities': [], 'parameters': {}}
+
+
+def _item(conn, item_id):
+    row = conn.execute(
+        'SELECT id, name, model, category, location_id, condition, identity FROM items WHERE id=?',
+        (item_id,)).fetchone()
+    if row is None:
+        raise DomainError('not_found', '物品不存在')
+    return row
+
+
+def _stored(conn, item_id):
+    row = conn.execute('SELECT document, version FROM item_attributes WHERE item_id=?', (item_id,)).fetchone()
+    if not row:
+        return _blank(), 0
+    return json.loads(row['document']), row['version']
+
+
+def _record(conn, item_id, before, after, reason):
+    before_json = None if before is None else json.dumps(before, ensure_ascii=False, sort_keys=True)
+    after_json = None if after is None else json.dumps(after, ensure_ascii=False, sort_keys=True)
+    return conn.execute(
+        'INSERT INTO attribute_history(item_id,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?)',
+        (item_id, before_json, after_json, reason, now())).lastrowid
+
+
+def _present(item, document, version, history_id=None):
+    from attributes import gap_report
+    payload = {
+        'item_id': item['id'],
+        'name': item['name'],
+        'model': item['model'],
+        'category': item['category'],
+        'location_id': item['location_id'],
+        'condition': item['condition'],
+        'identity': item['identity'],
+        'version': version,
+        'document': document,
+        **gap_report(item['category'], document),
+    }
+    if history_id is not None:
+        payload['history_id'] = history_id
+    return payload
+
+
+def _reject_agent_confirmation(actor, document):
+    """An agent must not mark a fact as the user, or as already confirmed."""
+    if actor != 'mcp':
+        return
+    facts = list(document.get('capabilities') or []) + list((document.get('parameters') or {}).values())
+    if any(fact.get('source') == 'user' or fact.get('confidence') == 'confirmed' for fact in facts):
+        raise DomainError('invalid', '代理不能把属性标成用户已确认')
+
+
+class SetAttributes(Command):
+    uuid_target = True
+    fields = frozenset(('version', 'reason', 'document'))
+    kind = 'attributes'
+    conflict = '操作编号已用于其他修改'
+
+    def _execute(self, ctx):
+        from attributes import AttributesInvalid, normalize_document
+        version = self.payload.get('version')
+        if type(version) is not int or version < 0:
+            raise DomainError('invalid', '版本号无效')
+        reason = operations._reason(ctx, self.payload.get('reason'))
+        item = _item(ctx.conn, self.target)
+        current, current_version = _stored(ctx.conn, self.target)
+        operations._expect_version(current_version, version, '属性已被修改，请重新查看', strict=True)
+        try:
+            document = normalize_document(item['category'], self.payload.get('document'), item['model'])
+        except AttributesInvalid as exc:
+            raise DomainError('invalid', str(exc)) from None
+        _reject_agent_confirmation(ctx.actor, document)
+        history_id = _record(ctx.conn, self.target, None if current_version == 0 else current, document, reason)
+        stored = json.dumps(document, ensure_ascii=False, sort_keys=True)
+        stamp = now()
+        if current_version == 0:
+            ctx.conn.execute(
+                'INSERT INTO item_attributes(item_id,document,version,updated_at) VALUES(?,?,?,?)',
+                (self.target, stored, 1, stamp))
+            new_version = 1
+        else:
+            updated = ctx.conn.execute(
+                'UPDATE item_attributes SET document=?, version=?, updated_at=? WHERE item_id=? AND version=?',
+                (stored, current_version + 1, stamp, self.target, current_version))
+            if updated.rowcount != 1:
+                raise DomainError('version_conflict', '属性已被修改，请重新查看', details={'current': current_version})
+            new_version = current_version + 1
+        return _present(item, document, new_version, history_id)
+
+
+class RevertAttributes(Command):
+    uuid_target = True
+    fields = frozenset(('version', 'reason', 'history_id'))
+    kind = 'attributes_revert'
+    conflict = '操作编号已用于其他修改'
+
+    def _execute(self, ctx):
+        version = self.payload.get('version')
+        history_id = self.payload.get('history_id')
+        if type(version) is not int or version < 1 or type(history_id) is not int or history_id < 1:
+            raise DomainError('invalid', '版本号或历史编号无效')
+        reason = operations._reason(ctx, self.payload.get('reason'))
+        item = _item(ctx.conn, self.target)
+        current, current_version = _stored(ctx.conn, self.target)
+        operations._expect_version(current_version, version, '属性已被修改，请重新查看', strict=True)
+        history = ctx.conn.execute(
+            'SELECT * FROM attribute_history WHERE id=? AND item_id=?', (history_id, self.target)).fetchone()
+        if not history:
+            raise DomainError('not_found', '该物品没有这条属性历史')
+        # Restore the recorded document. A later category change must not make it unrestorable.
+        restored = json.loads(history['before_json']) if history['before_json'] else None
+        new_id = _record(ctx.conn, self.target, current, restored, reason)
+        if restored is None:
+            deleted = ctx.conn.execute(
+                'DELETE FROM item_attributes WHERE item_id=? AND version=?', (self.target, version))
+            if deleted.rowcount != 1:
+                raise DomainError('version_conflict', '属性已被修改，请重新查看', details={'current': current_version})
+            return _present(item, _blank(), 0, new_id)
+        stored = json.dumps(restored, ensure_ascii=False, sort_keys=True)
+        updated = ctx.conn.execute(
+            'UPDATE item_attributes SET document=?, version=?, updated_at=? WHERE item_id=? AND version=?',
+            (stored, version + 1, now(), self.target, version))
+        if updated.rowcount != 1:
+            raise DomainError('version_conflict', '属性已被修改，请重新查看', details={'current': current_version})
+        return _present(item, restored, version + 1, new_id)

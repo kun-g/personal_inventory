@@ -87,8 +87,10 @@ def test_write_is_idempotent_and_invisible_to_the_item_payload(client, location)
     view = saved.json
     assert view['version'] == 1
     assert view['history_id']
+    assert 'history' not in view
     assert view['document']['parameters']['logic_level']['confidence'] == 'unverified'
-    assert view['history'][0]['reason'].startswith('[agent] ')
+    detail = client.get(f'/api/items/{item["id"]}/attributes').json
+    assert detail['history'][0]['reason'].startswith('[agent] ')
     assert [slot['key'] for slot in view['missing']] == []
     replayed = put_attributes(client, item, body, operation=operation)
     assert replayed.status_code == 200
@@ -127,15 +129,21 @@ def test_search_uses_attributes_not_notes_and_revert_restores_gaps(client, locat
         'operation_id': uid(), 'version': 0, 'reason': '核对序列号', 'document': serial})
     assert written.status_code == 200
     assert written.json['document']['parameters']['serial_number']['value'] == 'PROTO-SN-1'
-    assert not written.json['history'][0]['reason'].startswith('[agent]')
+    masked = client.get(f'/api/items/{phone_item["id"]}/attributes').json
+    assert masked['document']['parameters']['serial_number']['value'] == '•' * 6 + 'SN-1'
+    assert masked['history'][0]['after']['parameters']['serial_number']['value'] == masked['document']['parameters']['serial_number']['value']
+    assert not masked['history'][0]['reason'].startswith('[agent]')
+    revealed = client.get(f'/api/items/{phone_item["id"]}/attributes', query_string={'reveal': '1'}).json
+    assert revealed['document']['parameters']['serial_number']['value'] == 'PROTO-SN-1'
     by_serial = client.get('/api/attributes/search', query_string={'parameter': 'serial_number', 'value': 'PROTO-SN-1'})
     assert [row['id'] for row in by_serial.json['matches']] == [phone_item['id']]
+    assert by_serial.json['matches'][0]['document']['parameters']['serial_number']['value'] == '•' * 6 + 'SN-1'
     assert client.get('/api/attributes/search', query_string={'capability': '联网'}).json['matches'][0]['id'] == networked['id']
     assert noted['id'] not in [row['id'] for row in client.get('/api/attributes/search', query_string={'capability': '联网'}).json['matches']]
     empty = client.get('/api/attributes/search')
     assert empty.status_code == 400
     reverted = client.post(f'/api/agent/items/{networked["id"]}/attributes/revert', headers=H, json={
-        'operation_id': uid(), 'version': saved.json['version'], 'history_id': saved.json['history'][-1]['id'],
+        'operation_id': uid(), 'version': saved.json['version'], 'history_id': saved.json['history_id'],
         'reason': '撤销第一次资料补全'})
     assert reverted.status_code == 200
     assert reverted.json['version'] == 0
@@ -144,7 +152,7 @@ def test_search_uses_attributes_not_notes_and_revert_restores_gaps(client, locat
     assert client.get('/api/attributes/search', query_string={'capability': '联网'}).json['matches'] == []
     again = client.post(f'/api/agent/items/{networked["id"]}/attributes/revert', headers=H, json={
         'operation_id': uid(), 'version': saved.json['version'],
-        'history_id': saved.json['history'][-1]['id'], 'reason': '过期撤销'})
+        'history_id': saved.json['history_id'], 'reason': '过期撤销'})
     assert again.status_code == 409
 
 
@@ -176,12 +184,21 @@ def test_mcp_set_search_and_undo(tmp_path):
                                                          'category': '开发板与模块/开发板'})
         item_id = created['result']['id']
         body = document()
-        saved = await invoke('set_item_attributes', item_id=item_id, document=body, reason='按公开规格补能力')
+        saved = await invoke('set_item_attributes', item_id=item_id, document=body, reason='按公开规格补能力',
+                             request_key='attr-1')
         assert saved['replayed'] is False
         assert saved['result']['document']['capabilities'][0]['value'] == '联网'
-        replayed = await invoke('set_item_attributes', item_id=item_id, document=body, reason='按公开规格补能力')
+        assert 'history' not in saved['result']
+        replayed = await invoke('set_item_attributes', item_id=item_id, document=body, reason='按公开规格补能力',
+                                request_key='attr-1')
         assert replayed['replayed'] is True
         assert replayed['result'] == saved['result']
+        with pytest.raises(Exception, match='request_key'):
+            await invoke('set_item_attributes', item_id=item_id, document=body, reason='按公开规格补能力')
+        again = await invoke('set_item_attributes', item_id=item_id, document=body, reason='按公开规格补能力',
+                             request_key='attr-2')
+        assert again['replayed'] is False
+        assert again['result']['version'] == 2
         found = await invoke('search_attributes', capability='联网')
         assert [row['id'] for row in found['matches']] == [item_id]
         listed = await invoke('search_items', capability='联网', category='开发板')
@@ -305,8 +322,8 @@ def test_recognition_candidate_is_not_written_until_confirm(app, client, locatio
     confirmed = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
         'operation_id': uid(), 'version': 0, 'reason': '核对识别出的属性', 'document': attrs})
     assert confirmed.status_code == 200
-    assert confirmed.json['history'][0]['reason'] == '核对识别出的属性'
     assert confirmed.json['document']['parameters']['logic_level']['value'] == '3.3V'
+    assert client.get(f'/api/items/{item["id"]}/attributes').json['history'][0]['reason'] == '核对识别出的属性'
 
 
 def test_batch_commit_confirms_attributes_and_drops_a_mismatched_category(app, client, location):
@@ -337,8 +354,10 @@ def test_batch_commit_confirms_attributes_and_drops_a_mismatched_category(app, c
     assert committed.status_code == 200, committed.json
     item = client.get('/api/items').json[0]
     view = client.get(f'/api/items/{item["id"]}/attributes').json
-    assert view['document']['parameters']['isbn']['value'] == '9787530212345'
-    assert view['history'][0]['reason'] == '批量整理后确认入库'
+    assert view['version'] == 0
+    assert view['document']['parameters'] == {}
+    kept = client.get('/api/batches/' + bid).json['candidates'][0]
+    assert kept['attributes']['parameters']['isbn']['value'] == '9787530212345'
 
     other = uid()
     app.config['GROUP_RECOGNIZER'] = lambda paths, *args, **kwargs: [dict(
@@ -364,6 +383,76 @@ def test_batch_commit_confirms_attributes_and_drops_a_mismatched_category(app, c
     assert client.get(f'/api/items/{saved["id"]}/attributes').json['version'] == 0
 
 
+def test_agent_cannot_self_confirm_and_revert_survives_a_category_change(client, location):
+    item = board(client, location)
+    rejected = put_attributes(client, item, document(parameters={'logic_level': fact('3.3V', 'user', 'confirmed', '')}))
+    assert rejected.status_code == 400
+    assert '不能把属性标成用户已确认' in rejected.json['error']
+    confirmed = put_attributes(client, item, document(parameters={
+        'logic_level': fact('3.3V', 'datasheet', 'confirmed', '乐鑫规格')}))
+    assert confirmed.status_code == 400
+    assert put_attributes(client, item, document()).status_code == 200
+
+    data = payload(client, location)
+    data.update(name='衬衫', model='', category='衣物/上装')
+    shirt = client.post('/api/items', json=data, headers=H).json
+    first = {'capabilities': [], 'parameters': {
+        'size': fact('L', 'user', 'confirmed', ''),
+        'color': fact('蓝', 'user', 'confirmed', ''),
+    }}
+    written = client.put(f'/api/items/{shirt["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '记下尺码', 'document': first})
+    assert written.status_code == 200
+    changed_size = {'capabilities': [], 'parameters': {
+        'size': fact('M', 'user', 'confirmed', ''),
+        'color': fact('蓝', 'user', 'confirmed', ''),
+    }}
+    edited = client.put(f'/api/items/{shirt["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': written.json['version'], 'reason': '改尺码', 'document': changed_size})
+    assert edited.status_code == 200
+    moved = client.put(f'/api/items/{shirt["id"]}', headers=H, json={
+        **shirt, 'category': '配饰', 'operation_id': uid(), 'reason': '改成没有属性模式的分类'})
+    assert moved.status_code == 200 and moved.json['category'] == '配饰'
+    restored = client.post(f'/api/agent/items/{shirt["id"]}/attributes/revert', headers=H, json={
+        'operation_id': uid(), 'version': edited.json['version'], 'history_id': edited.json['history_id'],
+        'reason': '分类变了也要能恢复'})
+    assert restored.status_code == 200, restored.json
+    assert restored.json['document']['parameters']['size']['value'] == 'L'
+
+
+def test_batch_note_does_not_ground_every_candidate(app, client, location):
+    first = photo(client)[0]
+    import io
+    from PIL import Image
+    image = io.BytesIO()
+    Image.new('RGB', (80, 60), (9, 40, 90)).save(image, 'JPEG')
+    uploaded = client.post('/api/photos', data={'photo': (io.BytesIO(image.getvalue()), 'other.jpg')}, headers=H)
+    assert uploaded.status_code == 200
+    while app.run_photo_job():
+        pass
+    second = uploaded.json['id']
+    quote = '作者是王小波'
+
+    def groups(paths, *args, **kwargs):
+        return [
+            dict(name='黄金时代', model='', category='书籍与资料/书籍', notes='封面', photo_indices=[1],
+                 attributes={'capabilities': [], 'parameters': {'author': _read(quote, quote, 'note')}}),
+            dict(name='另一本', model='', category='书籍与资料/书籍', notes='封底', photo_indices=[2],
+                 attributes={'capabilities': [], 'parameters': {'author': _read(quote, quote, 'note')}}),
+        ]
+
+    app.config['GROUP_RECOGNIZER'] = groups
+    bid = uid()
+    created = client.post('/api/batches', json={
+        'id': bid, 'photos': [first, second], 'location_id': location,
+        'note': quote, 'photo_notes': {first: quote}}, headers=H)
+    assert created.status_code == 201, created.json
+    assert app.run_batch_job()
+    rows = client.get('/api/batches/' + bid).json['candidates']
+    assert rows[0]['attributes']['parameters']['author']['value'] == quote
+    assert 'author' not in rows[1].get('attributes', {}).get('parameters', {})
+
+
 def test_item_list_filters_capabilities_without_leaking_the_document(client, location):
     networked = board(client, location)
     noted = board(client, location, name='备注里写了联网', model='只在备注', notes='这板能联网')
@@ -382,7 +471,9 @@ def test_item_list_filters_capabilities_without_leaking_the_document(client, loc
     assert noted['id'] not in [row['id'] for row in matched]
     by_serial = client.get('/api/items', query_string={'parameter': 'serial_number', 'value': serial}).json
     assert by_serial[0]['id'] == phone_item['id']
-    assert client.get(f'/api/items/{phone_item["id"]}/attributes').json['document']['parameters']['serial_number']['value'] == serial
+    hidden = client.get(f'/api/items/{phone_item["id"]}/attributes').json
+    assert hidden['document']['parameters']['serial_number']['value'] == '•' * 9 + '1234'
+    assert client.get(f'/api/items/{phone_item["id"]}/attributes', query_string={'reveal': '1'}).json['document']['parameters']['serial_number']['value'] == serial
     missing = client.get('/api/items', query_string={'parameter': 'serial_number'})
     assert missing.status_code == 400
 

@@ -241,12 +241,12 @@ POST/PUT 命中持久操作回执时附加响应头 `X-Inventory-Replayed: true`
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | /api/attribute-schemas | 按分类展开后的属性模式 |
-| GET | /api/items/:id/attributes | 属性文档、独立 version、历史和缺口；序列号返回完整值 |
+| GET | /api/items/:id/attributes | 属性文档、独立 version、历史和缺口；标了 mask 的参数默认打码，`reveal=1` 才返回完整值 |
 | GET | /api/attributes/search | `capability`、`category`、成对的 `parameter` 与 `value`；至少给一个条件 |
 | GET | /api/items | 可选 `capability`、成对的 `parameter` 与 `value`、精确 `category`；不带这些参数时仍是原来的数组 |
 | PUT | /api/items/:id/attributes | `{version, operation_id, reason, document}`；用户整份替换，原因不加 `[agent]` |
-| PUT | /api/agent/items/:id/attributes | 同上，原因带 `[agent]` |
-| POST | /api/agent/items/:id/attributes/revert | `{version, history_id, operation_id, reason}`；恢复属性历史的 before，不修改物品字段 |
+| PUT | /api/agent/items/:id/attributes | 同上，原因带 `[agent]`；代理不能写 `user` 或 `confirmed` |
+| POST | /api/agent/items/:id/attributes/revert | `{version, history_id, operation_id, reason}`；恢复属性历史的 before，不修改物品字段，不按当前分类重验 |
 
 MCP `collect_photos` 支持可选 `note` 和 `photo_notes`，在 `submitted_notes` 保留原始键与文字。单张说明的键接受 `photos` 输入数组从 1 开始的字符串序号或本批已知 photo_id；上传后映射到实际照片 id，operation_id 仍使用调用方原始参数。重复照片的说明必须一致。两种建批入口共用说明校验、持久化和冲突规则，说明作为数据用于识别，数量遵循第 7.2 节的 #20 约定。
 

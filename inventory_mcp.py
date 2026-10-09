@@ -1,5 +1,6 @@
 """Local stdio / Streamable HTTP MCP adapter, backed exclusively by Flask HTTP APIs."""
 import argparse
+from contextvars import ContextVar
 import base64
 from functools import partial, wraps
 import hashlib
@@ -26,6 +27,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from attributes import public_schemas
+from inventory.actors import reason_for_actor
 from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, MCP_HOSTS, MCP_PORT,
                                 run_http, validate_http_port)
 
@@ -48,6 +50,7 @@ WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint
 ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 UPLOAD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 LOCATION_RETRY = '位置编辑、归档、删除以及物品/位置撤销必须提供非空 request_key：同一次动作的重试复用该值；每次新动作都使用新值，即使原因相同。自动读取最新版本；409 后先重新查看。'
+ATTRIBUTE_RETRY = '设置属性必须提供非空 request_key：同一次动作的重试复用该值；每次新的修改使用新值。自动读取最新版本；409 后先重新查看。'
 
 
 class InventoryError(ValueError):
@@ -103,7 +106,7 @@ def configuration(checkout=ROOT, environ=None):
     return url.rstrip('/'), data.resolve()
 
 
-def local_photo(path, checkout=ROOT, require_allowlist=False):
+def _local_photo_path(path, checkout=ROOT, require_allowlist=False):
     path = Path(path).expanduser()
     if not path.is_absolute():
         raise InventoryError('照片路径必须为绝对路径')
@@ -120,6 +123,20 @@ def local_photo(path, checkout=ROOT, require_allowlist=False):
                 raise InventoryError('照片不在 INVENTORY_PHOTO_DIRS 允许目录内')
         if not stat.S_ISREG(os.stat(path).st_mode):
             raise InventoryError('照片路径必须是普通文件')
+        return path
+    except OSError:
+        raise InventoryError('本地照片无法读取；路径必须是可读的普通文件') from None
+
+
+_source_policy = ContextVar('inventory_photo_source_policy', default=None)
+
+
+def local_photo(path, checkout=ROOT, require_allowlist=False):
+    policy = _source_policy.get()
+    if policy is not None:
+        checkout, require_allowlist = policy
+    path = _local_photo_path(path, checkout, require_allowlist)
+    try:
         # Nonblocking open + descriptor check also protects against replacement by a FIFO.
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, 'rb') as stream:
@@ -204,19 +221,34 @@ class PhotoSource(BaseModel):
         return self
 
 
+def _guard_photo_sources(value, checkout, http_mode):
+    if isinstance(value, PhotoSource):
+        if http_mode and value.photo_id is not None:
+            raise InventoryError('HTTP 照片来源不接受 photo_id；请使用 base64 或 URL')
+        if value.path is not None:
+            _local_photo_path(value.path, checkout, http_mode)
+    elif isinstance(value, dict):
+        for nested in value.values():
+            _guard_photo_sources(nested, checkout, http_mode)
+    elif isinstance(value, (list, tuple)):
+        for nested in value:
+            _guard_photo_sources(nested, checkout, http_mode)
+
+
 def reason_text(reason, limit=220):
     reason = reason.strip()
     if not reason:
         raise InventoryError('请说明修改原因')
-    reason = reason if reason.startswith('[agent] ') else '[agent] ' + reason
+    # Preserve pre-pipeline MCP operation fingerprints and receipt recovery.
+    reason = reason_for_actor(reason, 'mcp')
     if len(reason) > limit:
         raise InventoryError(f'含 [agent] 前缀的原因最多 {limit} 字')
     return reason
 
 
-def require_request_key(request_key):
-    if not request_key.strip():
-        raise InventoryError(LOCATION_RETRY)
+def require_request_key(request_key, message=LOCATION_RETRY):
+    if not str(request_key or '').strip():
+        raise InventoryError(message)
 
 
 def checked_fields(fields, identity_verified=False):
@@ -412,6 +444,9 @@ class InventoryClient:
 
 
 def photo_arguments(photos, checkout=ROOT, http_mode=False):
+    policy = _source_policy.get()
+    if policy is not None:
+        checkout, http_mode = policy
     values = []
     for photo in photos:
         value = photo.model_dump(exclude_none=True)
@@ -459,14 +494,19 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     def tool(**settings):
         def register(fn):
-            if inspect.iscoroutinefunction(fn):
-                return mcp.tool(**settings)(fn)
-
             @wraps(fn)
-            async def in_thread(*args, **kwargs):
-                return await anyio.to_thread.run_sync(partial(fn, *args, **kwargs))
-
-            return mcp.tool(**settings)(in_thread)
+            async def guarded(*args, **kwargs):
+                policy = (client.checkout, client.http_mode)
+                token = _source_policy.set(policy)
+                try:
+                    # This guard runs before every tool body, including receipt reads.
+                    await anyio.to_thread.run_sync(partial(_guard_photo_sources, (args, kwargs), *policy))
+                    if inspect.iscoroutinefunction(fn):
+                        return await fn(*args, **kwargs)
+                    return await anyio.to_thread.run_sync(partial(fn, *args, **kwargs))
+                finally:
+                    _source_policy.reset(token)
+            return mcp.tool(**settings)(guarded)
         return register
 
     photo_rules = HTTP_PHOTO_RULES if client.http_mode else ''
@@ -619,7 +659,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                     return receipt
                 photo_id = await client.upload(photo, sources[0].get('sha256'), origin=kind)
                 return await anyio.to_thread.run_sync(lambda: client.submit(op, 'POST',
-                    f'/api/items/{item_id}/showcase/candidates', {**fields, 'photo_id': photo_id}), abandon_on_cancel=True)
+                    f'/api/agent/items/{item_id}/showcase/candidates', {**fields, 'photo_id': photo_id}), abandon_on_cancel=True)
         except TimeoutError as error:
             raise InventoryError('提交候选超时，可用相同参数重试') from error
 
@@ -633,14 +673,14 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         payload = dict(kind=kind, version=version, reason=reason_text(reason), confirmed_by_user=True,
                        photo_id=photo_id, candidate_id=candidate_id)
         return client.write('set_item_showcase', {'item_id': item_id, **payload}, request_key,
-                            lambda op: ('PUT', f'/api/items/{item_id}/showcase', payload))
+                            lambda op: ('PUT', f'/api/agent/items/{item_id}/showcase', payload))
 
     @tool(annotations=ADD, description='请求对物品的一张实拍重新抠图。后台失败不影响库存；不改变用户的当前选择。相同 request_key 重放原任务回执，要再次处理须换 request_key。用 get_showcase_candidates 查看最新状态。')
     def request_item_cutout(item_id: str, photo_id: str, reason: str = '重新抠图', request_key: str = '') -> dict:
         item_id = str(uuid.UUID(item_id))
         payload = dict(photo_id=photo_id, reason=reason_text(reason))
         return client.write('request_item_cutout', {'item_id': item_id, **payload}, request_key,
-                            lambda op: ('POST', f'/api/items/{item_id}/showcase/retry', payload))
+                            lambda op: ('POST', f'/api/agent/items/{item_id}/showcase/retry', payload))
 
     @tool(annotations=WRITE, description='只提供要修改的字段和原因；自动补齐其他字段与最新 version。' + RULES + RETRY)
 
@@ -654,7 +694,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         def prepare(op):
             item = client.item(item_id)
             fields = {k: item[k] for k in ITEM_FIELDS}
-            return 'PUT', f'/api/items/{item_id}', {**fields, **changes, 'id': item_id,
+            return 'PUT', f'/api/agent/items/{item_id}', {**fields, **changes, 'id': item_id,
                                                    'version': item['version'], 'reason': reason}
         return client.write('update_item', [item_id, changes, reason], request_key, prepare)
 
@@ -705,7 +745,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         operation_id = client.operation_id('request_reorganize', args, request_key)
         batch = client.json('GET', f'/api/batches/{batch_id}')
         if not any(j['id'] == operation_id for j in batch['feedback']):
-            batch = client.json('POST', f'/api/batches/{batch_id}/feedback', json={
+            batch = client.json('POST', f'/api/agent/batches/{batch_id}/feedback', json={
                 'candidate_ids': candidate_ids, 'opinion': opinion, 'operation_id': operation_id,
                 'version': batch['version']})
         return {'operation_id': operation_id, 'result': batch}
@@ -715,8 +755,8 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         fields = {'name': name.strip(), 'code': code.strip().upper(),
                   'parent_id': str(uuid.UUID(parent_id)) if parent_id else None}
         op = client.operation_id('create_location', fields, request_key)
-        result = client.json('POST', '/api/locations', json={**fields, 'id': op, 'operation_id': op,
-                                                          'reason': '[agent] 新建位置'})
+        result = client.json('POST', '/api/agent/locations', json={**fields, 'id': op, 'operation_id': op,
+                                                          'reason': reason_text('新建位置')})
         return {'operation_id': op, 'result': result}
 
     def location_write(tool_name, location_id, fields, reason, request_key, method, suffix=''):
@@ -725,7 +765,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         reason = reason_text(reason)
         def prepare(op):
             location = client.location(location_id)
-            return method, f'/api/locations/{location_id}{suffix}', {
+            return method, f'/api/agent/locations/{location_id}{suffix}', {
                 **fields, 'version': location['version'], 'reason': reason}
         result = client.write(tool_name, [location_id, fields, reason], request_key, prepare)
         return {**result, 'undo': {'tool': 'revert_change', 'arguments': {
@@ -761,7 +801,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                        note: str | None = None, photo_notes: dict[str, str] | None = None) -> dict:
         if not 1 <= len(photos) <= 20:
             raise InventoryError('每批需要 1–20 张照片')
-        payload = {'location_id': str(uuid.UUID(location_id)), 'reason': '[agent] 收集照片'}
+        payload = {'location_id': str(uuid.UUID(location_id)), 'reason': reason_text('收集照片')}
         submitted_notes = {}
         if note is not None:
             submitted_notes['note'] = note
@@ -772,21 +812,26 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         return {**result, 'submitted_notes': submitted_notes}
 
     @tool(annotations=READ)
-    def get_item_attributes(item_id: str) -> dict:
-        """读取该物品的属性、版本、历史和相对分类模式还缺的字段。"""
-        return client.json('GET', f'/api/items/{uuid.UUID(item_id)}/attributes')
+    def get_item_attributes(item_id: str, reveal: bool = False) -> dict:
+        """读取该物品的属性、版本、历史和缺口。打码字段默认只留末四位；只有用户明确要求看完整值时才传 reveal=true。"""
+        extra = {'params': {'reveal': '1'}} if reveal else {}
+        return client.json('GET', f'/api/items/{uuid.UUID(item_id)}/attributes', **extra)
 
     @tool(annotations=READ)
-    def search_attributes(capability: str = '', category: str = '', parameter: str = '', value: str = '') -> dict:
-        """按能力、分类或参数精确筛选。能力用模式里的词，例如「联网」。参数须同时给出 parameter 和 value。"""
+    def search_attributes(capability: str = '', category: str = '', parameter: str = '', value: str = '',
+                          reveal: bool = False) -> dict:
+        """按能力、分类或参数精确筛选。能力用模式里的词，例如「联网」。参数须同时给出 parameter 和 value。打码字段默认隐藏，reveal=true 才返回完整值。"""
         params = {key: item for key, item in
                   (('capability', capability), ('category', category), ('parameter', parameter), ('value', value)) if item}
         if not params or bool(parameter) != bool(value):
             raise InventoryError('请给出能力、分类，或成对的参数名和参数值')
+        if reveal:
+            params['reveal'] = '1'
         return client.json('GET', '/api/attributes/search', params=params)
 
-    @tool(annotations=WRITE, description='整份替换该物品的属性。document 同时包含 capabilities 和 parameters；每项含 value、source、confidence，资料来源另含 evidence。自动读取最新 version。相同参数与 request_key 重放；再次修改须使用新 request_key。409 后重新查看。撤销用 revert_change 且 entity=attributes。' + RETRY)
-    def set_item_attributes(item_id: str, document: dict, reason: str, request_key: str = '') -> dict:
+    @tool(annotations=WRITE, description='整份替换该物品的属性。document 同时包含 capabilities 和 parameters；每项含 value、source、confidence，资料来源另含 evidence。不能把来源写成 user，也不能把置信度写成 confirmed。自动读取最新 version。必须提供 request_key：相同参数与 request_key 重放；再次修改须使用新 request_key。409 后重新查看。撤销用 revert_change 且 entity=attributes。' + ATTRIBUTE_RETRY)
+    def set_item_attributes(item_id: str, document: dict, reason: str, request_key: str) -> dict:
+        require_request_key(request_key, ATTRIBUTE_RETRY)
         item_id = str(uuid.UUID(item_id))
         reason = reason_text(reason)
 
@@ -814,12 +859,12 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 history = client.json('GET', f'/api/locations/{item_id}/history')
                 if not history:
                     raise InventoryError('位置没有变更历史')
-                return 'POST', f'/api/locations/{item_id}/revert', {
+                return 'POST', f'/api/agent/locations/{item_id}/revert', {
                     'history_id': history_id, 'version': history[0]['version'], 'reason': reason}
             return client.write('revert_location', [item_id, history_id, reason], request_key, prepare_location)
         def prepare(op):
             item = client.item(item_id)
-            return 'POST', f'/api/items/{item_id}/revert', {'history_id': history_id,
+            return 'POST', f'/api/agent/items/{item_id}/revert', {'history_id': history_id,
                                                          'version': item['version'], 'reason': reason}
         return client.write('revert_change', [item_id, history_id, reason], request_key, prepare)
 

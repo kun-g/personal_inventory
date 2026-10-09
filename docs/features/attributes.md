@@ -24,7 +24,7 @@
 
 ## 值怎么存
 
-每件物品一行 JSON，表是 `item_attributes`。物品的 GET、PUT 和 `history` 不读这张表。属性有自己的 `version`、`attribute_history` 和操作回执（`attributes` / `attributes_revert`）。
+每件物品一行 JSON，表是 `item_attributes`。物品的 GET、PUT 和 `history` 不读这张表。属性有自己的 `version` 和 `attribute_history`。写入走 `inventory.operations.apply`：`SetAttributes` 与 `RevertAttributes` 在 `inventory/items/attributes.py`。路由和 MCP 只构造命令。回执只保存这次写入的文档、版本和新的历史编号，不把整段历史再存一份。
 
 ```json
 {
@@ -50,11 +50,15 @@
 
 写入是整份替换，`capabilities` 和 `parameters` 必须同时给出。`datasheet` 必须有证据，而且型号不能是空的。能力必须落在该分类列出的词里。值最长 120 字。
 
-识别抽取出的候选只接受 `photo` / `note` / `narration` 且 `confidence=read`。照片里看不清、要靠型号推测、证据对不上原文的，都丢掉。参数的值必须出现在证据里。说明和讲解的证据必须是对应原文的子串。讲解以「讲解：」「讲解:」「讲解转写：」「讲解转写:」或「[讲解]」开头。
+识别抽取出的候选只接受 `photo` / `note` / `narration` 且 `confidence=read`。照片里看不清、要靠型号推测、证据对不上原文的，都丢掉。参数的值必须出现在证据里。说明和讲解的证据必须是对应原文的子串。讲解以「讲解：」「讲解:」「讲解转写：」「讲解转写:」或「[讲解]」开头。整批说明只有在这一次整理只产生一件物品时才当作证据；多件时只用该候选自己照片上的说明，避免一条备注填到每一件上。
+
+网页可以写 `source=user`、`confidence=confirmed`。代理入口（`/api/agent/`，actor 为 mcp）不能把来源写成 `user`，也不能把置信度写成 `confirmed`。
 
 ## 识别
 
-基础识别提示词不带属性模式，长度保持原来的上限。分类确定之后，按这一类单独再抽一次，只注入该类的字段。单件识别写在候选上，用户核对后用 `PUT /api/items/<id>/attributes` 写入。批量整理在确认入库的同一事务里写入，原因是「批量整理后确认入库」。分类改到没有这些字段的类时，这件物品仍然入库，属性不写。
+基础识别提示词不带属性模式。两条提示词都已经接近 600 字上限（单件约 592，批量约 590），加不进属性说明，所以没有把模式并进第一次调用。单件识别在分类确定后，测试环境之外可以再抽一次，只注入该类的字段；批量整理不再为每个候选追加这次调用。模型若在第一次 JSON 里带了 `attributes`，仍按上面的规则过滤后留在候选上。
+
+单件识别的属性只写在候选上。用户在详情里核对，用 `PUT /api/items/<id>/attributes` 写入。批量整理的核对页只读显示这一行，入库不写属性；候选上的提取结果留在批次里，等用户在物品详情里保存。分类改到没有这些字段的类时，物品仍然入库。撤销属性时按历史里记下的文档恢复，不按物品现在的分类重验，因此改了分类之后仍能恢复。
 
 测试环境下不调用属性模型，除非显式设置 `ATTRIBUTE_EXTRACTOR`。
 
@@ -66,26 +70,25 @@
 
 ## 序列号和 ISBN
 
-序列号是数码设备和电脑配件上的属性，标了 `identity` 和 `mask`。API 返回完整值。详情里默认只显示后 4 位，点「显示」才看到全部。ISBN 是书籍属性，标了 `identity`，不打码。两者都不另加物品列。
+序列号是数码设备和电脑配件上的属性，标了 `identity` 和 `mask`。打码看模式里的 `mask`，不写死参数名。`GET /api/items/<id>/attributes` 和 `GET /api/attributes/search` 默认把这些值收成末 4 位，历史里的 before / after 同样处理。查询参数 `reveal=1` 才返回完整值。详情编辑会带上 `reveal=1`，表单里仍是原值，页面上默认打码，点「显示」才展开。MCP 的 `get_item_attributes` 和 `search_attributes` 默认不取完整值，只有用户明确要看时才传 `reveal=true`。ISBN 标了 `identity`，`mask` 为假，不打码。两者都不另加物品列。
 
 ## 接口
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
 | GET | `/api/attribute-schemas` | 展开后的模式和该类的抽取说明 |
-| GET | `/api/items/<id>/attributes` | 文档、版本、历史、缺口 |
+| GET | `/api/items/<id>/attributes` | 文档、版本、历史、缺口。默认打码，`reveal=1` 才是完整值 |
 | GET | `/api/attributes/search` | 精确筛选；至少给能力、分类或成对参数 |
 | GET | `/api/items` | 可选 `capability`、成对 `parameter`+`value`、精确 `category` |
 | PUT | `/api/items/<id>/attributes` | 用户整份替换。要 `version`、`operation_id`、`reason`。原因不加 `[agent]` |
-| PUT | `/api/agent/items/<id>/attributes` | 同上，原因自动带 `[agent]` |
-| POST | `/api/agent/items/<id>/attributes/revert` | 恢复属性历史的 before。不修改物品字段 |
+| PUT | `/api/agent/items/<id>/attributes` | 同上，原因自动带 `[agent]`。不能写 `user` 或 `confirmed` |
+| POST | `/api/items/<id>/attributes/revert` | 恢复属性历史的 before。不修改物品字段，也不按当前分类重验 |
+| POST | `/api/agent/items/<id>/attributes/revert` | 同上，原因自动带 `[agent]` |
 
-相同操作编号和正文返回原回执，并带 `X-Inventory-Replayed: true`。编号被拿去写别的内容，或版本不符，返回 409。
+相同操作编号和命令返回当时的回执，并带 `X-Inventory-Replayed: true`。编号被拿去写别的内容，或版本不符，返回 409。回执不含历史列表。
 
-MCP 沿用 `get_item_attributes`、`search_attributes`、`set_item_attributes`。撤销沿用 `revert_change`，`entity=attributes`。模式也可以读资源 `inventory://attribute-schemas`。
-
-写入仍走现有的幂等、版本和 history。统一写操作管线（`inventory.operations.apply`）还在另一条未合并的分支上，这里没有改用它。
+MCP 沿用 `get_item_attributes`、`search_attributes`、`set_item_attributes`。`set_item_attributes` 必须提供 `request_key`，同一次重试复用，新的修改换新值。撤销沿用 `revert_change`，`entity=attributes`。模式也可以读资源 `inventory://attribute-schemas`。
 
 ## 前端
 
-详情里有一块属性：按当前分类列出字段，序列号默认打码，核对后单独保存。识别建议里能看到属性候选；点「填入」只改表单，保存属性才写入。待整理的核对页只读显示一行属性候选，确认入库时一并写入。完整的属性界面留给正在进行的前端多分支实验。
+详情里有一块属性：按当前分类列出字段，模式里标了 `mask` 的值默认打码，核对后单独保存。识别建议里能看到属性候选；点「填入」只改表单，保存属性才写入。待整理的核对页只读显示一行属性候选，确认入库不会把它们写进物品。完整的属性界面留给正在进行的前端多分支实验。

@@ -3,7 +3,6 @@ import argparse
 from contextlib import closing
 import io
 import json
-import math
 import os
 from pathlib import Path
 import sqlite3
@@ -14,9 +13,18 @@ import zipfile
 
 import yaml
 from werkzeug.exceptions import Conflict, HTTPException
-from app import create_app, now, transaction_item
+from app import create_app, now
+from inventory.context import Context
+from inventory.operations import apply as apply_operation
+from inventory.items.service import NormalizeCategory
+from inventory.errors import DomainError
+from inventory.migrations.audit import migrate
 from categories import category_values, suggest_category
 from locations import UNLOCATED
+
+
+def transaction_item(conn, payload, fields, editing):
+    return apply_operation(Context(conn, actor='cli'), NormalizeCategory(payload))
 
 
 def unique_confirmation_ids(pairs):
@@ -63,6 +71,8 @@ def normalize_categories(data, apply=False, confirmed=None):
             with closing(sqlite3.connect(database + '?mode=rw', uri=True, timeout=20)) as conn:
                 conn.row_factory = sqlite3.Row
                 conn.execute('PRAGMA foreign_keys=ON')
+                with conn:
+                    migrate(conn)
                 for item, row in zip(items, rows):
                     if not row['changed'] or row['needs_confirmation']:
                         continue
@@ -77,6 +87,9 @@ def normalize_categories(data, apply=False, confirmed=None):
                         # transaction_item commits each successful item and rolls back its own failures.
                         transaction_item(conn, payload, {'category': row['suggested_category']}, editing=True)
                         row['applied'] = True
+                    except DomainError as exc:
+                        row['error'] = dict(code='conflict' if exc.status == 409 else 'write_failed',
+                                            message=exc.message)
                     except HTTPException as exc:
                         row['error'] = dict(code='conflict' if isinstance(exc, Conflict) else 'write_failed',
                                             message=exc.description)
@@ -109,55 +122,12 @@ def read_notes(source):
 
 
 def import_notes(app, source, apply=False):
-    notes = read_notes(source)
-    result = {'found': len(notes), 'new': 0, 'existing': 0, 'applied': apply}
+    from inventory.items.maintenance import ImportNotes, preview_import
+    notes = [(str(path), raw, meta) for path, raw, meta in read_notes(source)]
     with app.app_context():
-        conn = app.db()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            if apply:
-                conn.execute("INSERT OR IGNORE INTO locations(id,code,name,parent_id,created_at,is_system,system_type) VALUES(?,?,?,?,?,1,'unlocated')", (UNLOCATED, 'UNLOCATED', '未定位', None, now()))
-            for path, raw, meta in notes:
-                source_key = str(path)
-                if conn.execute('SELECT 1 FROM items WHERE source=?', (source_key,)).fetchone():
-                    result['existing'] += 1
-                    continue
-                result['new'] += 1
-                if not apply:
-                    continue
-                loc_name = str(meta.get('存放位置') or '').strip()
-                loc_id = UNLOCATED
-                if loc_name:
-                    loc_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:legacy-location:' + loc_name))
-                    code = 'OLD-' + loc_id[:6].upper()
-                    if (not conn.execute('SELECT 1 FROM locations WHERE id=?', (loc_id,)).fetchone()
-                            and conn.execute('SELECT 1 FROM location_history WHERE location_id=?', (loc_id,)).fetchone()):
-                        raise ValueError(f'导入位置「{loc_name}」已删除，请先通过位置历史恢复后重试')
-                    conn.execute('INSERT OR IGNORE INTO locations(id,code,name,parent_id,created_at) VALUES(?,?,?,?,?)', (loc_id, code, loc_name, None, now()))
-                quantity, precision = None, 'unknown'
-                try:
-                    if isinstance(meta.get('数量'), bool):
-                        raise ValueError()
-                    quantity = float(meta.get('数量'))
-                    if not math.isfinite(quantity) or quantity < 0:
-                        raise ValueError()
-                    precision = 'exact'
-                except (TypeError, ValueError):
-                    quantity = None
-                state = str(meta.get('状态') or '')
-                condition = {'已处理/送人':'disposed', '待发货':'incoming'}.get(state, 'untested')
-                item_id = str(uuid.uuid5(uuid.NAMESPACE_URL, source_key))
-                conn.execute('''INSERT INTO items(id,name,location_id,quantity,precision,unit,category,model,condition,
-                               identity,notes,photos,source,original,created_at,updated_at)
-                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                             (item_id, path.stem, loc_id, quantity, precision, '件', str(meta.get('类别') or ''),
-                              str(meta.get('型号') or ''), condition, 'pending', str(meta.get('备注') or ''), '[]',
-                              source_key, raw, now(), now()))
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-    return result
+        if not apply:
+            return preview_import(app.db(), notes)
+        return apply_operation(Context(app.db(), actor='cli'), ImportNotes({'notes': notes})).value
 
 
 def backup(data, target):

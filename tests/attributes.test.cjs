@@ -10,4 +10,11 @@ test('serial numbers show the last four characters until revealed', () => {
   assert.equal(context.maskSerial('1234'), '1234');
   assert.equal(context.maskSerial('12345'), '•2345');
   assert.equal(context.maskSerial(''), '');
+  const masks = context.attributeMasks({schemas: {
+    phone: {parameters: {serial_number: {mask: true}, color: {mask: false}}},
+    book: {parameters: {isbn: {mask: false}}},
+  }});
+  assert.equal(masks.has('serial_number'), true);
+  assert.equal(masks.has('isbn'), false);
+  assert.equal(masks.has('color'), false);
 });
