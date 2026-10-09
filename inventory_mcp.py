@@ -1,7 +1,9 @@
-"""Local stdio MCP adapter. Inventory access is exclusively through Flask HTTP APIs."""
+"""Local stdio / Streamable HTTP MCP adapter, backed exclusively by Flask HTTP APIs."""
 import argparse
 import base64
+from functools import partial, wraps
 import hashlib
+import inspect
 import ipaddress
 import json
 import os
@@ -11,6 +13,7 @@ import shlex
 import socket
 import stat
 import sys
+import threading
 from typing import Literal
 from urllib.parse import urlsplit
 import uuid
@@ -18,8 +21,12 @@ import uuid
 import anyio
 import httpx
 from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, MCP_HOSTS, MCP_PORT,
+                                run_http, validate_http_port)
 
 ROOT = Path(__file__).resolve().parent
 MAX_PHOTO_BYTES = 20 * 1024 * 1024
@@ -94,7 +101,7 @@ def configuration(checkout=ROOT, environ=None):
     return url.rstrip('/'), data.resolve()
 
 
-def local_photo(path, checkout=ROOT):
+def local_photo(path, checkout=ROOT, require_allowlist=False):
     path = Path(path).expanduser()
     if not path.is_absolute():
         raise InventoryError('照片路径必须为绝对路径')
@@ -102,6 +109,8 @@ def local_photo(path, checkout=ROOT):
         path = path.resolve()
         allowed = (os.environ['INVENTORY_PHOTO_DIRS'] if 'INVENTORY_PHOTO_DIRS' in os.environ
                    else checkout_environment(checkout).get('INVENTORY_PHOTO_DIRS'))
+        if require_allowlist and not allowed:
+            raise InventoryError('HTTP 模式下 path 默认禁用；请使用 base64/URL，或设置非空 INVENTORY_PHOTO_DIRS 白名单')
         if allowed is not None:
             roots = [Path(p).expanduser() for p in allowed.split(os.pathsep) if p]
             roots = [(p if p.is_absolute() else Path(checkout) / p).resolve() for p in roots]
@@ -181,10 +190,10 @@ async def download_photo(source):
 class PhotoSource(BaseModel):
     """Exactly one source; file paths are local to the MCP process."""
     model_config = ConfigDict(extra='forbid')
-    path: str | None = Field(default=None, description='MCP 所在本机的绝对图片路径')
+    path: str | None = Field(default=None, description='MCP 所在本机的绝对图片路径；HTTP 模式仅允许 INVENTORY_PHOTO_DIRS 白名单内路径')
     url: str | None = Field(default=None, description='公开 HTTP(S) 图片 URL；下载不携带库存登录信息')
     base64: str | None = Field(default=None, description='纯 base64 图片数据，或 data:image/...;base64,...')
-    photo_id: str | None = Field(default=None, description='已上传的 <sha256>.preview.jpg')
+    photo_id: str | None = Field(default=None, description='已上传的 <sha256>.preview.jpg，仅 stdio 模式接受此来源')
 
     @model_validator(mode='after')
     def one_source(self):
@@ -233,14 +242,17 @@ def checked_photo(raw):
 
 
 class InventoryClient:
-    def __init__(self, url, data_dir, transport=None, checkout=ROOT):
+    def __init__(self, url, data_dir, transport=None, checkout=ROOT, *, http_mode=False):
         self.url = url.rstrip('/')
         self.checkout = Path(checkout).resolve()
         self.data_dir = Path(data_dir)
+        self.http_mode = http_mode
         self.http = httpx.Client(base_url=self.url, timeout=45, trust_env=False,
                                  follow_redirects=False, transport=transport,
                                  headers={'X-Inventory-Client': 'web', 'Origin': self.url})
         self.authenticated = False
+        self.login_lock = threading.Lock()
+        self.auth_generation = 0
 
     def close(self):
         self.http.close()
@@ -262,23 +274,28 @@ class InventoryClient:
             raise InventoryError(f'HTTP {response.status_code}: {message}')
         return response
 
-    def login(self):
-        state = self.check(self._request('GET', '/api/session')).json()
-        if not state['authenticated']:
-            try:
-                password = (self.data_dir / 'access-code.txt').read_text().strip()
-            except OSError:
-                raise InventoryError('无法读取对应 data/access-code.txt；请检查 INVENTORY_DATA') from None
-            self.check(self._request('POST', '/api/login', json={'password': password}))
-        self.authenticated = True
+    def login(self, expired_generation=None):
+        with self.login_lock:
+            if self.authenticated and (expired_generation is None or expired_generation != self.auth_generation):
+                return
+            self.authenticated = False
+            state = self.check(self._request('GET', '/api/session')).json()
+            if not state['authenticated']:
+                try:
+                    password = (self.data_dir / 'access-code.txt').read_text().strip()
+                except OSError:
+                    raise InventoryError('无法读取对应 data/access-code.txt；请检查 INVENTORY_DATA') from None
+                self.check(self._request('POST', '/api/login', json={'password': password}))
+            self.authenticated = True
+            self.auth_generation += 1
 
     def request(self, method, path, **kwargs):
         if not self.authenticated:
             self.login()
+        generation = self.auth_generation
         response = self._request(method, path, **kwargs)
         if response.status_code == 401:
-            self.authenticated = False
-            self.login()
+            self.login(expired_generation=generation)
             response = self._request(method, path, **kwargs)
         return response
 
@@ -324,11 +341,14 @@ class InventoryClient:
 
     async def upload(self, source, expected_hash=None):
         if source.photo_id is not None:
+            if self.http_mode:
+                raise InventoryError('HTTP 照片来源不接受 photo_id；请使用 base64 或 URL')
             if not PHOTO_ID.fullmatch(source.photo_id):
                 raise InventoryError('照片编号无效')
             return source.photo_id
         if source.path is not None:
-            raw = await anyio.to_thread.run_sync(local_photo, source.path, self.checkout, abandon_on_cancel=True)
+            raw = await anyio.to_thread.run_sync(local_photo, source.path, self.checkout,
+                                                self.http_mode, abandon_on_cancel=True)
         elif source.url is not None:
             raw = await download_photo(source.url)
         else:
@@ -345,7 +365,8 @@ class InventoryClient:
         try:
             # Bound the whole operation, including local fingerprints, inventory HTTP and all photos.
             with anyio.fail_after(PHOTO_TOOL_TIMEOUT):
-                sources = await anyio.to_thread.run_sync(photo_arguments, photos, self.checkout, abandon_on_cancel=True)
+                sources = await anyio.to_thread.run_sync(photo_arguments, photos, self.checkout,
+                                                        self.http_mode, abandon_on_cancel=True)
                 op = self.operation_id(tool, {**fields, 'photos': sources}, request_key)
                 receipt = await anyio.to_thread.run_sync(self.receipt, op, abandon_on_cancel=True)
                 if receipt is not None:
@@ -360,12 +381,14 @@ class InventoryClient:
             raise InventoryError('照片操作超过总时限；相同参数可安全重试') from None
 
 
-def photo_arguments(photos, checkout=ROOT):
+def photo_arguments(photos, checkout=ROOT, http_mode=False):
     values = []
     for photo in photos:
         value = photo.model_dump(exclude_none=True)
+        if http_mode and photo.photo_id is not None:
+            raise InventoryError('HTTP 照片来源不接受 photo_id；请使用 base64 或 URL')
         if photo.path is not None:
-            raw = checked_photo(local_photo(photo.path, checkout))
+            raw = checked_photo(local_photo(photo.path, checkout, http_mode))
             value['sha256'] = hashlib.sha256(raw).hexdigest()
         elif photo.base64 is not None:
             value = {'sha256': hashlib.sha256(decode_photo(photo.base64)).hexdigest()}
@@ -386,11 +409,37 @@ def resolve_photo_notes(notes, photo_ids):
     return resolved
 
 
-def create_server(client):
+def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
+    if host not in MCP_HOSTS:
+        raise InventoryError('MCP 只允许监听 127.0.0.1 或 ::1')
+    if not 1 <= port <= 65535:
+        raise InventoryError('MCP 监听端口必须在 1–65535 之间')
+    if client is not None and client.http_mode:
+        validate_http_port(port, client.url)
+    authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
     mcp = FastMCP('inventory', instructions=RULES + RETRY +
                  '用户已允许 agent 直接核对和写入；逐次确认由客户端权限决定。'
                  '展示图选择例外：必须先获得用户对具体候选的明确确认；生成图仅用户要求时生成，永久标注 AI 生成。'
-                 '展示图工作流先读 inventory://showcase。无物理删除工具。')
+                 '展示图工作流先读 inventory://showcase。无物理删除工具。',
+                 host=host, port=port, max_request_body_size=HTTP_MAX_BODY_BYTES,
+                 transport_security=TransportSecuritySettings(
+                     enable_dns_rebinding_protection=True,
+                     allowed_hosts=[authority], allowed_origins=[f'http://{authority}']))
+
+    def tool(**settings):
+        def register(fn):
+            if inspect.iscoroutinefunction(fn):
+                return mcp.tool(**settings)(fn)
+
+            @wraps(fn)
+            async def in_thread(*args, **kwargs):
+                return await anyio.to_thread.run_sync(partial(fn, *args, **kwargs))
+
+            return mcp.tool(**settings)(in_thread)
+        return register
+
+    photo_rules = HTTP_PHOTO_RULES if client.http_mode else ''
+
 
     @mcp.resource('inventory://classification', mime_type='text/markdown')
     def classification() -> str:
@@ -409,7 +458,8 @@ def create_server(client):
     def showcase_workflow() -> str:
         return (ROOT / '.agents/skills/item-showcase/SKILL.md').read_text()
 
-    @mcp.tool(annotations=READ)
+    @tool(annotations=READ)
+
     def search_items(query: str = '', name: str = '', model: str = '', category: str = '',
                      location_id: str | None = None, location: str = '',
                      condition: str | None = None, identity: str | None = None) -> list[dict]:
@@ -432,7 +482,7 @@ def create_server(client):
                 matches.append(item)
         return matches
 
-    @mcp.tool(annotations=READ)
+    @tool(annotations=READ)
     def get_item(item_id: str) -> dict:
         """物品详情、前后快照 history（含可用于撤销的 id）和当前识别任务。"""
         item = client.item(item_id)
@@ -443,12 +493,12 @@ def create_server(client):
         return {'item': item, 'history': history,
                 'recognition': client.json('GET', f"/api/items/{item['id']}/recognition")}
 
-    @mcp.tool(annotations=READ)
+    @tool(annotations=READ)
     def list_locations() -> list[dict]:
         """列出位置 id、名称、短编号、parent_id 及库存条数。"""
         return client.json('GET', '/api/locations')
 
-    @mcp.tool(annotations=READ)
+    @tool(annotations=READ)
     def list_review_queue(batch_id: str | None = None) -> list[dict]:
         """待整理批次及候选、后台状态、修改意见与已有库存关联；指定 batch_id 可读取已入库批次。"""
         if batch_id:
@@ -456,7 +506,7 @@ def create_server(client):
         return [b for b in client.json('GET', '/api/batches')
                 if b['status'] != 'ready' or any(not r['saved'] for r in b['candidates'])]
 
-    @mcp.tool(annotations=READ)
+    @tool(annotations=READ)
     def get_photo(photo_id: str) -> Image:
         """返回预览图的 MCP 图片内容。预览处理中或失败时明确报错，稍后重试。"""
         if not PHOTO_ID.fullmatch(photo_id):
@@ -468,16 +518,19 @@ def create_server(client):
             raise InventoryError(f'照片预览未就绪：{state or "无照片处理任务"}')
         return Image(data=response.content, format='jpeg')
 
-    @mcp.tool(annotations=READ)
-    def get_showcase_candidates(item_id: str) -> dict:
-        """查看实拍、自动抠图、官方参考图及 AI 生成候选、来源、任务状态、当前选择和独立 version。"""
+    def showcase_candidates(item_id):
         return client.json('GET', f'/api/items/{uuid.UUID(item_id)}/showcase')
 
-    @mcp.tool(annotations=READ)
+    @tool(annotations=READ)
+    def get_showcase_candidates(item_id: str) -> dict:
+        """查看实拍、自动抠图、官方参考图及 AI 生成候选、来源、任务状态、当前选择和独立 version。"""
+        return showcase_candidates(item_id)
+
+    @tool(annotations=READ)
     def get_showcase_image(item_id: str, kind: Literal['current', 'original', 'cutout', 'reference', 'generated'] = 'current',
                            photo_id: str = '', candidate_id: str = '') -> Image:
         """读取展示图候选的 MCP 图片；cutout 使用合成 JPEG，未就绪时回退实拍。先查看候选元数据，展示 reference 时附官方来源，generated 永久标注「AI 生成」。"""
-        state = get_showcase_candidates(item_id)
+        state = showcase_candidates(item_id)
         if kind == 'current':
             candidate = state['current']
         else:
@@ -494,7 +547,7 @@ def create_server(client):
             raise InventoryError('预览尚未就绪，请稍后重试')
         return Image(data=response.content, format='jpeg')
 
-    @mcp.tool(annotations=UPLOAD, description='提交展示图候选，不改变当前选择，也不修改实拍。reference 只用官方图：提供图片、图片 URL、官方页面 source_url 与来源名称 source，核对后 official_source=true。generated 仅用户明确要求生成后提交，generation_requested_by_user=true，永久标注「AI 生成」。图片支持 path/url/base64/photo_id，来源下载沿用公网校验。' + RETRY)
+    @tool(annotations=UPLOAD, description=photo_rules + '提交展示图候选，不改变当前选择，也不修改实拍。reference 只用官方图：提供图片、图片 URL、官方页面 source_url 与来源名称 source，核对后 official_source=true。generated 仅用户明确要求生成后提交，generation_requested_by_user=true，永久标注「AI 生成」。来源下载沿用公网校验。' + RETRY)
     async def submit_showcase_candidate(item_id: str, kind: Literal['reference', 'generated'], photo: PhotoSource,
                                         reason: str, source_url: str = '', source: str = '', image_url: str = '',
                                         note: str = '', official_source: bool = False,
@@ -509,7 +562,8 @@ def create_server(client):
                       generation_requested_by_user=generation_requested_by_user)
         try:
             with anyio.fail_after(PHOTO_TOOL_TIMEOUT):
-                sources = await anyio.to_thread.run_sync(photo_arguments, [photo], client.checkout, abandon_on_cancel=True)
+                sources = await anyio.to_thread.run_sync(photo_arguments, [photo], client.checkout,
+                                                        client.http_mode, abandon_on_cancel=True)
                 op = client.operation_id('submit_showcase_candidate', {'item_id': item_id, **fields, 'photo': sources[0]}, request_key)
                 receipt = await anyio.to_thread.run_sync(client.receipt, op, abandon_on_cancel=True)
                 if receipt is not None:
@@ -520,7 +574,7 @@ def create_server(client):
         except TimeoutError as error:
             raise InventoryError('提交候选超时，可用相同参数重试') from error
 
-    @mcp.tool(annotations=WRITE, description='设置物品当前展示图。必须先展示候选及来源并取得用户明确确认，才可传 confirmed_by_user=true；不能把请求搜索、抠图或生成当作采用确认。传 get_showcase_candidates 返回的 current.version。reference/generated 使用 candidate_id，cutout/original 使用 photo_id；生成图永久标注「AI 生成」。相同参数与 request_key 幂等；409 时重新查看并确认。')
+    @tool(annotations=WRITE, description='设置物品当前展示图。必须先展示候选及来源并取得用户明确确认，才可传 confirmed_by_user=true；不能把请求搜索、抠图或生成当作采用确认。传 get_showcase_candidates 返回的 current.version。reference/generated 使用 candidate_id，cutout/original 使用 photo_id；生成图永久标注「AI 生成」。相同参数与 request_key 幂等；409 时重新查看并确认。')
     def set_item_showcase(item_id: str, kind: Literal['cutout', 'reference', 'generated', 'original'],
                           version: int, reason: str, confirmed_by_user: bool = False,
                           photo_id: str = '', candidate_id: str = '', request_key: str = '') -> dict:
@@ -532,14 +586,15 @@ def create_server(client):
         return client.write('set_item_showcase', {'item_id': item_id, **payload}, request_key,
                             lambda op: ('PUT', f'/api/items/{item_id}/showcase', payload))
 
-    @mcp.tool(annotations=ADD, description='请求对物品的一张实拍重新抠图。后台失败不影响库存；不改变用户的当前选择。相同 request_key 重放原任务回执，要再次处理须换 request_key。用 get_showcase_candidates 查看最新状态。')
+    @tool(annotations=ADD, description='请求对物品的一张实拍重新抠图。后台失败不影响库存；不改变用户的当前选择。相同 request_key 重放原任务回执，要再次处理须换 request_key。用 get_showcase_candidates 查看最新状态。')
     def request_item_cutout(item_id: str, photo_id: str, reason: str = '重新抠图', request_key: str = '') -> dict:
         item_id = str(uuid.UUID(item_id))
         payload = dict(photo_id=photo_id, reason=reason_text(reason))
         return client.write('request_item_cutout', {'item_id': item_id, **payload}, request_key,
                             lambda op: ('POST', f'/api/items/{item_id}/showcase/retry', payload))
 
-    @mcp.tool(annotations=WRITE, description='只提供要修改的字段和原因；自动补齐其他字段与最新 version。' + RULES + RETRY)
+    @tool(annotations=WRITE, description='只提供要修改的字段和原因；自动补齐其他字段与最新 version。' + RULES + RETRY)
+
     def update_item(item_id: str, changes: dict, reason: str,
                     identity_verified: bool = False, request_key: str = '') -> dict:
         item_id = str(uuid.UUID(item_id))
@@ -554,7 +609,7 @@ def create_server(client):
                                                    'version': item['version'], 'reason': reason}
         return client.write('update_item', [item_id, changes, reason], request_key, prepare)
 
-    @mcp.tool(annotations=UPLOAD, description='用 1–8 张本机路径、URL、base64 或已上传照片新建库存。路径按内容判定新操作；同一 URL 换内容需新 request_key。整次调用限时 50 秒。' + RULES + RETRY)
+    @tool(annotations=UPLOAD, description=photo_rules + '用 1–8 张照片新建库存。路径按内容判定新操作；同一 URL 换内容需新 request_key。整次调用限时 50 秒。' + RULES + RETRY)
     async def create_item(photos: list[PhotoSource], location_id: str, reason: str,
                     fields: dict | None = None, identity_verified: bool = False,
                     request_key: str = '') -> dict:
@@ -567,7 +622,7 @@ def create_server(client):
                    **fields, 'location_id': str(uuid.UUID(location_id)), 'reason': reason_text(reason)}
         return await client.write_photos('create_item', photos, payload, request_key, '/api/agent/items')
 
-    @mcp.tool(annotations=ADD, description='核对指定候选入库；candidate_ids 只选本次要入库的条目；changes 可按候选 id 提供字段修正。' + RULES + RETRY)
+    @tool(annotations=ADD, description='核对指定候选入库；candidate_ids 只选本次要入库的条目；changes 可按候选 id 提供字段修正。' + RULES + RETRY)
     def commit_candidates(batch_id: str, candidate_ids: list[str], reason: str,
                           changes: dict[str, dict] | None = None, identity_verified: bool = False,
                           request_key: str = '') -> dict:
@@ -593,7 +648,7 @@ def create_server(client):
                 'version': batch['version'], 'candidate_ids': candidate_ids, 'changes': changes, 'reason': reason}
         return client.write('commit_candidates', [batch_id, candidate_ids, changes, reason], request_key, prepare)
 
-    @mcp.tool(annotations=WRITE, description='提交候选修改意见，由后台 AI 重新整理；数量与身份规则保持不变。' + RETRY)
+    @tool(annotations=WRITE, description='提交候选修改意见，由后台 AI 重新整理；数量与身份规则保持不变。' + RETRY)
     def request_reorganize(batch_id: str, candidate_ids: list[str], opinion: str, request_key: str = '') -> dict:
         batch_id = str(uuid.UUID(batch_id))
         opinion = reason_text(opinion, limit=2000)
@@ -606,7 +661,7 @@ def create_server(client):
                 'version': batch['version']})
         return {'operation_id': operation_id, 'result': batch}
 
-    @mcp.tool(annotations=ADD, description='新建存放位置（可指定 parent_id）。相同参数使用同一位置编号；此操作不写入物品 history。' + RETRY)
+    @tool(annotations=ADD, description='新建存放位置（可指定 parent_id）。相同参数使用同一位置编号；此操作不写入物品 history。' + RETRY)
     def create_location(name: str, code: str, parent_id: str | None = None, request_key: str = '') -> dict:
         fields = {'name': name.strip(), 'code': code.strip().upper(),
                   'parent_id': str(uuid.UUID(parent_id)) if parent_id else None}
@@ -615,7 +670,7 @@ def create_server(client):
                                                           'reason': '[agent] 新建位置'})
         return {'operation_id': op, 'result': result}
 
-    @mcp.tool(annotations=ADD, description='触发单件照片识别；返回已有的排队、运行或完成任务，不自动应用建议，不写入物品 history。重放的 result 为原回执，current_job 为该物品最新识别任务（可能是后续任务）；也可用 get_item 查询当前状态。' + RETRY)
+    @tool(annotations=ADD, description='触发单件照片识别；返回已有的排队、运行或完成任务，不自动应用建议，不写入物品 history。重放的 result 为原回执，current_job 为该物品最新识别任务（可能是后续任务）；也可用 get_item 查询当前状态。' + RETRY)
     def start_recognition(item_id: str, reason: str = '识别物品照片', request_key: str = '') -> dict:
         item_id = str(uuid.UUID(item_id))
         reason = reason_text(reason)
@@ -625,7 +680,7 @@ def create_server(client):
             result['current_job'] = client.json('GET', f'/api/items/{item_id}/recognition')
         return result
 
-    @mcp.tool(annotations=UPLOAD, description='将 1–20 张照片和统一存放位置收集成批次，由后台 AI 整理；路径按内容判定新操作，同一 URL 换内容需新 request_key，整次调用限时 50 秒；轮询 list_review_queue 后核对候选入库。此操作不写入物品 history。可选 note 为整批说明，photo_notes 的键为 photos 中从 1 开始的字符串序号（如 "1"）或已知照片 id；上传后按输入顺序映射 id，重复照片的说明必须一致。说明原文保存并作为识别参考数据，数量仍未知；每段最多 1000 字，合计最多 3000 字。同批照片说明不同会返回 409，不覆盖原批次。submitted_notes 保留调用方原始键和说明。' + RULES + RETRY)
+    @tool(annotations=UPLOAD, description=photo_rules + '将 1–20 张照片和统一存放位置收集成批次，由后台 AI 整理；路径按内容判定新操作，同一 URL 换内容需新 request_key，整次调用限时 50 秒；轮询 list_review_queue 后核对候选入库。此操作不写入物品 history。可选 note 为整批说明，photo_notes 的键为 photos 中从 1 开始的字符串序号（如 "1"）或已知照片 id；上传后按输入顺序映射 id，重复照片的说明必须一致。说明原文保存并作为识别参考数据，数量仍未知；每段最多 1000 字，合计最多 3000 字。同批照片说明不同会返回 409，不覆盖原批次。submitted_notes 保留调用方原始键和说明。' + RULES + RETRY)
     async def collect_photos(photos: list[PhotoSource], location_id: str, request_key: str = '',
                        note: str | None = None, photo_notes: dict[str, str] | None = None) -> dict:
         if not 1 <= len(photos) <= 20:
@@ -640,7 +695,7 @@ def create_server(client):
         result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
         return {**result, 'submitted_notes': submitted_notes}
 
-    @mcp.tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。' + RETRY)
+    @tool(annotations=WRITE, description='将物品恢复到指定 history_id 的 before 快照，会覆盖其后的字段修改并新增历史。撤销 agent 新建条目时标记 disposed，保留照片与历史。' + RETRY)
     def revert_change(item_id: str, history_id: int, reason: str, request_key: str = '') -> dict:
         item_id = str(uuid.UUID(item_id))
         reason = reason_text(reason)
@@ -657,11 +712,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checkout', type=Path, default=ROOT,
                         help='读取此 checkout 的 .inventory.env 和 data，默认脚本所在目录')
+    parser.add_argument('--transport', choices=('stdio', 'streamable-http'), default='stdio',
+                        help='传输方式，默认 stdio')
+    parser.add_argument('--host', choices=MCP_HOSTS, default='127.0.0.1',
+                        help='MCP HTTP 监听地址，仅限本机，默认 127.0.0.1')
+    parser.add_argument('--port', type=int, default=MCP_PORT,
+                        help=f'MCP HTTP 监听端口，默认 {MCP_PORT}，与库存应用端口无关')
     args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error('MCP 监听端口必须在 1–65535 之间')
     url, data = configuration(args.checkout)
-    client = InventoryClient(url, data, checkout=args.checkout)
+    http_mode = args.transport == 'streamable-http'
+    if http_mode:
+        try:
+            validate_http_port(args.port, url)
+        except ValueError as exc:
+            parser.error(str(exc))
+    client = InventoryClient(url, data, checkout=args.checkout, http_mode=http_mode)
     try:
-        create_server(client).run(transport='stdio')
+        server = create_server(client, host=args.host, port=args.port)
+        if http_mode:
+            run_http(server, data)
+        else:
+            server.run(transport='stdio')
     finally:
         client.close()
 
