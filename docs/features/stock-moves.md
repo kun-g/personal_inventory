@@ -39,4 +39,4 @@
 
 ## 前端配合
 
-本 issue 不修改 `static/`。main 的 `static/projects.js`、`static/index.html` 和 `static/app.js` 仍包含项目入口或详情 `item-stock`；它们由 #52 的 ui-integrate 分支清理。两部分需要一起交付，以免旧项目页调用已移除的接口。
+PR #59（#52）已同步本次后端下线：删除 `static/projects.js`、项目入口、项目加载器、详情 `item-stock` 和归还提示。正式前端只保留收集、待整理、库存、位置四个入口，不再请求项目或 availability 接口。

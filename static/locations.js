@@ -19,7 +19,7 @@ async function openLocationEditor(id){
   $('location-delete').classList.toggle('hidden',!!location.is_system);
   $('location-archive').classList.toggle('hidden',!!location.is_system);
   $('location-edit-status').textContent=location.archived?'已归档，已有物品仍可查看。':'';
-  $('location-edit-dialog').showModal();
+  $('location-label-preview').innerHTML=`<img src="/api/locations/${id}/qr" alt="位置二维码"><div><b>${escapeHTML(location.code)}</b><p>${escapeHTML(pathName(id))}</p></div>`;$('location-edit-dialog').showModal();
  }catch(e){toast(e.message);}
 }
 
@@ -54,3 +54,55 @@ $('location-delete').onclick=()=>{
 };
 $('location-edit-close').onclick=()=>{if(!locationEditBusy)$('location-edit-dialog').close();};
 $('location-edit-dialog').addEventListener('cancel',e=>{if(locationEditBusy)e.preventDefault();});
+
+let locationPrinting=false,locationShowArchived=false,locationPicked=new Set(),locationCreatedCallback=null;
+function renderLocations(){
+ const totals=InventoryUI.totalCounts(locations),rows=InventoryUI.locationTree(locations).filter(({loc})=>locationShowArchived||!loc.archived);
+ const row=({loc,depth})=>`<div class="loc-row ${loc.archived?'archived':''}"><button class="loc-main" data-browse="${loc.id}" data-depth="${Math.min(depth,6)}">${locationPrinting?`<span class="location-print-check">${locationPicked.has(loc.id)?'✓':''}</span>`:''}${locationGlyph(loc)}<span class="loc-name">${escapeHTML(loc.name)}${loc.archived?'（已归档）':''}${!loc.is_system?`<small>${escapeHTML(loc.code)}</small>`:''}</span><span class="loc-count">${totals.get(loc.id)||0}</span></button>${locationPrinting?'':`<button class="loc-more" aria-label="管理 ${escapeHTML(loc.name)}" data-manage-location="${loc.id}">···</button>`}</div>`;
+ const group=system=>rows.filter(({loc})=>!!loc.is_system===system).map(row).join('');
+ $('location-list').innerHTML=`<div class="loc-list system">${group(true)}</div><div class="loc-list">${group(false)||'<p class="empty">还没有位置，点「新建」开始。</p>'}</div>`;
+ $('location-show-archived').classList.toggle('hidden',!locations.some(loc=>loc.archived));
+ $('location-show-archived').textContent=locationShowArchived?'隐藏归档':'显示归档';
+ $('location-print-mode').textContent=locationPrinting?'取消打印':'打印标签';
+ $('location-print-bar').classList.toggle('hidden',!locationPrinting);
+ $('location-print-count').textContent=locationPicked.size?`已选 ${locationPicked.size} 个位置`:'点选位置';
+ $('location-print-selected').disabled=!locationPicked.size;
+ for(const button of $('location-list').querySelectorAll('[data-browse]'))button.onclick=()=>{
+  const id=button.dataset.browse;
+  if(locationPrinting){locationPicked.has(id)?locationPicked.delete(id):locationPicked.add(id);renderLocations();}
+  else browseLocation(id);
+ };
+ for(const button of $('location-list').querySelectorAll('[data-manage-location]'))button.onclick=()=>openLocationEditor(button.dataset.manageLocation);
+}
+function browseLocation(id){
+ $('filter-location').value=id;$('filter-state').value='';$('search').value='';switchView('find');renderItems();
+ const url=new URL(location.href);url.searchParams.set('view','find');url.searchParams.set('location',id);history.replaceState(null,'',url);
+}
+function showLabel(id){ showLabels([id]); }
+function showLabels(ids){
+ $('print-area').innerHTML=ids.map(id=>{
+  const loc=locations.find(loc=>loc.id===id);
+  return `<div class="label-card"><p class="eyebrow">有物 · 位置标签</p><h2>${escapeHTML(loc.code)}</h2><img src="/api/locations/${id}/qr" alt="位置二维码"><h3>${escapeHTML(loc.name)}</h3><p class="muted small">${escapeHTML(pathName(id))}</p></div>`;
+ }).join('');
+ $('label-dialog').showModal();
+}
+function openNewLocation({parentId='',onCreated=null}={}){
+ locationCreateID=uid();locationCreatedCallback=onCreated;$('location-form').reset();
+ fillLocationSelector('parent-location','顶层位置',parentId);
+ $('location-create-status').textContent='';$('location-new-dialog').showModal();
+}
+$('location-form').onsubmit=async event=>{
+ event.preventDefault();const button=event.submitter;if(button.disabled)return;button.disabled=true;
+ try{
+  const loc=await api('/api/locations',{method:'POST',body:{id:locationCreateID,name:$('location-name').value,code:$('location-code').value,parent_id:$('parent-location').value||null}});
+  await refresh();$('location-new-dialog').close();locationCreatedCallback?.(loc.id);toast('位置已创建');
+ }catch(error){$('location-create-status').textContent=error.message;}
+ finally{button.disabled=false;}
+};
+$('location-new-close').onclick=()=>$('location-new-dialog').close();
+$('location-new').onclick=()=>openNewLocation();
+$('location-print-mode').onclick=()=>{locationPrinting=!locationPrinting;locationPicked.clear();renderLocations();};
+$('location-print-selected').onclick=()=>showLabels([...locationPicked]);
+$('location-show-archived').onclick=()=>{locationShowArchived=!locationShowArchived;renderLocations();};
+$('location-detail-print').onclick=()=>showLabel(locationEdit.id);
+$('location-detail-browse').onclick=()=>{$('location-edit-dialog').close();browseLocation(locationEdit.id);};

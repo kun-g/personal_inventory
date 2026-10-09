@@ -4,14 +4,15 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const review=fs.readFileSync('static/review.js','utf8');
 const duplicates=fs.readFileSync('static/duplicates.js','utf8');
-function queue(batches,filter='existing'){
+function queue(batches){
+ batches=batches.map(b=>({status:'ready',photos:[],created_at:'2026-10-10',...b}));
  const elements={};
- const context=vm.createContext({reviewBatches:batches,reviewFilter:filter,reviewTargetBatch:null,
-  $:id=>elements[id]??=( {classList:{toggle(){}}} ),document:{querySelectorAll:()=>[]},
+ const context=vm.createContext({reviewBatches:batches,reviewTargetBatch:null,InventoryUI:require('../static/ui-logic.js'),
+  $:id=>elements[id]??=( {classList:{toggle(){}},setAttribute(){}} ),document:{querySelectorAll:()=>[]},
   reviewPending:b=>b.candidates.filter(r=>!r.saved),activeFeedback:()=>null,reviewEditable:()=>true,
   linkedCandidate:(b,r)=>!r.saved&&r.photos.every(p=>b.existing_links?.[p]?.length),
   escapeHTML:String,pathName:()=>'',quantityText:()=>'',renderReviewActions(){}});
- vm.runInContext(review.slice(review.indexOf('function renderReviewList(){'),review.indexOf('function renderReviewActions(){')),context);
+ vm.runInContext(review.slice(review.indexOf('function processingCard(b){'),review.indexOf('function renderReviewActions(){')),context);
  context.renderReviewList();return elements;
 }
 const candidate=id=>({id,name:'同一目标',saved:true,merged_into:'target',merge_id:'merge-'+id});
@@ -19,15 +20,16 @@ for(const crossBatch of [false,true])test(`each merge retains undo entry (${cros
  const batches=crossBatch?[{candidates:[candidate('older')]},{candidates:[candidate('newer')]}]:[{candidates:[candidate('older'),candidate('newer')]}];
  for(const rows of [batches,[...batches].reverse()]){
   const html=queue(rows)['batch-list'].innerHTML;
-  assert.equal((html.match(/data-existing-item=/g)||[]).length,1);
+  assert.equal((html.match(/data-existing-item=/g)||[]).length,2);
   assert.match(html,/data-undo-merge="merge-older"/);assert.match(html,/data-undo-merge="merge-newer"/);
  }
 });
-test('linked photos remain reviewable with an explicit relationship label',()=>{
- const elements=queue([{id:'batch',status:'ready',photos:['photo'],existing_links:{photo:[{id:'target',name:'已有'}]},candidates:[{id:'new',name:'候选',photos:['photo']}]}],'pending');
- assert.match(elements['review-summary'].textContent,/1 件待核对/);
- assert.match(elements['batch-list'].innerHTML,/照片已关联，需核对关系/);
- assert.match(elements['batch-list'].innerHTML,/data-review-open="new"/);
+test('fully linked photos open inventory without selection or confirmation',()=>{
+ const elements=queue([{id:'batch',status:'ready',photos:['photo'],existing_links:{photo:[{id:'target',name:'已有'}]},candidates:[{id:'new',name:'候选',photos:['photo']}]}]);
+ assert.equal(elements['tab-review-badge'].textContent,'0');
+ assert.match(elements['batch-list'].innerHTML,/>在库</);
+ assert.match(elements['batch-list'].innerHTML,/data-existing-item="target"/);
+ assert.doesNotMatch(elements['batch-list'].innerHTML,/data-review-open|data-review-select/);
 });
 function undoHarness(){
  const drafts=new Map(),calls=[],messages=[];
@@ -40,6 +42,7 @@ function undoHarness(){
    if(options){if(fail)throw new Error('connection lost');receipt={ok:true};return receipt;}
    return {batch_id:'batch',version};
   },refresh:async()=>{},loadBatchList:async()=>{},batchMessage:m=>messages.push(m)});
+ context.setReviewSaving=value=>{context.reviewSaving=value;};
  vm.runInContext(duplicates,context);
  return {context,drafts,calls,messages,setVersion:v=>version=v,setFail:v=>fail=v,setReceipt:r=>receipt=r};
 }
@@ -65,7 +68,7 @@ test('dismissing duplicate hint does not declare a separate physical object',asy
  elements['review-separate']={};
  elements['review-duplicates']={querySelectorAll:()=>[]};
  const context=vm.createContext({$:id=>elements[id],reviewFocus:{r:candidate},api:async()=>({matches:[{item_id:'target',name:'同款',reasons:[]}]}),
-  escapeHTML:String,linkedCandidate:()=>true,reviewStatus(){}});
+  escapeHTML:String,linkedCandidate:()=>true,reviewEditable:()=>true,reviewStatus(){}});
  vm.runInContext(duplicates,context);await context.loadReviewDuplicates(batch,candidate);
  elements['review-not-same'].onclick();assert.equal(candidate.separate_item,undefined);assert.ok(removed);
  elements['review-separate'].onclick();assert.equal(candidate.separate_item,true);

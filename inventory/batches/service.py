@@ -14,7 +14,7 @@ NOTES_TOTAL_LIMIT = 3000
 
 def public(conn, row):
     value=dict(row)
-    for k in ['photos','candidates','photo_notes']:value[k]=json.loads(value[k])
+    for k in ['photos','candidates','photo_notes','dismissed_links']:value[k]=json.loads(value[k])
     # Derive links from authoritative inventory instead of rewriting old batches.
     links={}
     own_items={r['id'] for r in value['candidates'] if r['saved']}
@@ -99,7 +99,7 @@ def validate_candidates(ctx, b, rows):
         fields=validate_candidate(ctx, {**r,'id':rid}, b['photos'])
         fields_by_id[rid]=fields
         photos=json.loads(fields['photos'])
-        trusted={k:original[rid][k] for k in ('quantity_locked','quantity_evidence') if rid in original and k in original[rid]}
+        trusted={k:original[rid][k] for k in ('quantity_locked','quantity_evidence','source_candidate_ids') if rid in original and k in original[rid]}
         from inventory.items.service import bound_assessments
         trusted['photo_assessments']=bound_assessments(original.get(rid, {}).get('photo_assessments'), photos)
         trusted['quantity_locked']=quantity_locked({'photos':photos,**trusted},b)
@@ -318,6 +318,88 @@ def _expect_reviewable(batch, version):
     operations._expect_version(batch['version'], version, '批次已更新，请重新核对', strict=True)
     if batch['status'] != 'ready' or any(job['status'] in ('queued', 'running') for job in batch['feedback']):
         raise DomainError('busy', '请等待整理完成或转为手动整理')
+
+
+class RegroupCandidates(Command):
+    """Explicit grouping retains trusted provenance; model output never controls it."""
+    kind = 'batch.regroup'
+    fields = frozenset(('version', 'action', 'candidate_ids'))
+
+    def _execute(self, ctx):
+        batch = public(ctx.conn, get(ctx.conn, self.target))
+        _expect_reviewable(batch, self.payload.get('version'))
+        action, ids = self.payload.get('action'), self.payload.get('candidate_ids')
+        if (action not in ('merge', 'split') or not isinstance(ids, list)
+                or any(not isinstance(i, str) for i in ids) or len(set(ids)) != len(ids)
+                or (len(ids) < 2 if action == 'merge' else len(ids) != 1)):
+            raise DomainError('invalid', '请选择合并或拆分的候选')
+        by_id = {row['id']: row for row in batch['candidates'] if not row['saved']}
+        if set(ids) - by_id.keys():
+            raise DomainError('invalid', '候选不存在或已经入库')
+        sources = [by_id[i] for i in ids]
+        if any(all(p in batch['existing_links'] for p in r['photos']) for r in sources):
+            raise DomainError('already_linked', '照片已在库存，请打开已有物品')
+        photos = list(dict.fromkeys(p for r in sources for p in r['photos']))
+        if len(photos) > 8:
+            raise DomainError('invalid', '合并后最多 8 张照片，请减少选择')
+        lineage = list(dict.fromkeys(i for r in sources for i in r.get('source_candidate_ids', [r['id']])))
+        history = []
+        for row in sources:
+            for entry in row.get('feedback_history', []):
+                if entry not in history:
+                    history.append(entry)
+        result = {**sources[0], 'photos': photos, 'quantity': None, 'precision': 'unknown',
+                  'quantity_locked': True, 'quantity_evidence': [], 'source_candidate_ids': lineage,
+                  'feedback_history': history, 'selected': False}
+        if action == 'merge':
+            result['notes'] = '\n\n'.join(dict.fromkeys(r['notes'] for r in sources if r['notes']))[:5000]
+            from inventory.items.service import bound_assessments
+            result['photo_assessments'] = bound_assessments(
+                [a for r in sources for a in r.get('photo_assessments', [])], photos)
+            rows = [r for r in batch['candidates'] if r['id'] not in ids] + [result]
+        else:
+            result.update(id=str(uuid.uuid4()), name=(result['name'][:146] + '（拆分）'))
+            # Both halves have ambiguous quantities after a split, even on one photo.
+            sources[0].update(quantity=None, precision='unknown', quantity_locked=True,
+                              quantity_evidence=[], source_candidate_ids=lineage)
+            rows = batch['candidates'] + [result]
+        if len(rows) > 240:
+            raise DomainError('invalid', '最多 240 个候选')
+        ctx.conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
+                         (json.dumps(rows), now(), self.target))
+        return public(ctx.conn, get(ctx.conn, self.target))
+
+
+class DismissLinked(Command):
+    """Dismiss a review entry only; inventory, batch photos and files remain intact."""
+    kind = 'batch.dismiss_linked'
+    fields = frozenset(('version', 'candidate_id', 'item_id', 'photos'))
+
+    def _execute(self, ctx):
+        batch = public(ctx.conn, get(ctx.conn, self.target))
+        _expect_reviewable(batch, self.payload.get('version'))
+        cid = self.payload.get('candidate_id')
+        if cid is not None:
+            row = next((r for r in batch['candidates'] if r['id'] == cid and not r['saved']), None)
+            if row is None or not row['photos'] or not all(batch['existing_links'].get(p) for p in row['photos']):
+                raise DomainError('invalid', '只能移除全部照片已在库存的候选')
+            photos = row['photos']
+            batch['candidates'].remove(row)
+            pairs = [{'photo_id': p, 'item_id': item['id']} for p in photos for item in batch['existing_links'][p]]
+        else:
+            photos, item_id = self.payload.get('photos'), self.payload.get('item_id')
+            covered = {p for r in batch['candidates'] if not r['saved'] for p in r['photos']}
+            if (not isinstance(photos, list) or not photos or any(not isinstance(p, str) for p in photos)
+                    or any(p in covered or not any(i['id'] == item_id for i in batch['existing_links'].get(p, [])) for p in photos)):
+                raise DomainError('invalid', '只能移除批次中的在库关联')
+            pairs = [{'photo_id': p, 'item_id': item_id} for p in photos]
+        dismissed = batch['dismissed_links']
+        for pair in pairs:
+            if pair not in dismissed:
+                dismissed.append(pair)
+        ctx.conn.execute('UPDATE batches SET candidates=?,dismissed_links=?,version=version+1,updated_at=? WHERE id=?',
+                         (json.dumps(batch['candidates']), json.dumps(dismissed), now(), self.target))
+        return public(ctx.conn, get(ctx.conn, self.target))
 
 
 class MergeCandidate(Command):

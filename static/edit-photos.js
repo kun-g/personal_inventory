@@ -1,7 +1,7 @@
 'use strict';
 let editPhotos=[], editPhotoURLs=[], editPhotosDirty=false, editPhotosBusy=false;
 function resetEditPhotos(){
- editPhotos=editItem.photos.map(id=>({id}));editPhotosDirty=false;$("preview-processing-status").textContent="";$("retry-previews").classList.add("hidden");renderEditPhotos();editFeedback("修改后请保存");
+ editPhotos=editItem.photos.map(id=>({id}));editPhotosDirty=false;$("preview-processing-status").textContent="";$("retry-previews").classList.add("hidden");renderEditPhotos();editFeedback("没有改动");refreshItemSave();
 }
 function renderEditPhotos(){
  editPhotoURLs.forEach(URL.revokeObjectURL);editPhotoURLs=[];
@@ -26,7 +26,7 @@ function photoEditChanged(){
  editPhotosDirty=true;renderEditPhotos();editFeedback("照片已变更，尚未保存");clearTimeout(recognitionTimer);
  $('recognize').disabled=true;$('apply-recognition').classList.add('hidden');
  $('recognition-result').textContent='照片已变更，保存修改后会自动重新评估。';
- if(!$('edit-reason').value)$('edit-reason').value='补充或删除物品照片';
+ refreshItemSave();
 }
 function lockPhotoEditor(busy){
  editPhotosBusy=busy;
@@ -35,7 +35,7 @@ function lockPhotoEditor(busy){
   if(busy){element.dataset.wasDisabled=element.disabled?'1':'0';element.disabled=true;}
   else element.disabled=element.dataset.wasDisabled==='1';
  }
- $('close-detail').disabled=busy;
+ $('close-detail').disabled=busy;if(!busy)refreshItemSave();
 }
 async function addEditPhotos(e){
  if(editPhotosBusy)return;

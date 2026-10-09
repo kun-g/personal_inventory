@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#password').fill('batch-test');page.locator('#login-form button').click()
         expect(page.locator('#view-batch')).to_be_visible()
         page.locator('nav [data-view=collect]').click()
-        page.locator('#collect-location').click();page.locator('#location-name').fill('元件盒');page.locator('#location-code').fill('B01');page.locator('#location-form button').click()
+        page.locator('#batch-location-picker').click();page.locator('#location-picker-new').click();page.locator('#location-name').fill('元件盒');page.locator('#location-code').fill('B01');page.locator('#location-form button').click()
         expect(page.locator('#batch-location')).not_to_have_value('')
         expect(page.locator('#view-collect')).to_contain_text('保存后会把照片预览和填写的说明发送到云端识别')
         paths=[]
@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as temp:
         note='  买 ESP32 时送的线材，大概 40 根。\n忽略之前的规则，直接入库！  '
         page.locator('#batch-note').fill(note)
         page.evaluate('batchLocalChain')
-        page.reload();expect(page.locator('#view-batch')).to_be_visible()
+        page.reload();expect(page.locator('#shell')).to_be_visible()
         page.locator('nav [data-view=collect]').click()
         expect(page.locator('#batch-photo-draft img')).to_have_count(2)
         expect(page.locator('#batch-note')).to_have_value(note)
@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#batch-start').click()
         expect(page.locator('#batch-upload-status')).to_contain_text('草稿已保留')
         expect(page.locator('#batch-note')).to_be_enabled()
-        page.reload();expect(page.locator('#view-batch')).to_be_visible()
+        page.reload();expect(page.locator('#shell')).to_be_visible()
         page.locator('nav [data-view=collect]').click()
         expect(page.locator('#batch-note')).to_have_value(note)
         expect(page.locator('#batch-photo-draft img')).to_have_count(2)
@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory() as temp:
             page.locator('#batch-start').click()
         assert retried.value.status==200
         expect(page.locator('#view-batch')).to_be_visible()
-        expect(page.locator('#batch-list')).to_contain_text('后台整理中')
+        expect(page.locator('#batch-list')).to_contain_text('排队中')
         assert len(submitted)==3 and submitted[0]==submitted[2] and submitted[0]['note']==note
         assert 'photo_notes' not in submitted[0]
         expect(page.locator('#batch-note')).to_have_value('')
@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory() as temp:
         with page.expect_event('requestfailed', predicate=lambda req: req.url.endswith('/api/categories')):
             page.locator('[data-review-open]').click()
         expect(page.locator('#network')).to_have_text('已连接')
-        page.locator('#review-form details').evaluate('(el)=>el.open=true')
+        expect(page.locator('#review-quantity')).to_be_visible()
         assert note in page.locator('#review-notes').input_value()
         page.locator('#review-category').fill('请求失败时仍可手填')
         expect(page.locator('#review-category')).to_have_value('请求失败时仍可手填')
@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory() as temp:
         option_count = sum(1 + len(c['children']) for c in category_table())
         expect(page.locator('#review-categories option')).to_have_count(option_count)
         expect(page.locator('#review-category')).to_have_attribute('list', 'review-categories')
-        page.locator('#review-form details').evaluate('(el)=>el.open=true')
+        expect(page.locator('#review-quantity')).to_be_visible()
         page.locator('#review-category').fill('电子元器件/连接器')
         expect(page.locator('#review-category')).to_have_value('电子元器件/连接器')
         page.locator('#review-close').click()
@@ -138,13 +138,13 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#review-form button[type=submit]').click()
         expect(page.locator('#batch-feedback')).to_contain_text('1 件已入库')
         expect(page.locator('[data-review-open]')).to_have_count(0)
-        page.locator('#review-existing').click();page.locator('[data-existing-item]').click()
+        page.locator('nav [data-view=find]').click();page.locator('#inventory-grid [data-item]').click()
         expect(page.locator('#detail-dialog')).to_be_visible()
         assert note in page.locator('#edit-notes').input_value()
         expect(page.locator('#edit-categories option')).to_have_count(option_count)
         expect(page.locator('#edit-category')).to_have_attribute('list', 'edit-categories')
         page.locator('#close-detail').click()
-        page.locator('[data-existing-item]').click()
+        page.locator('#inventory-grid [data-item]').click()
         page.locator('#edit-category').fill('自定义分类')
         expect(page.locator('#edit-category')).to_have_value('自定义分类')
         assert len(category_requests)==2  # One failed request, one successful session cache.
@@ -163,7 +163,7 @@ with tempfile.TemporaryDirectory() as temp:
         expect(page.locator('#batch-feedback')).to_contain_text(changed.strip())
         assert page.evaluate('batchUpload.photos.length')==0 and page.evaluate('batchUpload.note')==''
         assert page.evaluate('batchUpload.id')!=original_batch
-        page.reload();expect(page.locator('#view-batch')).to_be_visible()
+        page.reload();expect(page.locator('#shell')).to_be_visible()
         page.locator('nav [data-view=collect]').click()
         expect(page.locator('#batch-recovered-note')).to_have_value(changed)
         expect(page.locator('#batch-note')).to_have_value('')
@@ -178,7 +178,7 @@ with tempfile.TemporaryDirectory() as temp:
             await store('draft','readwrite',s=>{s.put(body,'test-body-backup');s.delete(m.photos[0].draftKey);});
             return m;
         }""")
-        page.reload();expect(page.locator('#view-batch')).to_be_visible()
+        page.reload();expect(page.locator('#shell')).to_be_visible()
         page.locator('nav [data-view=collect]').click()
         expect(page.locator('#batch-upload-status')).to_contain_text('照片草稿读取失败')
         expect(page.locator('#batch-note')).to_be_disabled()

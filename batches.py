@@ -157,7 +157,7 @@ def install(app, validate_item, item_dict, now):
         if 'source_item_id' not in {r['name'] for r in app.db().execute('PRAGMA table_info(batches)')}:
             app.db().execute('ALTER TABLE batches ADD COLUMN source_item_id TEXT')
         columns={r['name'] for r in app.db().execute('PRAGMA table_info(batches)')}
-        for name,definition in [('attempts','INTEGER NOT NULL DEFAULT 0'),('retry_at','REAL'),('error','TEXT'),('note',"TEXT NOT NULL DEFAULT ''"),('photo_notes',"TEXT NOT NULL DEFAULT '{}'")]:
+        for name,definition in [('attempts','INTEGER NOT NULL DEFAULT 0'),('retry_at','REAL'),('error','TEXT'),('note',"TEXT NOT NULL DEFAULT ''"),('photo_notes',"TEXT NOT NULL DEFAULT '{}'"),('dismissed_links',"TEXT NOT NULL DEFAULT '[]'")]:
             # inventory-sql: allow-dynamic batches -- fixed legacy startup column definitions
             if name not in columns:app.db().execute(f'ALTER TABLE batches ADD COLUMN {name} {definition}')
         if app.config['START_WORKERS']:
@@ -244,6 +244,14 @@ def install(app, validate_item, item_dict, now):
     def feedback(bid):
         return operation_response(apply(operation_context(), batch_service.GiveFeedback(request.get_json() or {}, target=bid)))
 
+    @app.post('/api/batches/<bid>/regroup')
+    def regroup(bid):
+        return operation_response(apply(operation_context(), batch_service.RegroupCandidates(request.get_json() or {}, target=bid)))
+
+    @app.post('/api/batches/<bid>/dismiss-linked')
+    def dismiss_linked(bid):
+        return operation_response(apply(operation_context(), batch_service.DismissLinked(request.get_json() or {}, target=bid)))
+
     def run_feedback():
         with app.app_context():
             conn=app.db()
@@ -274,7 +282,7 @@ def install(app, validate_item, item_dict, now):
                         match=next((n for n in new if n['id']==r['id']),None)
                         if match:
                             r['photo_assessments'] = bound_assessments(match.get('photo_assessments'), r['photos'])
-                            for key in ('feedback_history','quantity_locked','quantity_evidence','attributes'):
+                            for key in ('feedback_history','quantity_locked','quantity_evidence','attributes','source_candidate_ids'):
                                 if key in match:r[key]=match[key]
                     conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',(json.dumps(checked),now(),job['batch_id']))
                     conn.execute("UPDATE batch_feedback SET status='ready',result=?,updated_at=? WHERE id=?",(json.dumps(new),now(),job['id']))

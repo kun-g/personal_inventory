@@ -1,0 +1,57 @@
+/* Main's floating glass navigation, with Kimi's SVG icons. */
+nav button{position:relative}
+nav svg{width:24px;height:24px;flex:none}
+nav button span{font-size:14px}
+#tab-review-badge{position:absolute;top:0;right:4px;min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:var(--green);color:white;font-size:10px;line-height:19px;border:2px solid var(--white)}
+.native-value{display:none!important}
+.segments{display:flex;gap:3px;background:#eeeee8;padding:4px;border-radius:10px;margin-top:8px}
+.segments button{flex:1;min-width:0;padding:8px 6px;white-space:nowrap;color:var(--muted);background:transparent;font-size:13px;min-height:36px}
+.segments button[aria-pressed=true]{background:var(--white);color:var(--green);box-shadow:0 1px 4px #0001}
+.location-select{width:100%;display:flex;justify-content:flex-start;text-align:left;gap:12px;background:white;color:var(--ink);border:1px solid var(--line);padding:12px;margin-top:8px}
+.location-select>span:nth-child(2){flex:1;min-width:0}
+.location-select small{display:block;color:var(--muted);font-size:11px;margin-top:3px}
+.chevron{margin-left:auto}
+.location-code{display:inline-flex;align-items:center;justify-content:center;background:#e9eddf;color:var(--green);border-radius:6px;padding:7px 8px;min-width:40px;font:12px ui-monospace,monospace;overflow-wrap:anywhere;max-width:90px}
+.location-glyph{display:grid;place-items:center;width:36px;height:36px;flex:none;border-radius:9px;background:#eef0e7;color:#66745d;font-size:22px}
+.sheet{padding:0;width:min(650px,calc(100vw - 32px));max-height:92dvh;overscroll-behavior:contain}
+.sheet-heading{padding:16px 20px;margin:0;position:sticky;top:0;background:var(--white);z-index:5;border-bottom:1px solid var(--line);align-items:center}
+.sheet-heading h2{margin:0}
+.sheet-footer{position:sticky;bottom:0;padding:12px 20px;background:var(--white);border-top:1px solid var(--line);display:flex;gap:8px}
+.sheet-footer button{flex:1}
+.sheet>p[role=status]{margin:0;padding:8px 20px;font-size:13px}
+.sheet>p[role=status]:empty{display:none}
+#location-picker-search{width:calc(100% - 40px);margin:16px 20px}
+#location-picker-list{min-height:180px;max-height:55dvh;overflow:auto;padding:0 12px 12px}
+.picker-row{display:flex;width:100%;text-align:left;justify-content:flex-start;gap:12px;padding:12px 8px 12px calc(8px + var(--depth)*16px);color:var(--ink);background:transparent;font-weight:400;border-radius:8px}
+.picker-row[aria-selected=true]{background:var(--accent)}
+.picker-check{margin-left:auto;color:var(--green)}
+.picker-row>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}
+#location-new-dialog,#location-edit-dialog{padding:20px}
+#location-new-dialog h2{margin:0}
+#location-new-dialog #location-form h2{display:none}
+.sheet .photo-wrap button{min-width:44px;min-height:44px}
+#global-draft{white-space:nowrap}
+#review-dialog .photo-preview{flex-wrap:nowrap;overflow:auto}
+#review-dialog .photo-preview a{flex:none}
+@media(max-width:760px){nav button span{font-size:11px}
+#tab-review-badge{right:calc(50% - 28px);top:0}
+nav svg{width:23px;height:23px}
+.brand span{display:none}
+.header-actions{gap:5px}
+.header-actions .pill{padding:5px 7px}
+.sheet{width:100%;max-width:none;max-height:94dvh;margin:auto 0 0;border-radius:22px 22px 0 0;border-bottom:0}
+.sheet-footer{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+.sheet-heading{padding:12px 16px}
+.segments button{font-size:12px;padding:8px 5px}
+}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation:none!important;transition:none!important}
+}
+/* Depth is expressed with attributes because the production CSP rejects inline styles. */
+[data-depth]{--depth:0}
+[data-depth="1"]{--depth:1}
+[data-depth="2"]{--depth:2}
+[data-depth="3"]{--depth:3}
+[data-depth="4"]{--depth:4}
+[data-depth="5"]{--depth:5}
+[data-depth="6"]{--depth:6}
+.segments button{min-height:44px}

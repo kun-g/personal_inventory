@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#location-name').fill('测试元件盒')
         page.locator('#location-code').fill('A01')
         page.locator('#location-form button').click()
-        expect(page.locator('#view-collect')).to_be_visible()
+        expect(page.locator('#view-capture')).to_be_visible()
         page.evaluate("switchView('capture')")
         expect(page.locator('#view-capture')).to_be_visible()
         expect(page.locator('#capture-location')).not_to_have_value('')
@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory() as temp:
             assert app.db().execute('SELECT COUNT(*) FROM items WHERE model=?',('AI-TEST',)).fetchone()[0]==0
         page.screenshot(path=str(ARTIFACTS/'mobile-recognition.png'),full_page=True)
         page.locator('#edit-model').fill('TEST-BOARD-01')
-        page.locator('#edit-identity').select_option('confirmed')
+        page.locator('#edit-identity-segments [data-value=confirmed]').click()
         page.locator('#edit-condition').select_option('usable')
         page.locator('#edit-reason').fill('核对包装型号')
         page.locator('#edit-save').click()
@@ -161,10 +161,12 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#search').fill('')
         page.screenshot(path=str(ARTIFACTS/'mobile-inventory.png'),full_page=True)
         page.locator('nav [data-view=locations]').click()
-        page.locator('.location-card').filter(has_text='测试元件盒').locator('[data-label]').click()
+        page.get_by_role('button',name='管理 测试元件盒').click()
+        page.locator('#location-detail-print').click()
         expect(page.locator('#print-area img')).to_be_visible()
         page.wait_for_function("() => { const img=document.querySelector('#print-area img'); return img.complete && img.naturalWidth>0; }")
         page.locator('#close-label').click()
+        page.locator('#location-edit-close').click()
         page.evaluate("switchView('capture')")
         # Recover a legacy queue with two expired photos using only one replacement.
         page.evaluate("""async () => {
