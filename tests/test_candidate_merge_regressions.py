@@ -131,14 +131,20 @@ def test_add_stock_rejects_nonphysical_or_incompatible_candidate_atomically(app,
 
 
 @pytest.mark.parametrize('precision', ['exact', 'estimate'])
-def test_unrepresentable_increment_rolls_back_all_writes(app, client, location, precision):
+@pytest.mark.parametrize('increment', [1e-9, 1e-20, 1e-30])
+def test_unrepresentable_increment_rolls_back_all_writes(app, client, location, precision, increment):
     item, batch = setup(client, location, quantity=100000000, precision=precision, attributes=attrs(color='蓝色'))
-    batch['candidates'][0]['quantity'] = 0.000000001
+    batch['candidates'][0].update(quantity=increment, precision=precision)
     batch = client.put(f"/api/batches/{batch['id']}", headers=H, json=dict(version=batch['version'], candidates=batch['candidates'])).json
     body = {**payload(item, batch), 'quantity_mode': 'add_stock'}
     before = client.get(f"/api/items/{item['id']}/history").json
+    before_item = client.get(f"/api/items/{item['id']}").json
+    before_attributes = client.get(f"/api/items/{item['id']}/attributes").json
     denied = submit(client, batch, body)
     assert denied.status_code == 409 and denied.json['code'] == 'quantity_precision'
+    assert client.get(f"/api/items/{item['id']}").json == before_item
+    assert client.get(f"/api/items/{item['id']}/attributes").json == before_attributes
+    assert client.get(f"/api/batches/{batch['id']}").json == batch
     assert client.get(f"/api/items/{item['id']}/history").json == before
     assert not client.get(f"/api/batches/{batch['id']}").json['candidates'][0]['saved']
     assert client.get(f"/api/items/{item['id']}/attributes").json['version'] == 0
@@ -244,3 +250,20 @@ def test_old_snapshot_without_version_does_not_invent_undo_ancestry(app, client,
     assert restored.json['notes'] == item['notes']
     with app.app_context():
         assert app.db().execute('SELECT COUNT(*) FROM item_version_restorations').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('quantity,increment,total', [(1e-30, 1e-30, 2e-30), (5e-324, 5e-324, 1e-323),
+                                                      (0.1, 0.2, 0.3), (100.1, 0.2, 100.3), (0, 0, 0)])
+def test_direct_apply_representable_addition_keeps_tiny_quantities(app, client, location, quantity, increment, total):
+    from decimal import localcontext
+    item, batch = setup(client, location, quantity=quantity)
+    batch['candidates'][0]['quantity'] = increment
+    batch = client.put(f"/api/batches/{batch['id']}", headers=H, json=dict(version=batch['version'], candidates=batch['candidates'])).json
+    body = {**payload(item, batch), 'quantity_mode': 'add_stock'}
+    with app.app_context(), localcontext() as caller:
+        caller.prec = 3
+        result = apply(context(app), MergeCandidate(body, target=batch['id'])).value
+        assert caller.prec == 3  # Merge must not change the caller's arithmetic context.
+    assert result['item']['quantity'] == total
+    assert result['item']['precision'] == 'exact'
+    assert client.get(f"/api/batches/{batch['id']}").json['candidates'][0]['saved']

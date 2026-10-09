@@ -1,7 +1,7 @@
 """Atomic item side of candidate merge, composed by the batch command."""
 import copy
 import json
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from attributes import mask_document, normalize_document, AttributesInvalid
 from inventory import _operations_impl as operations
@@ -101,7 +101,13 @@ def merge(ctx, candidate, payload, *, reason):
             fields.update(quantity=None, precision='unknown')
         else:
             try:
-                quantity = quantity_value(exact_result(Decimal(str(before['quantity'])) + Decimal(str(candidate['quantity']))))
+                left, right = Decimal(str(before['quantity'])), Decimal(str(candidate['quantity']))
+                # Align both operands' least significant places, with one extra
+                # digit for carry. Decimal must not round before exact_result.
+                with localcontext() as arithmetic:
+                    arithmetic.prec = max(left.adjusted(), right.adjusted()) - min(
+                        left.as_tuple().exponent, right.as_tuple().exponent) + 2
+                    quantity = quantity_value(exact_result(left + right))
             except ValueError:
                 raise DomainError('invalid_quantity', '合并后的数量超出有效范围') from None
             fields.update(quantity=quantity, precision='estimate' if 'estimate' in (before['precision'], candidate['precision']) else 'exact')
