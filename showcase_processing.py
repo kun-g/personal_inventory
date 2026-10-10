@@ -117,36 +117,6 @@ def install(app):
     folder = app.config['DATA_DIR'] / 'photos'
     wake = threading.Event()
     first_scan = True
-    with app.app_context():
-        app.db().execute('''CREATE TABLE IF NOT EXISTS showcase_jobs(
-            photo_id TEXT PRIMARY KEY, status TEXT NOT NULL, background TEXT NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0, error TEXT, result TEXT NOT NULL DEFAULT '{}', started_at REAL)''')
-        if 'started_at' not in {r['name'] for r in app.db().execute('PRAGMA table_info(showcase_jobs)')}:
-            app.db().execute('ALTER TABLE showcase_jobs ADD COLUMN started_at REAL')
-        app.db().executescript('''
-            CREATE INDEX IF NOT EXISTS showcase_job_status ON showcase_jobs(status,started_at);
-            CREATE TABLE IF NOT EXISTS showcase_inputs_changed(id INTEGER PRIMARY KEY CHECK(id=1));
-            CREATE TRIGGER IF NOT EXISTS showcase_item_insert AFTER INSERT ON items BEGIN
-                INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1);
-            END;
-            CREATE TRIGGER IF NOT EXISTS showcase_item_update AFTER UPDATE OF photos,category ON items
-            WHEN old.photos!=new.photos OR old.category!=new.category BEGIN
-                INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1);
-            END;
-            CREATE TRIGGER IF NOT EXISTS showcase_item_delete AFTER DELETE ON items BEGIN
-                INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1);
-            END;
-        ''')
-        if app.config['START_WORKERS']:
-            app.db().execute("UPDATE showcase_jobs SET status='queued',started_at=NULL WHERE status='running'")
-        app.db().commit()
-    if app.config['START_WORKERS']:
-        for path in folder.glob('.showcase-job-*'):
-            if path.is_dir() and not path.is_symlink():
-                try:
-                    shutil.rmtree(path)
-                except OSError:
-                    app.logger.exception('Cannot clean abandoned showcase directory')
 
     def discover(conn):
         # A shared source gets one JPEG: the oldest owner's category wins deterministically.
@@ -281,5 +251,18 @@ def install(app):
     app.showcase_available = available
     app.resolve_showcase_variant = resolve_variant
     app.wake_showcases = wake.set
-    if app.config['START_WORKERS'] and not app.testing:
-        threading.Thread(target=worker, daemon=True, name='inventory-showcases').start()
+
+    def start_jobs():
+        with app.app_context(), app.db():
+            app.db().execute("UPDATE showcase_jobs SET status='queued',started_at=NULL WHERE status='running'")
+        for path in folder.glob('.showcase-job-*'):
+            if path.is_dir() and not path.is_symlink():
+                try:
+                    shutil.rmtree(path)
+                except OSError:
+                    app.logger.exception('Cannot clean abandoned showcase directory')
+        if not app.testing:
+            threading.Thread(target=worker, daemon=True, name='inventory-showcases').start()
+
+    if app.config['START_WORKERS']:
+        start_jobs()

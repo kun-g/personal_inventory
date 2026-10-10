@@ -22,16 +22,6 @@ def render_preview(raw):
 def install(app):
     folder = app.config['DATA_DIR'] / 'photos'
     wake = threading.Event()
-    with app.app_context():
-        app.db().execute('''CREATE TABLE IF NOT EXISTS photo_jobs(
-          id TEXT PRIMARY KEY, original TEXT NOT NULL, status TEXT NOT NULL,
-          error TEXT, attempts INTEGER NOT NULL DEFAULT 0)''')
-        if 'origin' not in {r['name'] for r in app.db().execute('PRAGMA table_info(photo_jobs)')}:
-            # Existing uploads (including unlinked, historical and batch photos) are user photos.
-            app.db().execute("ALTER TABLE photo_jobs ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK(origin IN ('user','reference','generated'))")
-        if app.config['START_WORKERS']:
-            app.db().execute("UPDATE photo_jobs SET status='queued' WHERE status='running'")
-        app.db().commit()
 
     def exists(photo_id):
         if (folder / photo_id).is_file():
@@ -167,5 +157,12 @@ def install(app):
                 wake.clear()
 
     app.run_photo_job = run_one
-    if app.config['START_WORKERS'] and not app.testing:
-        threading.Thread(target=worker, daemon=True, name='inventory-previews').start()
+
+    def start_jobs():
+        with app.app_context(), app.db():
+            app.db().execute("UPDATE photo_jobs SET status='queued' WHERE status='running'")
+        if not app.testing:
+            threading.Thread(target=worker, daemon=True, name='inventory-previews').start()
+
+    if app.config['START_WORKERS']:
+        start_jobs()

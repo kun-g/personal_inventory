@@ -894,11 +894,18 @@ def test_note_mapping_when_photos_already_belong_to_inventory(app, client, locat
 
 
 def test_existing_batch_schema_migrates_with_empty_notes(app, client, location):
+    from inventory.db import migrate
+    from test_migrations import assert_rejected_unchanged, assert_baseline
     body=dict(id=uid(),photos=[photo(client)[0]],location_id=location)
     assert client.post('/api/batches',json=body,headers=H).status_code==201
     with app.app_context(),app.db():
         app.db().execute('ALTER TABLE batches DROP COLUMN note')
         app.db().execute('ALTER TABLE batches DROP COLUMN photo_notes')
+        app.db().execute('PRAGMA user_version=0')
+    data = app.config['DATA_DIR']
+    assert_rejected_unchanged(data)
+    migrate(data / 'inventory.sqlite3', legacy=True)
+    assert_baseline(data / 'inventory.sqlite3')
     restarted=create_app(app.config['DATA_DIR'],password='test-password',testing=True)
     c=restarted.test_client()
     c.post('/api/login',json={'password':'test-password'},headers=H)

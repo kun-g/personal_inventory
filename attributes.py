@@ -24,19 +24,6 @@ def present_document(document, *, reveal):
 
 
 def install(app, body, identifier, now=None):
-    with app.app_context():
-        from inventory.migrations.item_restorations import migrate
-        migrate(app.db())
-        app.db().executescript('''
-        CREATE TABLE IF NOT EXISTS item_attributes(
-          item_id TEXT PRIMARY KEY REFERENCES items(id),
-          document TEXT NOT NULL, version INTEGER NOT NULL, updated_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS attribute_history(
-          id INTEGER PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id),
-          before_json TEXT, after_json TEXT, reason TEXT NOT NULL, created_at TEXT NOT NULL);
-        ''')
-        app.db().commit()
-
     def stored(conn, item_id):
         row = conn.execute('SELECT document, version FROM item_attributes WHERE item_id=?', (item_id,)).fetchone()
         if not row:

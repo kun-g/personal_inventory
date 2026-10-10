@@ -9,6 +9,8 @@ import pytest
 
 from app import create_app
 from inventory.migrations import remove_projects
+from inventory.db import migrate
+from test_migrations import assert_rejected_unchanged, assert_baseline
 from test_app import H, app, client, location, uid
 from stock_helpers import make_item
 
@@ -28,6 +30,7 @@ def legacy(app, client, location):
     path = app.config['DATA_DIR']
     with sqlite3.connect(path / 'inventory.sqlite3') as conn:
         conn.executescript('''
+            PRAGMA user_version=0;
             CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT);
             CREATE TABLE stock_commitments(project_id TEXT REFERENCES projects(id), item_id TEXT REFERENCES items(id), bucket TEXT, quantity REAL);
             CREATE TABLE stock_consumption(project_id TEXT REFERENCES projects(id), item_id TEXT REFERENCES items(id), quantity REAL);
@@ -80,8 +83,9 @@ def test_backup_failure_does_not_drop_tables_or_startup_modify_db(legacy, monkey
     def fail(_):
         raise OSError('backup disk full')
     monkeypatch.setattr(remove_projects, '_backup', fail)
+    assert_rejected_unchanged(legacy)
     with pytest.raises(OSError, match='disk full'):
-        create_app(legacy, password='test-password', testing=True)
+        remove_projects.migrate(legacy)
     with sqlite3.connect(legacy / 'inventory.sqlite3') as conn:
         assert rows(conn) == before
 
@@ -101,6 +105,9 @@ def test_late_drop_failure_rolls_back_all_tables_and_preserves_backup(legacy):
 
 
 def test_startup_migrates_once_and_never_recreates_projects(legacy):
+    assert_rejected_unchanged(legacy)
+    migrate(legacy / 'inventory.sqlite3', legacy=True)
+    assert_baseline(legacy / 'inventory.sqlite3')
     create_app(legacy, password='test-password', testing=True)
     create_app(legacy, password='test-password', testing=True)
     with sqlite3.connect(legacy / 'inventory.sqlite3') as conn:

@@ -158,14 +158,6 @@ def extract_attributes(paths, category, *, note='', photo_notes=None, photos=Non
 def install(app):
     stamp = lambda: datetime.now(timezone.utc).isoformat()
     wake = threading.Event()
-    with app.app_context():
-        app.db().execute('''CREATE TABLE IF NOT EXISTS recognition_jobs(
-          id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id), version INTEGER NOT NULL,
-          photos TEXT NOT NULL, status TEXT NOT NULL, candidate TEXT, error TEXT,
-          model TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)''')
-        if app.config['START_WORKERS']:
-            app.db().execute("UPDATE recognition_jobs SET status='queued' WHERE status='running'")
-        app.db().commit()
 
     def enqueue_in_transaction(conn, item_id, retry=False):
         """Participates in the caller transaction; operations.apply owns commit and worker notification."""
@@ -256,5 +248,12 @@ def install(app):
     app.enqueue_recognition = enqueue
     app.enqueue_recognition_in_transaction = enqueue_in_transaction
     app.run_recognition_job = run_one
-    if app.config['START_WORKERS'] and not app.testing:
-        threading.Thread(target=worker, daemon=True, name='inventory-vision').start()
+
+    def start_jobs():
+        with app.app_context(), app.db():
+            app.db().execute("UPDATE recognition_jobs SET status='queued' WHERE status='running'")
+        if not app.testing:
+            threading.Thread(target=worker, daemon=True, name='inventory-vision').start()
+
+    if app.config['START_WORKERS']:
+        start_jobs()

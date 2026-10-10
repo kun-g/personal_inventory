@@ -4,7 +4,6 @@ from urllib.parse import urlsplit
 
 from inventory import _operations_impl as operations
 from inventory.commands import Command
-from inventory.migrations.audit import migrate
 from inventory.errors import DomainError
 from inventory.values import identifier, text, now, photo_id
 
@@ -23,30 +22,10 @@ def web_url(value):
 
 
 def initialize(conn):
-    conn.executescript('''
-    CREATE TABLE IF NOT EXISTS showcase_candidates(
-        id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id),
-        kind TEXT NOT NULL CHECK(kind IN ('reference','generated')), photo_id TEXT NOT NULL,
-        source_url TEXT, image_url TEXT, source TEXT NOT NULL, note TEXT NOT NULL,
-        created_at TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS showcase_candidate_item ON showcase_candidates(item_id);
-    CREATE INDEX IF NOT EXISTS showcase_candidate_photo ON showcase_candidates(photo_id);
-    CREATE TABLE IF NOT EXISTS item_showcases(
-        item_id TEXT PRIMARY KEY REFERENCES items(id),
-        kind TEXT NOT NULL DEFAULT 'cutout' CHECK(kind IN ('cutout','reference','generated','original')),
-        photo_id TEXT, candidate_id TEXT REFERENCES showcase_candidates(id),
-        version INTEGER NOT NULL DEFAULT 1, confirmed_by_user INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS showcase_history(
-        id INTEGER PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id),
-        before_json TEXT NOT NULL, after_json TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL);
-    INSERT OR IGNORE INTO item_showcases(item_id,updated_at) SELECT id,created_at FROM items;
-    CREATE TRIGGER IF NOT EXISTS new_item_showcase AFTER INSERT ON items BEGIN
-        INSERT INTO item_showcases(item_id,updated_at) VALUES(new.id,new.created_at);
-    END;
-    ''')
-    migrate(conn, tables=('showcase_history',), receipts=False)
-    conn.commit()
+    """Preserve the existing default selection backfill; schema belongs to migrations."""
+    with conn:
+        conn.execute('INSERT OR IGNORE INTO item_showcases(item_id,updated_at) SELECT id,created_at FROM items')
+
 
 def item(ctx, item_id):
     row = ctx.conn.execute('SELECT * FROM items WHERE id=?', (identifier(item_id),)).fetchone()

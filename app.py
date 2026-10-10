@@ -79,33 +79,9 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         if conn:
             conn.close()
 
-    # Destructive legacy cleanup backs up before any startup schema changes.
-    from inventory.migrations.remove_projects import migrate as remove_projects
-    remove_projects(data)
+    inventory_db.migrate(data / 'inventory.sqlite3')
     with app.app_context():
-        db().executescript('''
-        PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS locations(
-          id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
-          parent_id TEXT REFERENCES locations(id), created_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS items(
-          id TEXT PRIMARY KEY, name TEXT NOT NULL, location_id TEXT NOT NULL REFERENCES locations(id),
-          quantity REAL, precision TEXT NOT NULL CHECK(precision IN ('exact','estimate','unknown')),
-          unit TEXT NOT NULL, category TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
-          condition TEXT NOT NULL DEFAULT 'untested', identity TEXT NOT NULL DEFAULT 'pending',
-          notes TEXT NOT NULL DEFAULT '', photos TEXT NOT NULL DEFAULT '[]', usage_frequency TEXT,
-          source TEXT UNIQUE, original TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-          version INTEGER NOT NULL DEFAULT 1,
-          CHECK(quantity IS NULL OR quantity>=0),
-          CHECK((precision='unknown' AND quantity IS NULL) OR (precision!='unknown' AND quantity IS NOT NULL)));
-        CREATE TABLE IF NOT EXISTS operations(
-          id TEXT PRIMARY KEY, kind TEXT NOT NULL, item_id TEXT, payload_hash TEXT NOT NULL,
-          result TEXT NOT NULL, created_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS history(
-          id INTEGER PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id),
-          before_json TEXT, after_json TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL);
-        ''')
-        db().commit()
+        db().execute('PRAGMA journal_mode=WAL')
 
     @app.before_request
     def protect():
@@ -150,6 +126,10 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     @app.get('/')
     def index():
         return send_from_directory(app.static_folder, 'index.html')
+
+    @app.get('/api/meta')
+    def meta():
+        return jsonify(schema_version=db().execute('PRAGMA user_version').fetchone()[0])
 
     @app.get('/api/session')
     def get_session():
@@ -284,9 +264,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_batches(app, validate_item, item_dict, now)
     from agent_api import install as install_agent_api
     install_agent_api(app, transaction_item, validate_item, item_dict, body, now)
-    from inventory.items.service import initialize_stock, MoveStock
-    with app.app_context(), app.db() as conn:
-        initialize_stock(conn)
+    from inventory.items.service import MoveStock
 
     @app.get('/api/items/<item_id>')
     def item_detail(item_id):

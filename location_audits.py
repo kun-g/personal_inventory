@@ -3,7 +3,7 @@ from flask import jsonify
 
 from inventory.audits.service import (PLACE_FIELDS, RECORD_FIELDS, REVERT_FIELDS,
                                       DecideIdleCandidate, PlaceFoundItem, RecordLocationAudit,
-                                      RevertLocationAudit, due_locations, ensure_schema, findings, plan)
+                                      RevertLocationAudit, due_locations, findings, plan)
 from inventory.errors import DomainError
 from inventory.operations import apply
 from inventory.values import identifier
@@ -12,8 +12,6 @@ from operation_http import context, response
 
 def install(app, body, now):
     del now
-    with app.app_context():
-        ensure_schema(app.db())
 
     @app.get('/api/locations/<loc_id>/audit')
     def location_audit_plan(loc_id):

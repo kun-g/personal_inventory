@@ -11,9 +11,8 @@ from datetime import datetime, timedelta
 
 from inventory import _operations_impl as operations
 from inventory.commands import Command
-from inventory.db import immediate
 from inventory.errors import NOT_FOUND_MESSAGE, DomainError
-from inventory.items.service import (USAGE_CODES, apply_item_changes, ensure_usage_frequency,
+from inventory.items.service import (USAGE_CODES, apply_item_changes,
                                      insert_item, item_dict, usage_label)
 from inventory.locations.service import SYSTEM_TYPES
 from inventory.values import identifier, now, text
@@ -37,30 +36,6 @@ CONFIRM_HINT = '已超过 180 天仍未找到。请确认是否处理；不会�
 RULE = {'default_days': DEFAULT_INTERVAL_DAYS, 'frequent_days': FREQUENT_INTERVAL_DAYS,
         'frequent_threshold': FREQUENT_CHANGE_THRESHOLD, 'window_days': FREQUENT_WINDOW_DAYS,
         'confirm_after_days': CONFIRM_AFTER_DAYS, 'idle_min_days': IDLE_MIN_DAYS}
-
-
-def ensure_schema(conn):
-    with immediate(conn):
-        conn.execute('''CREATE TABLE IF NOT EXISTS location_audits(
-            id TEXT PRIMARY KEY, location_id TEXT NOT NULL, status TEXT NOT NULL,
-            reason TEXT NOT NULL, interval_days INTEGER NOT NULL, completed_at TEXT NOT NULL,
-            reverted_at TEXT, present_count INTEGER NOT NULL, missing_count INTEGER NOT NULL,
-            extra_created_count INTEGER NOT NULL, extra_pending_count INTEGER NOT NULL)''')
-        conn.execute('''CREATE TABLE IF NOT EXISTS location_audit_lines(
-            id INTEGER PRIMARY KEY, audit_id TEXT NOT NULL, location_id TEXT NOT NULL,
-            kind TEXT NOT NULL, item_id TEXT, observation_id TEXT, name TEXT NOT NULL,
-            note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, resolved_by TEXT,
-            created_at TEXT NOT NULL, usage_before TEXT, usage_after TEXT)''')
-        conn.execute('''CREATE INDEX IF NOT EXISTS location_audits_loc
-            ON location_audits(location_id, status, completed_at)''')
-        conn.execute('''CREATE INDEX IF NOT EXISTS location_audit_lines_open
-            ON location_audit_lines(location_id, status, kind)''')
-        columns = {row['name'] for row in conn.execute('PRAGMA table_info(location_audit_lines)')}
-        if 'usage_before' not in columns:
-            conn.execute('ALTER TABLE location_audit_lines ADD COLUMN usage_before TEXT')
-        if 'usage_after' not in columns:
-            conn.execute('ALTER TABLE location_audit_lines ADD COLUMN usage_after TEXT')
-        ensure_usage_frequency(conn)
 
 
 def _fail(code, message, **details):

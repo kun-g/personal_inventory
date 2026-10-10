@@ -16,7 +16,6 @@ from inventory.items.attribute_schema import accept_extraction, schema_for
 from inventory.errors import DomainError
 from inventory.items.books import BOOK_CATEGORY, ApplyBookCandidate, SaveBookLookup, book_snapshot, get_book_lookup
 from inventory.items.isbn import normalize_isbn
-from inventory.migrations.book_lookup import migrate
 from inventory.operations import apply
 from operation_http import context, response
 
@@ -292,8 +291,6 @@ def photo_candidate(app, snapshot, isbn):
 
 
 def install(app, body):
-    with app.app_context():
-        migrate(app.db())
     catalog = BookCatalog()
 
     @app.post('/api/items/<item_id>/book-lookup')

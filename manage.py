@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import uuid
+import warnings
 import zipfile
 
 import yaml
@@ -18,7 +19,8 @@ from inventory.context import Context
 from inventory.operations import apply as apply_operation
 from inventory.items.service import NormalizeCategory
 from inventory.errors import DomainError
-from inventory.migrations.audit import migrate
+from inventory.db import connect, migrate
+from inventory.migrations.runner import schema_status
 from categories import category_values, suggest_category
 from locations import UNLOCATED
 
@@ -68,11 +70,10 @@ def normalize_categories(data, apply=False, confirmed=None):
     if apply:
         active_row = None
         try:
+            migrate(Path(data) / 'inventory.sqlite3')
             with closing(sqlite3.connect(database + '?mode=rw', uri=True, timeout=20)) as conn:
                 conn.row_factory = sqlite3.Row
                 conn.execute('PRAGMA foreign_keys=ON')
-                with conn:
-                    migrate(conn)
                 for item, row in zip(items, rows):
                     if not row['changed'] or row['needs_confirmation']:
                         continue
@@ -130,6 +131,19 @@ def import_notes(app, source, apply=False):
         return apply_operation(Context(app.db(), actor='cli'), ImportNotes({'notes': notes})).value
 
 
+def import_from_directory(data, source, *, apply=False):
+    """CLI import preview is read-only, including for an as-yet nonexistent store."""
+    if apply:
+        return import_notes(create_app(data), source, apply=True)
+    from inventory.items.maintenance import preview_import
+    notes = [(str(path), raw, meta) for path, raw, meta in read_notes(source)]
+    database = Path(data) / 'inventory.sqlite3'
+    if not database.exists():
+        return dict(found=len(notes), new=len(notes), existing=0, applied=False)
+    with closing(connect(database, readonly=True)) as conn:
+        return preview_import(conn, notes)
+
+
 def backup(data, target):
     data = Path(data).resolve()
     target = Path(target).resolve()
@@ -138,18 +152,18 @@ def backup(data, target):
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         snapshot = Path(temp) / 'inventory.sqlite3'
-        source = sqlite3.connect(f'file:{data / "inventory.sqlite3"}?mode=ro', uri=True)
-        destination = sqlite3.connect(snapshot)
-        source.backup(destination)
-        source.close()
-        destination.close()
+        with closing(connect(data / 'inventory.sqlite3', readonly=True)) as source:
+            with closing(sqlite3.connect(snapshot)) as destination:
+                source.backup(destination)
+                schema_version = destination.execute('PRAGMA user_version').fetchone()[0]
         try:
             with zipfile.ZipFile(target, 'x', zipfile.ZIP_DEFLATED) as archive:
                 archive.write(snapshot, 'inventory.sqlite3')
-                for path in (data / 'photos').iterdir():
+                for path in (data / 'photos').glob('*'):
                     if path.is_file() and not path.name.endswith('.tmp'):
                         archive.write(path, 'photos/' + path.name)
-                archive.writestr('backup.json', json.dumps({'version': 1, 'created_at': now()}))
+                archive.writestr('backup.json', json.dumps({'version': 1, 'created_at': now(),
+                                                          'schema_version': schema_version}))
             target.chmod(0o600)
         except Exception:
             target.unlink(missing_ok=True)
@@ -165,6 +179,9 @@ def restore(archive_path, target):
         names = set(archive.namelist())
         if 'inventory.sqlite3' not in names or 'backup.json' not in names:
             raise ValueError('无效备份')
+        metadata = json.loads(archive.read('backup.json'))
+        if not isinstance(metadata, dict):
+            raise ValueError('无效备份元数据')
         for name in names:
             path = Path(name)
             if path.is_absolute() or '..' in path.parts:
@@ -173,9 +190,18 @@ def restore(archive_path, target):
                 raise ValueError('备份包含不支持的文件')
         target.mkdir(parents=True, mode=0o700)
         archive.extractall(target)
-    with sqlite3.connect(target / 'inventory.sqlite3') as conn:
+    with closing(connect(target / 'inventory.sqlite3', readonly=True)) as conn:
         if conn.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
             raise ValueError('数据库完整性检查失败')
+        status = schema_status(conn)
+        schema_version = status['current_version']
+        if ('schema_version' in metadata
+                and (type(metadata['schema_version']) is not int or metadata['schema_version'] != schema_version)):
+            raise ValueError('备份声明的结构版本与数据库不一致')
+        if status['legacy_objects']:
+            warnings.warn(f'旧备份已恢复；启动前请运行 manage.py migrate --legacy --data {target}', stacklevel=2)
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='items'").fetchone():
+                return target
         for (photo_json,) in conn.execute('SELECT photos FROM items'):
             for photo in json.loads(photo_json):
                 if not (target / 'photos' / photo).is_file():
@@ -208,12 +234,22 @@ def main(argv=None):
     mode = retire.add_mutually_exclusive_group(required=True)
     mode.add_argument('--dry-run', action='store_true', help='只读列出待删除表及行数')
     mode.add_argument('--apply', action='store_true', help='自动备份数据库后事务删表')
+    mig = sub.add_parser('migrate', help='检查或执行版本化迁移；不启动应用或任务')
+    mig.add_argument('--data', default=os.environ.get('INVENTORY_DATA', 'data'))
+    mig.add_argument('--dry-run', action='store_true', help='只读列出待执行迁移')
+    mig.add_argument('--legacy', action='store_true', help='显式补齐版本化之前的旧库，先备份再事务升级')
     args = parser.parse_args(argv)
-    if args.command == 'remove-projects':
+    if args.command == 'migrate':
+        try:
+            result = migrate(Path(args.data) / 'inventory.sqlite3', dry_run=args.dry_run, legacy=args.legacy)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == 'remove-projects':
         from inventory.migrations.remove_projects import migrate as remove_projects
         print(json.dumps(remove_projects(args.data, dry_run=args.dry_run), ensure_ascii=False, indent=2))
     elif args.command == 'import-obsidian':
-        print(json.dumps(import_notes(create_app(args.data), args.source, args.apply), ensure_ascii=False))
+        print(json.dumps(import_from_directory(args.data, args.source, apply=args.apply), ensure_ascii=False))
     elif args.command == 'backup':
         print(backup(args.data, args.target))
     elif args.command == 'normalize-categories':

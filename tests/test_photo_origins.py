@@ -155,6 +155,8 @@ def test_stored_batch_candidates_revalidated_before_commit(app, client, entry, l
 
 
 def test_origin_migration_and_legacy_preview_compatibility(tmp_path):
+    from inventory.db import migrate
+    from test_migrations import assert_rejected_unchanged, assert_baseline
     data = tmp_path / 'legacy'
     folder = data / 'photos'
     folder.mkdir(parents=True)
@@ -163,8 +165,11 @@ def test_origin_migration_and_legacy_preview_compatibility(tmp_path):
     photo_id = digest + '.preview.jpg'
     (folder / (digest + '.png')).write_bytes(raw)
     with sqlite3.connect(data / 'inventory.sqlite3') as conn:
-        conn.execute('CREATE TABLE photo_jobs(id TEXT PRIMARY KEY,original TEXT,status TEXT,error TEXT,attempts INTEGER DEFAULT 0)')
+        conn.execute('CREATE TABLE photo_jobs(id TEXT PRIMARY KEY, original TEXT NOT NULL, status TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0)')
         conn.execute('INSERT INTO photo_jobs(id,original,status) VALUES(?,?,?)', (photo_id, digest + '.png', 'queued'))
+    assert_rejected_unchanged(data)
+    migrate(data / 'inventory.sqlite3', legacy=True)
+    assert_baseline(data / 'inventory.sqlite3')
     for _ in range(2):
         app = create_app(data, password='test-password', testing=True)
         with app.app_context():

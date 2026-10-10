@@ -148,34 +148,6 @@ def split_photo(path):
 
 def install(app, validate_item, item_dict, now):
     wake=threading.Event()
-    with app.app_context():
-        app.db().execute('''CREATE TABLE IF NOT EXISTS batches(
-          id TEXT PRIMARY KEY, photos TEXT NOT NULL, location_id TEXT NOT NULL,
-          status TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0,
-          candidates TEXT NOT NULL DEFAULT '[]', version INTEGER NOT NULL DEFAULT 1,
-          created_at TEXT NOT NULL, updated_at TEXT NOT NULL)''')
-        if 'source_item_id' not in {r['name'] for r in app.db().execute('PRAGMA table_info(batches)')}:
-            app.db().execute('ALTER TABLE batches ADD COLUMN source_item_id TEXT')
-        columns={r['name'] for r in app.db().execute('PRAGMA table_info(batches)')}
-        for name,definition in [('attempts','INTEGER NOT NULL DEFAULT 0'),('retry_at','REAL'),('error','TEXT'),('note',"TEXT NOT NULL DEFAULT ''"),('photo_notes',"TEXT NOT NULL DEFAULT '{}'"),('dismissed_links',"TEXT NOT NULL DEFAULT '[]'")]:
-            # inventory-sql: allow-dynamic batches -- fixed legacy startup column definitions
-            if name not in columns:app.db().execute(f'ALTER TABLE batches ADD COLUMN {name} {definition}')
-        if app.config['START_WORKERS']:
-            app.db().execute("UPDATE batches SET status='queued' WHERE status='running'")
-        app.db().commit()
-
-        app.db().execute("""CREATE TABLE IF NOT EXISTS batch_feedback(
-          id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, candidate_ids TEXT NOT NULL,
-          opinion TEXT NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL,
-          result TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
-        if app.config['START_WORKERS']:
-            app.db().execute("UPDATE batch_feedback SET status='queued' WHERE status='running'")
-        app.db().commit()
-
-    with app.app_context():
-        from inventory.migrations.candidate_merges import migrate
-        migrate(app.db())
-        app.db().commit()
 
     def public(row):
         return batch_service.public(app.db(), row)
@@ -348,5 +320,13 @@ def install(app, validate_item, item_dict, now):
             wake.wait(3)
             wake.clear()
     app.run_batch_job=run_one
-    if app.config['START_WORKERS'] and not app.testing:
-        threading.Thread(target=worker,daemon=True,name='inventory-batches').start()
+
+    def start_jobs():
+        with app.app_context(), app.db():
+            app.db().execute("UPDATE batches SET status='queued' WHERE status='running'")
+            app.db().execute("UPDATE batch_feedback SET status='queued' WHERE status='running'")
+        if not app.testing:
+            threading.Thread(target=worker,daemon=True,name='inventory-batches').start()
+
+    if app.config['START_WORKERS']:
+        start_jobs()

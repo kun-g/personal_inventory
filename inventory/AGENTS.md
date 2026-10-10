@@ -1,6 +1,6 @@
 # inventory/ 领域内核
 
-改写操作前读 [target.md §2.5–2.6](../docs/architecture/target.md)、[ADR 0002](../docs/architecture/adr/0002-write-operation-pipeline.md)。当前完成内核骨架和统一写管线；任务 runner、版本化迁移 runner、全量路由拆分仍是后续步骤。
+改写操作前读 [target.md §2.5–2.6](../docs/architecture/target.md)、[ADR 0002](../docs/architecture/adr/0002-write-operation-pipeline.md)。当前完成内核骨架、统一写管线和版本化迁移；统一任务 runner、全量路由拆分仍是后续步骤。
 
 ## 写入口
 
@@ -33,10 +33,9 @@ result = apply(ctx, UpdateItem(payload))
 
 ## 存量兼容与迁移边界
 
-- `migrations/audit.py` 仅追加 history/location_history/showcase_history 的 actor、operation_id，以及 operations 的 actor、reason。旧 history 根据原前缀回填 actor，撤销按 actor 判断；新记录保留可见 `[agent]` 前缀以兼容现有客户端。
-- audit migration 在各表启动初始化时执行；CLI normalize 在打开写连接后执行一次，不在 apply 内检查 schema。
+- 旧 history 的 actor 回填集中在 `migrations/legacy.py`，只在显式 legacy 升级时执行。撤销按 actor 判断；新记录保留可见 `[agent]` 前缀以兼容现有客户端。
 - `operations`、history 的写入格式只有私有管线模块一份。不依赖 Flask/werkzeug，不导入入口模块。`test_layers.py` 与 `test_write_pipeline_layers.py` 自动检查。
-- 保留现有 locations/showcase 建表与启动初始化行为；后台领取/运行/恢复仍在根目录 worker。依赖测试只对 `batches.install/run_one/run_feedback` 的旧任务状态 SQL 保留例外，HTTP 批次写操作均已迁入 apply。依赖测试覆盖 REPLACE、引号、schema 前缀和动态 SQL；动态 SQL 必须在调用前加 `# inventory-sql: allow-dynamic 表名列表 -- 固定输入说明`，注释不豁免表归属检查。命令不得读取 `ctx.notifications`，只能登记 `_notify`。
+- locations/showcase 的启动数据初始化保留，建表统一归迁移；后台领取/运行仍在根目录 worker，running→queued 恢复只在显式启动 jobs 时执行。依赖测试只对 `batches.start_jobs/run_one/run_feedback` 的旧任务状态 SQL 保留例外，HTTP 批次写操作均已迁入 apply。依赖测试覆盖 REPLACE、引号、schema 前缀和动态 SQL；迁移以外的动态 SQL 必须在调用前加 `# inventory-sql: allow-dynamic 表名列表 -- 固定输入说明`，注释不豁免表归属检查。命令不得读取 `ctx.notifications`，只能登记 `_notify`。
 - Obsidian 导入经过 apply 的锁与回滚，领域 SQL 已迁入内核；它保持原先按 source 去重、不增加逐件 history/回执的行为。新增导入审计属于后续行为变更。本次指定的 normalize 使用 `NormalizeCategory`，有版本、history、回执及 cli actor。
 - 测试只用临时数据；worktree 不连接 127.0.0.1:8765。
 
@@ -54,4 +53,11 @@ result = apply(ctx, UpdateItem(payload))
 
 `operation_receipts.py` 与项目域已删除。`MoveStock`、`stock_item_events`、`stock_transfers` 归物品域；快照撤销不能跨过移动或只撤销半次候选合并。
 
-`migrations/remove_projects.py` 在应用 schema 初始化前自动执行，先锁定写入并备份数据库，再事务删除五张项目专用表；独立预览用 `manage.py remove-projects --data <目录> --dry-run`。没有待删除表时不备份、不改 schema。版本迁移 runner 仍待实现；此迁移沿用现有幂等模块机制，详见 [份额移动与升级](../docs/features/stock-moves.md)。
+## 结构迁移
+
+- 新增表、列、索引或触发器只写 `migrations/NNNN_描述.sql`，必要时用 `.py` 的 `migrate(conn)`；编号从 0001 起唯一且连续，每个 PR 最多新增一个编号迁移。已合并文件冻结；编号冲突由后合并的 PR 改号。
+- `db.migrate(database_path, dry_run=False, legacy=False)` 隐藏版本检查、写锁、迁移前备份、执行顺序和回滚。调用方只传数据库文件路径；迁移函数只执行 SQL，不提交或打开事务、不改 user_version。SQL 文件按 SQLite 完整语句执行（支持 trigger），Python 迁移也受事务守卫约束。
+- 整次升级用一个外层事务，每个编号迁移有 savepoint，全部成功才提交；任一步失败，schema、数据和版本一并回滚。非空库升级前保存 0600 的一致数据库快照到 `backups/pre-migration-<目标版本>-<时间>-<随机编号>.sqlite3`；照片不变，完整备份仍用 `manage.py backup`。
+- baseline 对完整的已有 v0 库只写 user_version；结构检查忽略空白与历史 ALTER 导致的列顺序差异，保留约束、索引和触发器检查。缺列、缺表或仍含项目表的旧库零改动报错，使用 `manage.py migrate --legacy --data <目录>` 显式升级；`legacy.py` 仅保留本次归档的历史补齐逻辑，以后不扩充。
+- 启动和写库维护命令显式迁移；普通 `db.connect` 不迁移、不恢复任务。只读维护用 `db.connect(..., readonly=True)`；`manage.py migrate --dry-run` 不创建库、不备份、不启动应用。旧 `remove-projects` 命令保留为独立维护兼容入口，正常启动不再自动删除项目表。
+- 改迁移时跑 `tests/test_migrations.py`，再跑全量测试；实际库存先在 worktree 快照比对 sqlite_master、逐表行数与内容哈希，结果写入该 issue 的验证记录。真实库存升级交协调者核对后执行。
