@@ -153,7 +153,7 @@ def migrate(path, *, dry_run=False, legacy=False):
     database = Path(path).resolve()
     result = dict(current_version=0, target_version=len(files), pending=[],
                   applied=[], backup=None, dry_run=dry_run, legacy=legacy, legacy_objects=[],
-                  extra_objects=[], retired_tables={}, rehearsal=None)
+                  extra_objects=[], retired_tables={}, rehearsal=None, validation_error=None)
     if dry_run and not database.exists():
         result['pending'] = [file.name for file in files]
         if legacy:
@@ -175,7 +175,13 @@ def migrate(path, *, dry_run=False, legacy=False):
             if dry_run and legacy:
                 result['rehearsal'] = _rehearse(conn, files, legacy)
                 return result
-            _validate(status, legacy)
+            try:
+                _validate(status, legacy)
+            except ValueError as exc:
+                if not dry_run:
+                    raise
+                result['validation_error'] = str(exc)
+                return result
             if dry_run or not status['pending']:
                 return result
             if status['nonempty']:

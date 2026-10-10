@@ -57,3 +57,17 @@ test('meta HTTP failure does not reject the inventory refresh', async()=>{
  await vm.runInContext('refresh()',context);
  assert.ok(configured&&rendered);
 });
+
+test('a pre-login reader cannot overwrite a newly resumed recognition request', async()=>{
+ const vm=require('node:vm'), elements={}, replies=[];
+ const element=id=>elements[id]??={textContent:'',classList:{add(){},toggle(){}},addEventListener(){},open:true};
+ const context=vm.createContext({$:element,editItem:{id:'item',photos:['photo']},editPhotosDirty:false,
+  clearTimeout(){},setTimeout(){},api:()=>new Promise((resolve,reject)=>replies.push({resolve,reject}))});
+ vm.runInContext(fs.readFileSync('static/recognition.js','utf8'),context);
+ const old=vm.runInContext("loadRecognition('item')",context);
+ const resumed=vm.runInContext("loadRecognition('item')",context);
+ replies[1].resolve({status:'queued'});await resumed;
+ replies[0].reject(new Error('expired'));await old;
+ assert.equal(element('recognition-result').textContent,'等待云端识别…');
+ assert.equal(element('recognize').disabled,true);
+});

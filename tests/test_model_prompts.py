@@ -17,7 +17,6 @@ SNAPSHOTS = Path(__file__).with_name('snapshots')
 def test_all_prompt_text_matches_main_snapshot():
     paths = [Path('two.preview.jpg'), Path('one.preview.jpg')]
     actual = {'recognition': recognition_prompt(), 'photo': PHOTO_PROMPT,
-              'split_feedback': SPLIT_FEEDBACK,
               'attributes': {k: extraction_prompt(k) for k in sorted(SCHEMAS)},
               'batches': {
                   'plain': grouping_prompt(paths),
@@ -27,8 +26,11 @@ def test_all_prompt_text_matches_main_snapshot():
                       'name': '物品', 'notes': '证据', 'quantity_evidence': ['secret'], 'quantity_locked': True}]),
               },
               'attribute_notes': attribute_prompt('书籍与资料/书籍', note='  作者张三  ',
-                  photo_notes={'one.preview.jpg': '讲解：2020 年'}, photos=['one.preview.jpg'])}
-    assert actual == json.loads((SNAPSHOTS / 'model-prompts.json').read_text())
+                  photo_notes={'one.preview.jpg': '讲解：2020 年'}, photos=['one.preview.jpg']),
+              'split_feedback': SPLIT_FEEDBACK}
+    # No text-mode newline normalization or parsed-JSON equality: every UTF-8
+    # byte (including prompt whitespace) must match the committed snapshot.
+    assert (json.dumps(actual, ensure_ascii=False, indent=2) + '\n').encode('utf-8') == (SNAPSHOTS / 'model-prompts.json').read_bytes()
 
 
 def test_anthropic_request_matches_main_snapshot(tmp_path, monkeypatch):
@@ -43,4 +45,5 @@ def test_anthropic_request_matches_main_snapshot(tmp_path, monkeypatch):
         return io.BytesIO(b'{"content":[{"type":"text","text":"{}"}]}')
     monkeypatch.setattr(anthropic, '_open', wire)
     assert complete_json(Context(None), paths, '测试提示词', 5000) == {}
-    assert calls == [json.loads((SNAPSHOTS / 'anthropic-request.json').read_text())]
+    assert (json.dumps(calls[0], ensure_ascii=False, indent=2) + '\n').encode('utf-8') == (SNAPSHOTS / 'anthropic-request.json').read_bytes()
+    assert len(calls) == 1

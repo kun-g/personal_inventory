@@ -53,6 +53,26 @@ function url(expression, substitutions = {}) {
 }
 function endpoints(source) {
  const result = [];
+ const stream = tokens(source);
+ // Aliases hide call sites from this intentionally small parser. Fail closed
+ // until an alias form is explicitly supported, including aliases of raw/upload.
+ for (let i = 0; i < stream.length; i++) {
+  if (stream[i] === '=' && stream[i+1] === 'api' &&
+      stream[i+2] !== '(' && !(stream[i+2] === '.' && stream[i+4] === '(')) {
+   assert.fail('API aliases need explicit contract coverage');
+  }
+  if (stream[i] === '.' && ['src','href'].includes(stream[i+1]) && stream[i+2] === '=' &&
+      /^['"`]\/(?:api|photos)\//.test(stream[i+3] || '')) {
+   let end = i + 3, depth = 0;
+   for (; end < stream.length; end++) {
+    const token = stream[end];
+    if (!depth && [';',',',')','}'].includes(token)) break;
+    if (['(', '[', '{'].includes(token)) depth++;
+    if ([')', ']', '}'].includes(token)) depth--;
+   }
+   result.push(['GET', url(stream.slice(i+3, end))]);
+  }
+ }
  for (const {kind, args} of calls(source, 'api')) {
   let method = kind === 'upload' ? 'POST' : 'GET';
   if (kind !== 'upload' && args[1]) {

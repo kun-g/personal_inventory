@@ -71,7 +71,9 @@ uv pip install --python .venv/bin/python -r requirements.lock.txt
 
 完整的旧库存首次升级只把 `PRAGMA user_version` 从 0 设为 1，表结构和内容保持原样。非空数据库升级前自动生成 `backups/pre-migration-<目标版本>-<时间>-<随机编号>.sqlite3`（权限 0600）；任一步失败，整次升级的表结构、数据和版本一起回滚，备份保留。此备份仅含数据库，照片未改动；完整库存备份仍用上面的 `backup` 命令。`backup.json` 记录 `schema_version`，恢复时拒绝超出程序支持范围或与数据库不一致的版本，旧版无该字段的备份仍可读取。
 
-缺表、缺列或仍含已下线项目表的旧备份，正常启动会报错且不改库。确认使用恢复副本后，可显式执行冻结的历史升级逻辑：
+缺表、缺列或仍含已下线项目表的旧备份，正常启动会报错且不改库。普通 `migrate --dry-run` 对这类旧库仍输出 JSON，包含 `legacy_objects`、`extra_objects`、`retired_tables` 和 `validation_error`；需要人工处理时以非零码退出，不创建备份或改动源库。
+
+确认使用恢复副本后，可显式执行冻结的历史升级逻辑：
 
 ```sh
 .venv/bin/python manage.py migrate --data /绝对路径/恢复副本 --legacy --dry-run
@@ -125,6 +127,8 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 单件识别、批量整理和按修改意见重新整理共用 Anthropic Messages API（`POST /v1/messages`），默认模型为 `claude-sonnet-5-5`。图片发送已缩小、方向校正的 JPEG 预览，不发原图；请求还包含识别提示词，以及填写的整批说明、单张说明（如有）。默认经代理 `https://api.concertcalendar.cloud`（可由 `INVENTORY_ANTHROPIC_BASE_URL` 更改）发给云端 Claude。按修改意见重新整理时，还会发送修改意见和所选候选信息，包括名称、型号、类别、备注、数量等字段，以及位置/照片标识和反馈历史。
 
 识别失败不影响库存保存；任务持久化到 SQLite，服务重启后继续排队。预览缺失、缺少密钥、无效地址、证书校验失败、重定向、不可重试的 HTTP 4xx 或图片总量过大时直接标记失败，可修正后手动重试；连接失败、超时、HTTP 408/429/5xx 等临时错误沿用批量最多三次尝试。发送前限制所有图片 base64 数据合计不超过 20 MiB；超过上限的批次可转为手动整理，或分成较小批次重新收集，直接重试原批次不会减少发送量。
+
+非流式请求的网络超时随输出预算调整：至少 240 秒，较大预算按 `60 + max_tokens / 30` 秒等待（24,000 tokens 为 860 秒）。这是客户端等待额度，代理或模型提供方仍可能更早超时。
 
 模型实现位于 `inventory/models/anthropic.py`，JSON 解析和私有输出诊断统一在 `inventory/models/vision.py`；提示词分别位于 `inventory/recognition/prompt.py`、`inventory/batches/prompt.py` 和 `inventory/items/prompt.py`。测试通过 `Context.model` 注入 `FakeVisionModel`（应用测试为 `app.model_context.model`），支持预设文本/JSON、调用顺序及照片文件名；不再配置独立的单件、批次或属性假识别器。`GET /api/meta` 返回当前 `model.name`，新失败任务增加 `error_code`、`retry`、`details.reason`，并继续保留原 `error` 文案。提示词与请求体的全文快照见 `tests/snapshots/`。
 

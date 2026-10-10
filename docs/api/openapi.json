@@ -339,7 +339,7 @@
             "type": "string"
           },
           "version": {
-            "description": "Positive JSON integer; booleans, strings and floating-point tokens such as 1.0 are rejected.",
+            "description": "Positive JSON integer token; booleans, strings and floating-point tokens such as 1.0 are rejected by the server. JSON Schema treats 1.0 as an integer and cannot enforce this lexical distinction; clients must send 1, not 1.0.",
             "minimum": 1,
             "title": "Version",
             "type": "integer"
@@ -5312,7 +5312,7 @@
             "type": "string"
           },
           "version": {
-            "description": "Positive JSON integer; booleans, strings and floating-point tokens such as 1.0 are rejected.",
+            "description": "Positive JSON integer token; booleans, strings and floating-point tokens such as 1.0 are rejected by the server. JSON Schema treats 1.0 as an integer and cannot enforce this lexical distinction; clients must send 1, not 1.0.",
             "minimum": 1,
             "title": "Version",
             "type": "integer"
@@ -6599,7 +6599,7 @@
             "type": "string"
           },
           "version": {
-            "description": "Positive JSON integer; booleans, strings and floating-point tokens such as 1.0 are rejected.",
+            "description": "Positive JSON integer token; booleans, strings and floating-point tokens such as 1.0 are rejected by the server. JSON Schema treats 1.0 as an integer and cannot enforce this lexical distinction; clients must send 1, not 1.0.",
             "minimum": 1,
             "title": "Version",
             "type": "integer"
@@ -7433,7 +7433,7 @@
             "type": "string"
           },
           "version": {
-            "description": "Positive JSON integer; booleans, strings and floating-point tokens such as 1.0 are rejected.",
+            "description": "Positive JSON integer token; booleans, strings and floating-point tokens such as 1.0 are rejected by the server. JSON Schema treats 1.0 as an integer and cannot enforce this lexical distinction; clients must send 1, not 1.0.",
             "minimum": 1,
             "title": "Version",
             "type": "integer"
@@ -38303,11 +38303,6 @@
         "responses": {
           "200": {
             "content": {
-              "*/*": {
-                "schema": {
-                  "$ref": "#/components/schemas/PhotoFile"
-                }
-              },
               "image/heic": {
                 "schema": {
                   "$ref": "#/components/schemas/PhotoFile"
@@ -38347,11 +38342,6 @@
           },
           "206": {
             "content": {
-              "*/*": {
-                "schema": {
-                  "$ref": "#/components/schemas/PhotoFile"
-                }
-              },
               "image/heic": {
                 "schema": {
                   "$ref": "#/components/schemas/PhotoFile"

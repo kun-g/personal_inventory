@@ -28,6 +28,12 @@ from inventory_mcp_http import HTTPListenError, HTTP_MAX_BODY_BYTES, MCP_PORT, r
 
 
 @pytest.fixture
+def httpx_allowed_hosts():
+    # This module owns temporary loopback HTTP servers; production 8765 remains blocked.
+    return {'127.0.0.1', '::1'}
+
+
+@pytest.fixture
 def inventory(tmp_path, monkeypatch):
     monkeypatch.setenv('INVENTORY_NO_AUTH', '0')
     app = create_app(tmp_path / 'data', testing=True)

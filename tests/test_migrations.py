@@ -46,6 +46,20 @@ def assert_rejected_unchanged(data):
     assert state(database) == before
 
 
+def test_normal_dry_run_reports_legacy_structure_as_json_without_writes(old_store):
+    with sqlite3.connect(old_store) as conn:
+        conn.execute('DROP TABLE book_lookups')
+    before = state(old_store)
+    plan = migrate(old_store, dry_run=True)
+    assert plan['legacy_objects'] and '--legacy' in plan['validation_error']
+    assert plan['applied'] == [] and plan['backup'] is None
+    run = subprocess.run([sys.executable, 'manage.py', 'migrate', '--dry-run', '--data', str(old_store.parent)],
+                         capture_output=True, text=True)
+    assert run.returncode == 1 and not run.stderr
+    assert json.loads(run.stdout) == plan
+    assert state(old_store) == before and not (old_store.parent / 'backups').exists()
+
+
 @pytest.fixture
 def old_store(tmp_path):
     database = tmp_path / 'data' / 'inventory.sqlite3'

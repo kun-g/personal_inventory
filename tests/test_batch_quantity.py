@@ -284,6 +284,27 @@ def test_new_candidate_without_overlap_does_not_inherit_lock(app, client, locati
     assert 'source_candidate_ids' not in saved.json['candidates'][1]
 
 
+def test_new_candidate_does_not_inherit_saved_rows_photo_lock(app, client, location, monkeypatch):
+    row = model_row()
+    batch = collect(app, client, location, monkeypatch, [row, row])
+    batch = regroup(app, client, monkeypatch, batch, [r['id'] for r in batch['candidates']], [row])
+    original = batch['candidates'][0]
+    assert original['quantity_locked']
+    response = client.post('/api/batches/' + batch['id'] + '/commit', headers=H, json=dict(
+        operation_id=uid(), version=batch['version'], candidates=[{**original, 'selected': True}]))
+    assert response.status_code == 200
+    batch = client.get('/api/batches/' + batch['id']).json
+    saved_row = batch['candidates'][0]
+    assert saved_row['saved'] and saved_row['quantity_locked']
+    replacement = {**original, 'id': uid(), 'name': '同照片中新发现的物品'}
+    response = client.put('/api/batches/' + batch['id'], headers=H, json=dict(
+        version=batch['version'], candidates=[saved_row, replacement]))
+    assert response.status_code == 200
+    assert response.json['candidates'][0] == saved_row
+    assert not response.json['candidates'][1]['quantity_locked']
+    assert 'source_candidate_ids' not in response.json['candidates'][1]
+
+
 def test_photo_edits_persist_quantity_lock_before_regroup(app, client, location, monkeypatch):
     photos = two_photos(app, client)
     row = model_row(quantity=3, precision='exact', unit='块', quantity_quote='3 块')

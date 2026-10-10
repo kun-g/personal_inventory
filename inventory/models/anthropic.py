@@ -58,7 +58,9 @@ class AnthropicVisionModel:
         req = urllib.request.Request(base + '/v1/messages', data=json.dumps(payload).encode(),
             headers={'Content-Type': 'application/json', 'x-api-key': api_key, 'anthropic-version': '2023-06-01'})
         try:
-            with _open(req, timeout=240) as response:
+            # Non-streaming responses include the entire generation wait. Preserve
+            # the small-request floor; allow 30 tokens/s plus 60s for input work.
+            with _open(req, timeout=max(240, 60 + max_tokens / 30)) as response:
                 message = json.load(response)
         except HTTPError as exc:
             exc.close()

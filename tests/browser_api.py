@@ -87,6 +87,39 @@ with tempfile.TemporaryDirectory(prefix='issue75-') as temp:
             page.wait_for_function('batchUpload.photos.length === 1 && !batchBusy')
             draft_id = page.evaluate('batchUpload.id')
 
+            # Let both readers stop while suspended, then verify they keep polling
+            # after login and the inventory refresh does not replace the editor draft.
+            reads = {'recognition': 0, 'completion': 0}
+            def record_read(request):
+                for kind in reads:
+                    if request.url.endswith(f'/api/items/{item_id}/{kind}'):
+                        reads[kind] += 1
+            page.on('request', record_read)
+            page.evaluate('id => openItem(id)', item_id)
+            page.locator('#completion-panel summary').click()
+            expect(page.locator('#completion-result')).to_contain_text('照片已保存')
+            page.locator('#edit-name').fill('恢复轮询时保留草稿')
+            page.route('**/api/categories', lambda route:route.fulfill(status=401, json={
+                'error':'请登录', 'code':'auth_required', 'retry':'never', 'details':{}}))
+            page.evaluate("api('/api/categories',{background:true}).catch(()=>{})")
+            expect(page.locator('#login')).to_be_visible()
+            page.evaluate('id => Promise.all([loadRecognition(id),loadCompletion(id)])', item_id)
+            previous = dict(reads)
+            current = client.get('/api/items/' + item_id).json
+            assert client.put('/api/items/' + item_id, headers=H, json={
+                **current, 'name':'服务器列表最新名称', 'operation_id':str(uuid.uuid4()), 'reason':'测试列表刷新',
+            }).status_code == 200
+            page.unroute('**/api/categories')
+            login()
+            expect(page.locator('#edit-name')).to_have_value('恢复轮询时保留草稿')
+            page.wait_for_function("id => items.some(item=>item.id===id&&item.name==='服务器列表最新名称')", arg=item_id)
+            # Observe another poll after the immediate resume read for each endpoint.
+            with page.expect_request(f'**/api/items/{item_id}/recognition', timeout=6000):
+                with page.expect_request(f'**/api/items/{item_id}/completion', timeout=6000):
+                    page.wait_for_function('recognitionJob?.status === "queued"')
+            assert all(reads[kind] >= previous[kind] + 2 for kind in reads), reads
+            page.locator('#close-detail').click()
+
             # Background GET expiry invokes the same login transition as foreground requests.
             page.evaluate("document.getElementById('detail-dialog').showModal(); document.getElementById('location-picker-dialog').showModal()")
             expect(page.locator('dialog[open]')).to_have_count(2)

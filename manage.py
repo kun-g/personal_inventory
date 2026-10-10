@@ -243,7 +243,7 @@ def main(argv=None):
         except (OSError, ValueError, sqlite3.Error) as exc:
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        if result['rehearsal'] is not None and not result['rehearsal']['success']:
+        if result['validation_error'] or (result['rehearsal'] is not None and not result['rehearsal']['success']):
             return 1
     elif args.command == 'remove-projects':
         from inventory.migrations.remove_projects import migrate as remove_projects

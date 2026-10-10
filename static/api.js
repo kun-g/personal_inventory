@@ -2,6 +2,7 @@
 // HTTP transport only: callers own drafts, operation IDs and explicit retries.
 const api = (() => {
  let onUnauthorized = () => {}, onConnection = () => {};
+ let authGeneration = 0;
  const hints = {
   auth_required: '请重新登录',
   version_conflict: '记录已更新，请重新打开后重试',
@@ -21,13 +22,16 @@ const api = (() => {
   const hint = retryHint(data);
   // Keep the existing model-error metadata and localized server messages.
   const message = typeof InventoryModel === 'undefined' ? data.error : InventoryModel.error(data);
+  if (status >= 500 && !message && !hint) fallback = '服务器暂时不可用，请稍后重试';
   return Object.assign(new Error(message || hint || fallback), {
    error:data.error, code:data.code, retry:data.retry, details:data.details,
    batch_id:data.batch_id, version:data.version, status, retryHint:hint,
   });
  }
- function unauthorized(path, status) {
-  if (status === 401 && path.split('?')[0] !== '/api/login') onUnauthorized();
+ function authentication(path, status, generation) {
+  if (path.split('?')[0] === '/api/login') {
+   if (status >= 200 && status < 300) authGeneration++;
+  } else if (status === 401 && generation === authGeneration) onUnauthorized();
  }
  function prepare(options) {
   const headers = new Headers(options.headers);
@@ -43,6 +47,7 @@ const api = (() => {
  async function raw(path, options = {}) {
   const {timeout = 60000, background = false, ...request} = options;
   const {headers, body} = prepare(request);
+  const generation = authGeneration;
   let response;
   try {
    response = await fetch(path, {...request, headers, body,
@@ -52,7 +57,7 @@ const api = (() => {
    throw Object.assign(new Error('连接中断，记录仍保留在本机，请重试'), {cause});
   }
   if (!background) onConnection(true);
-  unauthorized(path, response.status);
+  authentication(path, response.status, generation);
   // Raw responses preserve Range (206), cache validation (304), and binary data.
   if (!response.ok && response.status !== 304) {
    let data;
@@ -71,6 +76,7 @@ const api = (() => {
  // The existing deadlines, cancellation messages and caller-owned retry stay intact.
  function upload(path, form, onProgress) {
   const xhr = new XMLHttpRequest();
+  const generation = authGeneration;
   let lastActivity = Date.now(), settled = false, watchdog;
   const promise = new Promise((resolve, reject) => {
    const finish = (error, data) => {
@@ -87,7 +93,8 @@ const api = (() => {
    };
    xhr.upload.onload = () => { lastActivity = Date.now(); onProgress({phase:'processing'}); };
    xhr.onload = () => {
-    unauthorized(path, xhr.status);
+    if (settled) return;
+    authentication(path, xhr.status, generation);
     let data;
     try { data = JSON.parse(xhr.responseText); } catch {
      finish(failure(null, xhr.status, '服务器返回异常，请重试')); return;
