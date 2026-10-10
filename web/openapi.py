@@ -28,6 +28,8 @@ def generate():
     models = {ErrorEnvelope}
     for op in operations:
         models.update((op.request, op.result, op.query))
+        if op.mcp_request:
+            models.add(op.mcp_request)
     references, definitions = models_json_schema(
         [(model, 'validation') for model in sorted(models, key=lambda m: (m.__module__, m.__name__))],
         ref_template='#/components/schemas/{model}')
@@ -51,6 +53,10 @@ def generate():
             parameters.append({'name': 'X-Inventory-Client', 'in': 'header', 'required': True,
                                'schema': {'type': 'string', 'const': 'web'},
                                'description': 'Existing same-origin mutation guard (also sent by MCP).'})
+        parameters.append({'name': 'X-Inventory-Actor', 'in': 'header', 'required': False,
+                           'schema': {'type': 'string'},
+                           'description': 'mcp selects MCP audit and command semantics; absent or other values select web. '
+                                          'Deprecated agent aliases always select mcp. This is not authentication.'})
         responses = {
             str(status): {
                 'description': 'Success; a replay returns the original stored snapshot.',
@@ -92,12 +98,21 @@ def generate():
             }
             if op.request is IgnoredBody:
                 operation['description'] = 'The handler ignores the request body; it may be omitted.'
+        if op.mcp_request:
+            operation['requestBody']['content'][op.request_media]['schema'] = {
+                'anyOf': [ref(op.request), ref(op.mcp_request)]}
+            operation['x-inventory-request-by-actor'] = {'web': ref(op.request), 'mcp': ref(op.mcp_request)}
+            operation['description'] = ('One handler with compatible command shapes: X-Inventory-Actor: mcp '
+                                        'selects the MCP request schema and historical receipt semantics; otherwise web. '
+                                        'MCP requires operation_id and reason.')
+            if op.name == 'request_recognition':
+                operation['description'] += (' Browser recognition ignores the body and retries; MCP recognition '
+                                             'returns the existing task unless retry is requested.')
         if op.alias_of:
             operation['x-inventory-alias-of'] = {'path': openapi_path(op.alias_of), 'method': op.method.lower()}
-            operation['description'] = 'Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.'
-        if op.variant_of:
-            operation['x-inventory-agent-variant-of'] = {'path': openapi_path(op.variant_of), 'method': op.method.lower()}
-            operation['description'] = 'Dedicated legacy MCP operation with its own request/replay semantics; retained until migration step 11.'
+            operation['deprecated'] = True
+            operation['description'] = ('Compatibility forwarding alias retained for one version after migration step 11. '
+                                        'Uses the canonical handler with mcp actor, even if the actor header claims web.')
         paths.setdefault(openapi_path(op.path), {})[op.method.lower()] = operation
     return {
         'openapi': '3.1.0',
@@ -109,6 +124,8 @@ def generate():
                             'Historical response extensions remain compatible. '
                             'Domain validation, resource state and receipt replay determine acceptance. '
                             'Mutations require X-Inventory-Client: web; an Origin header, when supplied, must match the host. '
+                            'MCP additionally sends X-Inventory-Actor: mcp on every request. Actor is a caller-declared '
+                            'audit label, not a permission boundary. Deprecated agent aliases pin mcp for old clients. '
                             'Session cookie authentication may be disabled explicitly by the local NO_AUTH configuration. '
                             'HEAD and OPTIONS are Flask-generated protocol operations.'),
         },

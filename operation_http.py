@@ -1,11 +1,33 @@
 """Temporary HTTP adapter shared by the still-unmoved routes."""
-import re
+from functools import wraps
 
-from flask import current_app, has_request_context, jsonify, request
+from flask import current_app, g, has_request_context, jsonify, request
 
 from inventory.context import Context
+from inventory.errors import DomainError
 
 REPLAY_HEADER = 'X-Inventory-Replayed'
+ACTOR_HEADER = 'X-Inventory-Actor'
+
+
+def json_body():
+    """The established strict object parser used by receipted HTTP commands."""
+    value = request.get_json(silent=True)
+    if not isinstance(value, dict):
+        raise DomainError('invalid', '需要 JSON 对象')
+    return value
+
+
+def actor():
+    """Audit provenance, not authentication; legacy forwarding pins MCP identity.
+
+    The existing X-Inventory-Client: web mutation guard remains independent.
+    HTTP callers can claim web/mcp, never local cli/worker identities.
+    """
+    if not has_request_context():
+        return 'worker'
+    return getattr(g, 'inventory_actor', None) or (
+        'mcp' if request.headers.get(ACTOR_HEADER) == 'mcp' else 'web')
 
 
 def context():
@@ -13,9 +35,7 @@ def context():
     from inventory.batches.service import merge_attribute_history
     from inventory.recognition.service import enqueue_in_transaction
     # API routes run after app.protect has verified the session (or explicit NO_AUTH mode).
-    actor = ('worker' if not has_request_context() else
-             'mcp' if request.path.startswith('/api/agent/') else 'web')
-    return Context(app.db(), actor=actor, model=app.model_context.model,
+    return Context(app.db(), actor=actor(), model=app.model_context.model,
                    data_dir=app.model_context.data_dir, photo_exists=app.photo_exists,
                    photo_origin=app.photo_origin, require_user_photo=app.require_user_photo,
                    enqueue_recognition=lambda conn, item_id, retry=False: enqueue_in_transaction(
@@ -37,27 +57,30 @@ def response(result, status=None):
 
 
 def install_agent_routes(app):
-    """Give every inventory write an agent path, reusing the same handler.
+    """Retain legacy aliases for one version, forwarding to canonical handlers.
 
-    Dedicated agent commands take precedence (creation, selected-candidate
-    commit, recognition). Auth/session endpoints are shared, not inventory writes.
-    Run once after all API modules have registered their routes.
+    Old clients send only the web mutation guard. Pin their actor even if they
+    additionally claim web in the new header; forwarding must not weaken rules.
+    Run once after all API modules have registered their canonical routes.
     """
     methods = {'POST', 'PUT', 'PATCH', 'DELETE'}
 
-    def shape(path):
-        # Parameter names may differ between web and dedicated agent commands.
-        return re.sub(r'<([^<>:]+:)?[^<>]+>', lambda m: '<' + (m[1] or '') + '>', path)
+    def forward(view):
+        @wraps(view)
+        def legacy(**kwargs):
+            g.inventory_actor = 'mcp'
+            return view(**kwargs)
+        return legacy
 
-    existing = {(shape(rule.rule), method) for rule in app.url_map.iter_rules() for method in rule.methods}
     for rule in list(app.url_map.iter_rules()):
         if (not rule.rule.startswith('/api/') or rule.rule.startswith('/api/agent/')
                 or rule.rule in ('/api/login', '/api/logout')):
             continue
         target = '/api/agent/' + rule.rule[len('/api/'):]
-        missing = {method for method in rule.methods & methods if (shape(target), method) not in existing}
-        if missing:
+        retained = rule.methods & methods
+        if rule.rule == '/api/operations/<operation_id>':
+            retained = {'GET'}
+        if retained:
             app.add_url_rule(target, endpoint='agent.' + rule.endpoint,
-                             view_func=app.view_functions[rule.endpoint], methods=sorted(missing),
+                             view_func=forward(app.view_functions[rule.endpoint]), methods=sorted(retained),
                              defaults=rule.defaults)
-            existing.update((shape(target), method) for method in missing)

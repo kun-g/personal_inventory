@@ -9,9 +9,11 @@ from inventory.jobs import JobKind, JobResult, Retry
 from inventory.models.vision import complete_json, record_model_output
 from inventory.batches.prompt import PROMPT, PHOTO_PROMPT, NOTE_PROMPT, NOTE_REMINDER, SPLIT_FEEDBACK, grouping_prompt
 from inventory.operations import apply
+from inventory.values import identifier
 from inventory.items.completion import normalize_assessments
 from inventory.batches import service as batch_service
 from operation_http import context as operation_context, response as operation_response
+from operation_http import json_body
 
 NOTE_LIMIT = 1000
 NOTES_TOTAL_LIMIT = 3000
@@ -145,7 +147,10 @@ def install(app, validate_item, item_dict, now):
 
     @app.post('/api/batches')
     def create():
-        return operation_response(apply(operation_context(), batch_service.CollectBatch(request.get_json() or {})))
+        ctx = operation_context()
+        command = batch_service.AgentCollectBatch if ctx.actor == 'mcp' else batch_service.CollectBatch
+        payload = json_body() if ctx.actor == 'mcp' else request.get_json() or {}
+        return operation_response(apply(ctx, command(payload)))
 
     app.wake_batches = lambda: app.jobs.notify('batch')
 
@@ -163,7 +168,11 @@ def install(app, validate_item, item_dict, now):
 
     @app.post('/api/batches/<bid>/commit')
     def commit(bid):
-        return operation_response(apply(operation_context(), batch_service.CommitBatch(request.get_json() or {}, target=bid)))
+        ctx = operation_context()
+        command = batch_service.CommitCandidates if ctx.actor == 'mcp' else batch_service.CommitBatch
+        payload = json_body() if ctx.actor == 'mcp' else request.get_json() or {}
+        target = identifier(bid) if ctx.actor == 'mcp' else bid
+        return operation_response(apply(ctx, command(payload, target=target)))
 
     @app.get('/api/batches/<bid>/candidates/<cid>/duplicates')
     def duplicates(bid, cid):

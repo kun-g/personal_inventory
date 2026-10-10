@@ -2,8 +2,8 @@
 
 Aliases are expanded from this reviewed registry, never discovered from Flask:
 route coverage tests must fail when a new operation lacks a contract. Dedicated
-agent variants have their own request shape/status; generated aliases share the
-web shape and switch the audit actor through the existing HTTP adapter.
+MCP requests retain their historical command shapes and receipts on the same
+canonical handlers. Deprecated aliases pin the MCP actor for old clients.
 """
 from dataclasses import dataclass, replace
 
@@ -35,7 +35,7 @@ class Operation:
     response_media: tuple[str, ...] = ('application/json',)
     authenticated: bool = True
     alias_of: str | None = None
-    variant_of: str | None = None
+    mcp_request: type[BaseModel] | None = None
 
     @property
     def error_codes(self):
@@ -65,6 +65,8 @@ OPERATIONS = (
               errors=codes('not_found range_not_satisfiable'), statuses=(200, 206, 304),
               response_media=('image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/svg+xml', '*/*')),
     Operation('/api/openapi.json', 'GET', 'openapi', web.OpenAPIResult),
+    Operation('/api/operations/<operation_id>', 'GET', 'operation', common.OperationReceipt,
+              errors=codes('invalid not_found')),
     Operation('/api/meta', 'GET', 'meta', web.MetaResult),
     Operation('/api/session', 'GET', 'session', web.SessionResult, authenticated=False),
     Operation('/api/login', 'POST', 'login', common.OkResult, web.LoginRequest,
@@ -89,7 +91,8 @@ OPERATIONS = (
     Operation('/api/locations/<loc_id>/qr', 'GET', 'location_qr', web.QRResult,
               errors=codes('invalid not_found range_not_satisfiable'), statuses=(200, 206), response_media=('image/png',)),
     Operation('/api/items', 'GET', 'items', items.ItemsResult, errors=codes('invalid'), query=items.ItemQuery),
-    Operation('/api/items', 'POST', 'create_item', items.Item, items.CreateItem, ITEM, (201,)),
+    Operation('/api/items', 'POST', 'create_item', items.Item, items.CreateItem, ITEM, (201,),
+              mcp_request=items.AgentCreateItem),
     Operation('/api/items/<item_id>', 'GET', 'item', items.Item, errors=codes('invalid not_found')),
     Operation('/api/items/<item_id>', 'PUT', 'update_item', items.Item, items.UpdateItem, ITEM),
     Operation('/api/items/<item_id>/history', 'GET', 'item_history', common.HistoryResult),
@@ -105,17 +108,18 @@ OPERATIONS = (
     Operation('/api/photos/status', 'GET', 'photo_statuses', photos.PhotoStatuses),
     Operation('/api/photos/<photo_id>/retry', 'POST', 'retry_photo', photos.RetryPhotoResult),
     Operation('/api/items/<item_id>/recognition', 'POST', 'request_recognition', recognition.RecognitionResult,
-              errors=codes('invalid not_found'), statuses=(202,)),
+              errors=WRITE, statuses=(200, 202), mcp_request=recognition.RequestRecognition),
     Operation('/api/items/<item_id>/recognition', 'GET', 'recognition', recognition.RecognitionStatus),
     Operation('/api/batches', 'GET', 'batches', batches.BatchesResult),
     Operation('/api/batches/<bid>', 'GET', 'batch', batches.Batch, errors=codes('not_found')),
     Operation('/api/batches', 'POST', 'collect_batch', batches.Batch, batches.CollectBatch,
-              WRITE + codes('batch_notes_conflict'), (200, 201)),
+              WRITE + codes('batch_notes_conflict'), (200, 201), mcp_request=batches.AgentCollectBatch),
     Operation('/api/batches/<bid>', 'PUT', 'save_draft', batches.Batch, batches.SaveDraft, REVIEW),
     Operation('/api/batches/<bid>/retry', 'POST', 'retry_batch', batches.Batch,
               errors=codes('not_found invalid_state'), statuses=(202,)),
     Operation('/api/batches/<bid>/manual', 'POST', 'manual_batch', batches.Batch, errors=codes('not_found')),
-    Operation('/api/batches/<bid>/commit', 'POST', 'commit_batch', batches.Batch, batches.CommitBatch, REVIEW),
+    Operation('/api/batches/<bid>/commit', 'POST', 'commit_batch', batches.Batch, batches.CommitBatch, REVIEW,
+              mcp_request=batches.CommitCandidates),
     Operation('/api/batches/<bid>/feedback', 'POST', 'batch_feedback', batches.Batch,
               batches.GiveFeedback, REVIEW, (200, 202)),
     Operation('/api/batches/<bid>/regroup', 'POST', 'regroup_candidates', batches.Batch,
@@ -175,27 +179,11 @@ OPERATIONS = (
 )
 
 
-# These predate automatic aliases and intentionally differ from the web command.
-AGENT_VARIANTS = (
-    Operation('/api/agent/operations/<operation_id>', 'GET', 'agent_operation', common.OperationReceipt,
-              errors=codes('invalid not_found')),
-    Operation('/api/agent/items', 'POST', 'agent_create_item', items.Item, items.AgentCreateItem,
-              ITEM, (201,), variant_of='/api/items'),
-    Operation('/api/agent/batches', 'POST', 'agent_collect_batch', batches.Batch, batches.AgentCollectBatch,
-              WRITE + codes('batch_notes_conflict'), (200, 201), variant_of='/api/batches'),
-    Operation('/api/agent/batches/<batch_id>/commit', 'POST', 'agent_commit_candidates', batches.Batch,
-              batches.CommitCandidates, REVIEW, variant_of='/api/batches/<bid>/commit'),
-    Operation('/api/agent/items/<item_id>/recognition', 'POST', 'agent_request_recognition', recognition.RecognitionResult,
-              recognition.RequestRecognition, WRITE, (200, 202), variant_of='/api/items/<item_id>/recognition'),
-)
-
-
 def registry():
-    """Return every described operation, including explicit agent aliases."""
-    overridden = {(op.variant_of, op.method) for op in AGENT_VARIANTS}
+    """Return canonical operations and the one-version deprecated MCP aliases."""
     aliases = [replace(op, path='/api/agent/' + op.path.removeprefix('/api/'),
-                       name='agent_' + op.name, alias_of=op.path)
+                       name='agent_' + ('commit_candidates' if op.name == 'commit_batch' else op.name),
+                       alias_of=op.path, request=op.mcp_request or op.request, mcp_request=None)
                for op in OPERATIONS
-               if op.method != 'GET' and op.name not in ('login', 'logout')
-               and (op.path, op.method) not in overridden]
-    return (*OPERATIONS, *AGENT_VARIANTS, *aliases)
+               if (op.method != 'GET' and op.name not in ('login', 'logout')) or op.name == 'operation']
+    return (*OPERATIONS, *aliases)

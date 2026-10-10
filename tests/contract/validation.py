@@ -74,13 +74,17 @@ def validate_exchange(request, response, *, injected_errors=False, validate_erro
 
 def validate_request(op, request, label):
     definition = document()['paths'][openapi_path(op.path)][op.method.lower()]
-    if op.request is not IgnoredBody:
+    model = op.mcp_request if op.mcp_request and request.headers.get('X-Inventory-Actor') == 'mcp' else op.request
+    if model is not IgnoredBody:
         if op.request_media == 'multipart/form-data':
             payload = {**request.form.to_dict(), **{key: value.filename for key, value in request.files.items()}}
         else:
             payload = request.get_json(silent=True)
-        op.request.model_validate(payload)
+        model.model_validate(payload)
         validate(definition['requestBody']['content'][op.request_media]['schema'], payload, label + ' request')
+        if op.mcp_request:
+            actor = 'mcp' if model is op.mcp_request else 'web'
+            validate(definition['x-inventory-request-by-actor'][actor], payload, label + ' actor request')
     query = request.args.to_dict()
     op.query.model_validate(query)
     for parameter in definition['parameters']:
@@ -89,4 +93,5 @@ def validate_request(op, request, label):
         elif parameter['in'] == 'path':
             validate(parameter['schema'], request.view_args[parameter['name']], label + ' path')
         elif parameter['in'] == 'header':
-            validate(parameter['schema'], request.headers.get(parameter['name']), label + ' header')
+            if parameter.get('required') or parameter['name'] in request.headers:
+                validate(parameter['schema'], request.headers.get(parameter['name']), label + ' header')

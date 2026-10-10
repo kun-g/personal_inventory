@@ -313,7 +313,8 @@ def test_mcp_actions_lost_response_and_new_key(app, client, location):
         nonlocal lost
         response = backend.handle_request(request)
         if request.method == 'POST' and request.url.path.endswith('/actions') and not lost:
-            assert '/api/agent/consumables/' in request.url.path
+            assert '/api/consumables/' in request.url.path
+            assert request.headers['X-Inventory-Actor'] == 'mcp'
             assert response.status_code == 200
             lost = True
             response.read()

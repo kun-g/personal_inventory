@@ -17,7 +17,7 @@ class RecognitionResult(JobFailure):
     model: str
     created_at: str
     updated_at: str
-    # Dedicated agent responses and historic receipts predate this field.
+    # MCP command responses and historic receipts predate this field.
     job: JobReference | None = None
 
 

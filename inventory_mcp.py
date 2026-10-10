@@ -336,7 +336,7 @@ class InventoryClient:
         self.http_mode = http_mode
         self.http = httpx.Client(base_url=self.url, timeout=45, trust_env=False,
                                  follow_redirects=False, transport=transport,
-                                 headers={'X-Inventory-Client': 'web', 'Origin': self.url})
+                                 headers={'X-Inventory-Client': 'web', 'X-Inventory-Actor': 'mcp', 'Origin': self.url})
         self.authenticated = False
         # Requests mutate the shared cookie jar too. Use one lock for the entire
         # login/request/retry sequence and shutdown, including nested _request calls.
@@ -356,7 +356,10 @@ class InventoryClient:
     def _request(self, method, path, **kwargs):
         try:
             with self.http_lock:
-                return self.http.request(method, path, **kwargs)
+                # Neither tool arguments nor per-request headers can demote MCP.
+                headers = httpx.Headers(kwargs.pop('headers', None))
+                headers['X-Inventory-Actor'] = 'mcp'
+                return self.http.request(method, path, headers=headers, **kwargs)
         except httpx.HTTPError as exc:
             # Avoid reflecting URLs, photo bytes, passwords or cookies in tool errors.
             message = f'库存 HTTP 请求失败（{type(exc).__name__}）；相同参数可安全重试'
@@ -426,7 +429,7 @@ class InventoryClient:
         return str(uuid.uuid5(uuid.NAMESPACE_URL, hashlib.sha256(canonical.encode()).hexdigest()))
 
     def receipt(self, operation_id):
-        response = self.request('GET', f'/api/agent/operations/{operation_id}')
+        response = self.request('GET', f'/api/operations/{operation_id}')
         if response.status_code == 404:
             return None
         return {'operation_id': operation_id, 'result': self.check(response).json()['result'], 'replayed': True}
@@ -724,7 +727,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                        item_version=item_version, attribute_version=attribute_version,
                        quantity_mode=quantity_mode, photos=photos, choices=choices or {}, reason=reason_text(reason))
         def prepare(op):
-            return 'POST', f'/api/agent/batches/{batch_id}/merge', payload
+            return 'POST', f'/api/batches/{batch_id}/merge', payload
         return client.write('merge_candidate', [batch_id, payload], request_key, prepare)
 
     @tool(annotations=READ)
@@ -749,7 +752,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
         def prepare(op):
             current = client.json('GET', f'/api/items/{item_id}/attributes')
-            return 'POST', f'/api/agent/consumables/{item_id}/actions', {
+            return 'POST', f'/api/consumables/{item_id}/actions', {
                 **fields, 'operation_id': op, 'version': current['version']}
 
         return client.write('update_consumable', [item_id, fields], request_key, prepare)
@@ -834,7 +837,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 photo_id = await client.upload(photo, prepared.arguments.get('sha256'), origin=kind,
                                                decoded=prepared.decoded)
                 return await anyio.to_thread.run_sync(lambda: client.submit(op, 'POST',
-                    f'/api/agent/items/{item_id}/showcase/candidates', {**fields, 'photo_id': photo_id}), abandon_on_cancel=True)
+                    f'/api/items/{item_id}/showcase/candidates', {**fields, 'photo_id': photo_id}), abandon_on_cancel=True)
         except TimeoutError as error:
             raise transport_error('提交候选超时，可用相同参数重试', timeout=True) from None
 
@@ -848,14 +851,14 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         payload = dict(kind=kind, version=version, reason=reason_text(reason), confirmed_by_user=True,
                        photo_id=photo_id, candidate_id=candidate_id)
         return client.write('set_item_showcase', {'item_id': item_id, **payload}, request_key,
-                            lambda op: ('PUT', f'/api/agent/items/{item_id}/showcase', payload))
+                            lambda op: ('PUT', f'/api/items/{item_id}/showcase', payload))
 
     @tool(annotations=ADD, description='请求对物品的一张实拍重新抠图。后台失败不影响库存；不改变用户的当前选择。相同 request_key 重放原任务回执，要再次处理须换 request_key。用 get_showcase_candidates 查看最新状态。')
     def request_item_cutout(item_id: str, photo_id: str, reason: str = '重新抠图', request_key: str = '') -> dict:
         item_id = str(uuid.UUID(item_id))
         payload = dict(photo_id=photo_id, reason=reason_text(reason))
         return client.write('request_item_cutout', {'item_id': item_id, **payload}, request_key,
-                            lambda op: ('POST', f'/api/agent/items/{item_id}/showcase/retry', payload))
+                            lambda op: ('POST', f'/api/items/{item_id}/showcase/retry', payload))
 
     @tool(annotations=WRITE, description='只提供要修改的字段和原因；自动补齐其他字段与最新 version。' + RULES + RETRY)
 
@@ -869,7 +872,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         def prepare(op):
             item = client.item(item_id)
             fields = {k: item[k] for k in ITEM_FIELDS}
-            return 'PUT', f'/api/agent/items/{item_id}', {**fields, **changes, 'id': item_id,
+            return 'PUT', f'/api/items/{item_id}', {**fields, **changes, 'id': item_id,
                                                    'version': item['version'], 'reason': reason}
         return client.write('update_item', [item_id, changes, reason], request_key, prepare)
 
@@ -884,7 +887,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
             raise InventoryError('每条库存需要 1–8 张照片')
         payload = {'name': '待识别物品', 'quantity': None, 'precision': 'unknown', 'identity': 'pending',
                    **fields, 'location_id': str(uuid.UUID(location_id)), 'reason': reason_text(reason)}
-        return await client.write_photos('create_item', photos, payload, request_key, '/api/agent/items')
+        return await client.write_photos('create_item', photos, payload, request_key, '/api/items')
 
     @tool(annotations=ADD, description='核对指定候选入库；candidate_ids 只选本次要入库的条目；changes 可按候选 id 提供字段修正；用户明确确认同款另一件时，可用 separate_candidate_ids 允许复用已关联照片。' + RULES + RETRY)
     def commit_candidates(batch_id: str, candidate_ids: list[str], reason: str,
@@ -908,7 +911,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
             for row in candidates:
                 if row['selected']:
                     checked_fields({k: row[k] for k in ITEM_FIELDS}, identity_verified)
-            return 'POST', f'/api/agent/batches/{batch_id}/commit', {
+            return 'POST', f'/api/batches/{batch_id}/commit', {
                 'version': batch['version'], 'candidate_ids': candidate_ids, 'changes': changes, 'reason': reason,
                 **({'separate_candidate_ids': separate_candidate_ids} if separate_candidate_ids else {})}
         return client.write('commit_candidates', [batch_id, candidate_ids, changes, reason] +
@@ -922,7 +925,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         operation_id = client.operation_id('request_reorganize', args, request_key)
         batch = client.json('GET', f'/api/batches/{batch_id}')
         if not any(j['id'] == operation_id for j in batch['feedback']):
-            batch = client.json('POST', f'/api/agent/batches/{batch_id}/feedback', json={
+            batch = client.json('POST', f'/api/batches/{batch_id}/feedback', json={
                 'candidate_ids': candidate_ids, 'opinion': opinion, 'operation_id': operation_id,
                 'version': batch['version']})
         return {'operation_id': operation_id, 'result': batch}
@@ -932,7 +935,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         fields = {'name': name.strip(), 'code': code.strip().upper(),
                   'parent_id': str(uuid.UUID(parent_id)) if parent_id else None}
         op = client.operation_id('create_location', fields, request_key)
-        result = client.json('POST', '/api/agent/locations', json={**fields, 'id': op, 'operation_id': op,
+        result = client.json('POST', '/api/locations', json={**fields, 'id': op, 'operation_id': op,
                                                           'reason': reason_text('新建位置')})
         return {'operation_id': op, 'result': result}
 
@@ -942,7 +945,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         reason = reason_text(reason)
         def prepare(op):
             location = client.location(location_id)
-            return method, f'/api/agent/locations/{location_id}{suffix}', {
+            return method, f'/api/locations/{location_id}{suffix}', {
                 **fields, 'version': location['version'], 'reason': reason}
         result = client.write(tool_name, [location_id, fields, reason], request_key, prepare)
         return {**result, 'undo': {'tool': 'revert_change', 'arguments': {
@@ -968,7 +971,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         item_id = str(uuid.UUID(item_id))
         reason = reason_text(reason)
         result = client.write('start_recognition', [item_id, reason], request_key,
-                              lambda op: ('POST', f'/api/agent/items/{item_id}/recognition', {'reason': reason}))
+                              lambda op: ('POST', f'/api/items/{item_id}/recognition', {'reason': reason}))
         if result['replayed']:
             result['current_job'] = client.json('GET', f'/api/items/{item_id}/recognition')
         return result
@@ -985,14 +988,14 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         if photo_notes is not None:
             submitted_notes['photo_notes'] = photo_notes
         payload.update(submitted_notes)
-        result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/agent/batches')
+        result = await client.write_photos('collect_photos', photos, payload, request_key, '/api/batches')
         return {**result, 'submitted_notes': submitted_notes}
 
     @tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
     def lookup_book_isbn(item_id: str, isbn: str) -> dict:
         """按 ISBN 查询书目，查不到时识别已有封面/版权页照片，返回待核对候选及各来源结果。仅保存候选；请先向用户展示候选值、来源和不确定点，等待用户选定字段。"""
         item_id = str(uuid.UUID(item_id))
-        return client.json('POST', f'/api/agent/items/{item_id}/book-lookup', json={'isbn': isbn}, timeout=300)
+        return client.json('POST', f'/api/items/{item_id}/book-lookup', json={'isbn': isbn}, timeout=300)
 
     @tool(annotations=WRITE)
     def apply_book_candidate(item_id: str, lookup_id: str, candidate_index: int,
@@ -1003,7 +1006,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         reason = reason_text(reason)
         payload = {'lookup_id': lookup_id, 'candidate_index': candidate_index, 'fields': fields, 'reason': reason}
         return client.write('apply_book_candidate', [item_id, payload], request_key,
-                            lambda op: ('POST', f'/api/agent/items/{item_id}/book-lookup/apply', payload))
+                            lambda op: ('POST', f'/api/items/{item_id}/book-lookup/apply', payload))
 
     @tool(annotations=WRITE, description='提交一次位置巡检，或撤销该位置最近一次。lines 正好覆盖 get_location_audit 的应有物品，result 为 present 或 missing。每行可以带 usage：常用、偶尔、很少、没用过，不填表示这次跳过，不会清空已有频率，也不记录上次使用时间。频率和当前值不同时，走物品写入并留下 history。不在只记待查，不删除、不改实物状态、不改位置。周期由服务端决定，不要传间隔。extras 是多出来的：photos 为已上传实拍预览编号时才建档，没有照片只记待拍照。结果里的 idle_candidates 是本位置的闲置候选，只读，不要在这次调用里处置。每次新巡检或撤销使用新 request_key，重试复用原值。撤销时只传 revert_audit_id。新建物品若已被另行修改，或这次记下的频率之后又被改过，撤销会拒绝。同一个 request_key 换到另一个位置会冲突，不会返回旧回执。清单与当前位置不一致时返回 audit_stale，需重新读取计划。' + RETRY)
     def record_location_audit(location_id: str, reason: str, request_key: str, lines: list[dict] | None = None,
@@ -1016,13 +1019,13 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 raise InventoryError('撤销巡检时不要同时提交清单或多出的物品')
             revert_audit_id = str(uuid.UUID(revert_audit_id))
             return client.write('revert_location_audit', [location_id, revert_audit_id, reason], request_key,
-                                lambda op: ('POST', f'/api/agent/locations/{location_id}/audits/{revert_audit_id}/revert',
+                                lambda op: ('POST', f'/api/locations/{location_id}/audits/{revert_audit_id}/revert',
                                             {'reason': reason}))
         if lines is None:
             raise InventoryError('请提交本次应有物品的在位清单')
         payload = {'reason': reason, 'lines': lines, 'extras': extras or []}
         return client.write('record_location_audit', [location_id, payload], request_key,
-                            lambda op: ('POST', f'/api/agent/locations/{location_id}/audits', payload))
+                            lambda op: ('POST', f'/api/locations/{location_id}/audits', payload))
 
     @tool(annotations=WRITE, description='把一条待查归到指定位置，并关闭这件物品上仍开着的待查。一次完成。位置有变化时返回 history_id，用 revert_change 可以改回去。未定位不能作为归位处。新的归位用新 request_key，重试复用原值。超过 180 天的确认提示不会自动改状态。' + RETRY)
     def place_found_item(finding_id: int, location_id: str, reason: str, request_key: str) -> dict:
@@ -1033,7 +1036,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         reason = reason_text(reason)
         payload = {'location_id': location_id, 'reason': reason}
         return client.write('place_found_item', [finding_id, payload], request_key,
-                            lambda op: ('POST', f'/api/agent/audits/findings/{finding_id}/place', payload))
+                            lambda op: ('POST', f'/api/audits/findings/{finding_id}/place', payload))
 
     @tool(annotations=WRITE, description='对巡检小结里的一条闲置候选作出决定。action 只能是 keep（保留）、give（送人）、sell（卖掉）、discard（丢弃）。送人、卖掉、丢弃把 condition 写成 disposed，并在备注写一行「处置：去向」；保留不改状态，只写一行「复盘：日期 保留」。其他备注保留。必须先向用户确认这一件和这一个动作，不能因为出现在 idle_candidates 里就调用。备注或状态有变化时返回 history_id，撤销用 revert_change。同一天重复保留且备注和状态都没变时不写 history，history_id 为空。未满入库时间、频率不是很少或没用过、正在待查、已处理，或不在这个位置时会拒绝。新的决定用新 request_key。' + RETRY)
     def decide_idle_candidate(item_id: str, location_id: str,
@@ -1045,7 +1048,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         reason = reason_text(reason)
         payload = {'item_id': item_id, 'location_id': location_id, 'action': action, 'reason': reason}
         return client.write('decide_idle_candidate', payload, request_key,
-                            lambda op: ('POST', '/api/agent/audits/idle', payload))
+                            lambda op: ('POST', '/api/audits/idle', payload))
 
     @tool(annotations=READ)
     def get_completion(item_id: str) -> dict:
@@ -1078,7 +1081,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
         def prepare(op):
             current = client.json('GET', f'/api/items/{item_id}/attributes')
-            return 'PUT', f'/api/agent/items/{item_id}/attributes', {
+            return 'PUT', f'/api/items/{item_id}/attributes', {
                 'version': current['version'], 'reason': reason, 'document': document}
 
         return client.write('set_item_attributes', [item_id, document, reason], request_key, prepare)
@@ -1092,13 +1095,13 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
         if entity == 'candidate_merge':
             def prepare_merge(op):
                 record = client.json('GET', f'/api/candidate-merges/{item_id}')
-                return 'POST', f'/api/agent/candidate-merges/{item_id}/revert', {
+                return 'POST', f'/api/candidate-merges/{item_id}/revert', {
                     'version': record['version'], 'reason': reason}
             return client.write('revert_candidate_merge', [item_id, reason], request_key, prepare_merge)
         if entity == 'attributes':
             def prepare_attributes(op):
                 current = client.json('GET', f'/api/items/{item_id}/attributes')
-                return 'POST', f'/api/agent/items/{item_id}/attributes/revert', {
+                return 'POST', f'/api/items/{item_id}/attributes/revert', {
                     'history_id': history_id, 'version': current['version'], 'reason': reason}
             return client.write('revert_attributes', [item_id, history_id, reason], request_key, prepare_attributes)
         if entity == 'location':
@@ -1106,12 +1109,12 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 history = client.json('GET', f'/api/locations/{item_id}/history')
                 if not history:
                     raise InventoryError('位置没有变更历史')
-                return 'POST', f'/api/agent/locations/{item_id}/revert', {
+                return 'POST', f'/api/locations/{item_id}/revert', {
                     'history_id': history_id, 'version': history[0]['version'], 'reason': reason}
             return client.write('revert_location', [item_id, history_id, reason], request_key, prepare_location)
         def prepare(op):
             item = client.item(item_id)
-            return 'POST', f'/api/agent/items/{item_id}/revert', {'history_id': history_id,
+            return 'POST', f'/api/items/{item_id}/revert', {'history_id': history_id,
                                                          'version': item['version'], 'reason': reason}
         return client.write('revert_change', [item_id, history_id, reason], request_key, prepare)
 
@@ -1127,7 +1130,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
         def prepare(op):
             item = client.json('GET', f'/api/items/{item_id}')
-            return 'POST', f'/api/agent/items/{item_id}/move', dict(
+            return 'POST', f'/api/items/{item_id}/move', dict(
                 location_id=location_id, quantity=quantity, reason=reason, version=item['version'])
         return client.write('move_stock', [item_id, location_id, quantity, reason], request_key, prepare)
 

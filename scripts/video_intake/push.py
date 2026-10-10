@@ -3,8 +3,8 @@
 Run with the app's locked deps; talks only to the instance this checkout's .inventory.env points at:
   uv run --with-requirements requirements.lock.txt python scripts/video_intake/push.py VIDEO OUT_DIR
 
-Until #6 / the grouped-batch endpoint exist this uses existing APIs: upload frames, POST /api/agent/batches,
-POST /api/agent/batches/:id/manual (skips the local model's regrouping), then PUT /api/agent/batches/:id with
+Until #6 / the grouped-batch endpoint exist this uses existing APIs: upload frames, POST /api/batches,
+POST /api/batches/:id/manual (skips the local model's regrouping), then PUT /api/batches/:id with
 one candidate per segment. Batch and candidate ids are derived from the video + segment, so re-running
 updates the same unsaved candidates instead of duplicating them. A batch's photo set is fixed, so when
 re-picked frames change it, the unsaved candidates move to a new batch and leave the previous one.
@@ -164,18 +164,18 @@ def main():
                 continue
             # Photo set changed (re-picked frames): take our unsaved candidates out of the old batch.
             keep = [c for c in prior['candidates'] if c['saved'] or c['id'] not in ours]
-            client.json('PUT', f"/api/agent/batches/{prior['id']}", json={'version': prior['version'], 'candidates': keep})
+            client.json('PUT', f"/api/batches/{prior['id']}", json={'version': prior['version'], 'candidates': keep})
             bid = str(uuid.uuid5(ns, f"batch:{group[0]['segment']}-{group[-1]['segment']}:" + ','.join(photos)))
-        batch = client.json('POST', '/api/agent/batches', json={'id': bid, 'operation_id': bid, 'reason': '视频片段收集',
+        batch = client.json('POST', '/api/batches', json={'id': bid, 'operation_id': bid, 'reason': '视频片段收集',
             'photos': photos, 'location_id': group[0]['location_id']})
         bid = batch['id']  # the app returns an earlier batch with the same photo set
         if batch['status'] != 'ready':
-            batch = client.json('POST', f'/api/agent/batches/{bid}/manual')
+            batch = client.json('POST', f'/api/batches/{bid}/manual')
         saved = [c for c in batch['candidates'] if c['saved']]
         mine = [{'id': r['id'], **r['fields'], 'photos': r['photos'], 'location_id': r['location_id'], 'quantity': r['quantity'][0],
                  'precision': r['quantity'][1], 'condition': 'untested', 'identity': 'pending', 'selected': False}
                 for r in group if r['id'] not in {c['id'] for c in saved}]
-        batch = client.json('PUT', f'/api/agent/batches/{bid}', json={'version': batch['version'], 'candidates': saved + mine})
+        batch = client.json('PUT', f'/api/batches/{bid}', json={'version': batch['version'], 'candidates': saved + mine})
         report.append({'batch_id': bid, 'segments': [r['segment'] for r in group],
                        'candidates': {r['segment']: r['id'] for r in group}, 'photos': len(photos),
                        'location': group[0]['location_name']})

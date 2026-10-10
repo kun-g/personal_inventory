@@ -128,10 +128,9 @@ def test_agent_aliases_are_explicit_and_share_models():
     for op in operations:
         if op.alias_of:
             base = canonical[(op.alias_of, op.method)]
-            assert (op.request, op.result, op.error_codes) == (base.request, base.result, base.error_codes)
+            assert (op.request, op.result, op.error_codes) == (base.mcp_request or base.request, base.result, base.error_codes)
             assert document['paths'][openapi_path(op.path)][op.method.lower()]['x-inventory-alias-of']
-        if op.variant_of:
-            assert document['paths'][openapi_path(op.path)][op.method.lower()]['x-inventory-agent-variant-of']
+            assert document['paths'][openapi_path(op.path)][op.method.lower()]['deprecated'] is True
 
 
 def test_validator_rejects_wrong_response_types_and_missing_fields():

@@ -5,6 +5,24 @@ from concurrent.futures import ThreadPoolExecutor
 
 from test_app import H, app, client, location, payload, uid
 
+import pytest
+
+
+@pytest.fixture(autouse=True, params=['legacy', 'header'])
+def mcp_entrypoint(request, monkeypatch):
+    """Run the historical behavior suite through both compatible entry points."""
+    if request.param == 'header':
+        from flask.testing import FlaskClient
+        original = FlaskClient.open
+
+        def canonical(self, *args, **kwargs):
+            if args and isinstance(args[0], str) and args[0].startswith('/api/agent/'):
+                args = ('/api/' + args[0].removeprefix('/api/agent/'), *args[1:])
+                kwargs['headers'] = {**kwargs.get('headers', {}), 'X-Inventory-Actor': 'mcp'}
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(FlaskClient, 'open', canonical)
+
 
 def test_agent_create_and_legacy_reason(client, location):
     data = payload(client, location)
