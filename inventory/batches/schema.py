@@ -1,5 +1,7 @@
 """Collection, review, feedback and atomic candidate merge contracts."""
-from pydantic import JsonValue, RootModel
+from typing import Literal
+
+from pydantic import Field, JsonValue, RootModel
 from inventory.schema import WireModel, VersionRequest, OperationRequest
 from inventory.jobs.schema import JobFailure, JobReference
 from inventory.items.schema import ItemFields, Item, AttributeDocument
@@ -53,7 +55,7 @@ class GiveFeedback(OperationRequest):
 
 class RegroupCandidates(OperationRequest):
     version: int
-    action: str
+    action: Literal['merge', 'split']
     candidate_ids: list[str]
 
 
@@ -70,7 +72,7 @@ class MergeCandidate(VersionRequest):
     item_id: str
     item_version: int
     attribute_version: int
-    quantity_mode: str
+    quantity_mode: Literal['same_item', 'add_stock']
     photos: list[str]
     choices: dict[str, str] = {}
 
@@ -86,7 +88,7 @@ class Candidate(WireModel):
     id: str
     name: str
     location_id: str
-    quantity: float | None
+    quantity: float | str | None = Field(description='Read projection preserves legacy quantities, including stored text, just like Item; writes validate quantities separately.')
     precision: str
     unit: str
     category: str

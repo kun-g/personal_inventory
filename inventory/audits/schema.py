@@ -1,35 +1,49 @@
 """Location inspection plans, findings, decisions and receipts."""
-from pydantic import JsonValue
+from typing import Literal
+
+from pydantic import ConfigDict, Field, JsonValue
 from inventory.schema import WireModel, ReasonRequest
+from inventory.items.schema import UsageCode, UsageInput
+
+
+AuditResult = Literal['present', 'missing']
+IdleActionCode = Literal['keep', 'give', 'sell', 'discard']
+
+
+class AuditRequest(ReasonRequest):
+    model_config = ConfigDict(extra='forbid')
+    reason: str = Field(max_length=250)
 
 
 class AuditLine(WireModel):
+    model_config = ConfigDict(extra='forbid')
     item_id: str | int
-    result: str
-    note: str = ''
-    usage: str | None = None
+    result: AuditResult
+    note: str = Field(default='', max_length=500)
+    usage: UsageInput | None = Field(default=None, description='Omitted or null: preserve the current frequency. Chinese labels normalize to English codes.')
 
 
 class AuditExtra(WireModel):
-    name: str = ''
-    note: str = ''
+    model_config = ConfigDict(extra='forbid')
+    name: str = Field(default='', max_length=150)
+    note: str = Field(default='', max_length=500)
     photos: list[str] = []
     observation_id: JsonValue = None
 
 
-class RecordLocationAudit(ReasonRequest):
+class RecordLocationAudit(AuditRequest):
     lines: list[AuditLine]
     extras: list[AuditExtra] = []
 
 
-class PlaceFoundItem(ReasonRequest):
+class PlaceFoundItem(AuditRequest):
     location_id: str | int
 
 
-class DecideIdleCandidate(ReasonRequest):
+class DecideIdleCandidate(AuditRequest):
     item_id: str | int
     location_id: str | int
-    action: str
+    action: IdleActionCode
 
 
 class AuditWarning(WireModel):
@@ -38,14 +52,14 @@ class AuditWarning(WireModel):
 
 
 class IdleAction(WireModel):
-    action: str
+    action: IdleActionCode
     label: str
 
 
 class IdleCandidate(WireModel):
     item_id: str
     name: str
-    usage: str
+    usage: Literal['rare', 'unused']
     usage_label: str
     held_days: int
     created_at: str
@@ -105,7 +119,7 @@ class ExpectedItem(WireModel):
     identity: str
     condition: str
     photo_count: int
-    usage: str | None
+    usage: UsageCode | None
     usage_label: str | None
     open_missing: bool
 
@@ -172,9 +186,9 @@ class FindingsResult(WireModel):
 class RecordedLine(WireModel):
     item_id: str
     name: str
-    result: str
+    result: AuditResult
     note: str
-    usage: str | None
+    usage: UsageCode | None
     usage_label: str | None
     usage_changed: bool
     history_id: int | None
@@ -237,7 +251,7 @@ class IdleDecision(WireModel):
     item_id: str
     name: str
     location_id: str
-    action: str
+    action: IdleActionCode
     action_label: str
     condition: str
     notes: str

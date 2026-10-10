@@ -1,6 +1,7 @@
 """Shared wire models. These describe HTTP; they do not replace domain validation.
 
-Unknown fields remain accepted, as do historical receipt extensions. Deliberately
+Unknown fields remain accepted unless a domain request forbids them (audits),
+as do historical receipt extensions. Deliberately
 unconstrained JSON fields are called out where the existing service ignores or
 preserves them. Do not use model_dump() to rewrite a command or receipt.
 """

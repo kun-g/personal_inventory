@@ -190,7 +190,7 @@ AI 识别：可手动触发 `POST /api/items/<id>/recognition`，轮询 GET 获�
 
 ## 9. API 契约
 
-HTTP API 以 [OpenAPI 3.1 契约](api/openapi.json) 为可校验基线，覆盖当前全部 `/api/*` 操作的请求、响应、查询参数、认证、错误信封和错误码。登录后也可读取 `GET /api/openapi.json`；它提供仓库中的同一份文件。前端分支以该契约为准，不再维护另一张手写接口表。
+HTTP API 以 [OpenAPI 3.1 契约](api/openapi.json) 为可校验基线，覆盖当前全部 `/api/*` 操作及 `/photos/<name>` 文件服务的请求、响应、查询参数、认证、错误信封和错误码。登录后也可读取 `GET /api/openapi.json`；它提供仓库中的同一份文件。前端分支以该契约为准，不再维护另一张手写接口表。
 
 契约由各领域 `inventory/*/schema.py`、应用级 `web/schema.py` 和 `web/contracts.py` 登记表生成。更新方式、兼容边界和测试说明见 [API 契约维护](api/README.md)。第一版只描述现有行为，不替换生产校验，不改变数据库。
 

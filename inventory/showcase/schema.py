@@ -1,11 +1,13 @@
 """Showcase candidates, selection and processing snapshots."""
+from typing import Literal
+
 from pydantic import JsonValue, RootModel
 from inventory.schema import WireModel, ReasonRequest, VersionRequest, HistoryEntry
 from inventory.jobs.schema import JobFailure, JobReference
 
 
 class AddCandidate(ReasonRequest):
-    kind: str
+    kind: Literal['reference', 'generated']
     photo_id: str
     official_source: JsonValue = None
     source_url: JsonValue = None
@@ -17,7 +19,7 @@ class AddCandidate(ReasonRequest):
 
 class SelectShowcase(VersionRequest):
     confirmed_by_user: bool
-    kind: str
+    kind: Literal['reference', 'generated', 'cutout', 'original']
     # One is used depending on kind, the other is ignored.
     candidate_id: JsonValue = None
     photo_id: JsonValue = None

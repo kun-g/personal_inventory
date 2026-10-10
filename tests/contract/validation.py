@@ -27,16 +27,20 @@ def validate(schema, value, label):
 
 
 BY_ROUTE = {(op.path, op.method): op for op in registry()}
+# Only the application shell and Flask's static files are outside the contract.
+# Route completeness compares every method against this exact whitelist.
+EXCLUDED_ROUTES = {('/', 'GET'), ('/static/<path:filename>', 'GET')}
 
 
-def validate_exchange(request, response, *, injected_errors=False):
+def validate_exchange(request, response, *, injected_errors=False, validate_error_requests=False):
     """Called by the test-only Flask hook, including MCP WSGI/server traffic."""
-    if not request.path.startswith('/api/') or request.method == 'OPTIONS':
+    if request.method in ('HEAD', 'OPTIONS'):
         return None
     label = f'{request.method} {request.path} -> {response.status_code}'
-    op = BY_ROUTE.get((request.url_rule.rule, request.method)) if request.url_rule else None
-    if request.method == 'HEAD':
-        return None  # Body suppressed by the HTTP protocol, not a JSON result.
+    route = (request.url_rule.rule, request.method) if request.url_rule else None
+    if route in EXCLUDED_ROUTES:
+        return None
+    op = BY_ROUTE.get(route)
     if response.status_code >= 400:
         assert response.mimetype == 'application/json', label
         payload = response.get_json()
@@ -49,17 +53,27 @@ def validate_exchange(request, response, *, injected_errors=False):
             assert code == f'http_{response.status_code}', label
         if op and not injected_errors:
             assert code in op.error_codes or code.startswith('http_'), f'{label}: unlisted error {code}'
+        if op and validate_error_requests:
+            validate_request(op, request, label)
         return ('error', op.name if op else 'framework')
     if op is None:
         return None  # Separate registry coverage test checks the actual app map.
     definition = document()['paths'][openapi_path(op.path)][op.method.lower()]
     assert response.status_code in op.statuses, f'{label}: undocumented success status'
-    assert response.mimetype == op.response_media, label
-    if response.mimetype == 'application/json' and not response.direct_passthrough:
+    if response.status_code == 304:
+        return ('success', op.name)  # Conditional file responses have no body or MIME type.
+    assert response.mimetype in op.response_media or '*/*' in op.response_media, label
+    if 'application/json' in op.response_media and response.mimetype == 'application/json' and not response.direct_passthrough:
         payload = response.get_json()
         op.result.model_validate(payload)
-        schema = definition['responses'][str(response.status_code)]['content'][op.response_media]['schema']
+        schema = definition['responses'][str(response.status_code)]['content'][response.mimetype]['schema']
         validate(schema, payload, label)
+    validate_request(op, request, label)
+    return ('success', op.name)
+
+
+def validate_request(op, request, label):
+    definition = document()['paths'][openapi_path(op.path)][op.method.lower()]
     if op.request is not IgnoredBody:
         if op.request_media == 'multipart/form-data':
             payload = {**request.form.to_dict(), **{key: value.filename for key, value in request.files.items()}}
@@ -76,4 +90,3 @@ def validate_exchange(request, response, *, injected_errors=False):
             validate(parameter['schema'], request.view_args[parameter['name']], label + ' path')
         elif parameter['in'] == 'header':
             validate(parameter['schema'], request.headers.get(parameter['name']), label + ' header')
-    return ('success', op.name)

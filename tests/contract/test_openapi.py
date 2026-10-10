@@ -1,26 +1,42 @@
 """Registry completeness, generated-file freshness and raw wire validation."""
 import ast
+import io
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
+from PIL import Image
 
 from app import create_app
 from inventory.schema import ErrorEnvelope
 from web.contracts import registry
 from web.openapi import CONTRACT_PATH, generate, openapi_path, rendered
-from contract.validation import validate
+from contract.validation import EXCLUDED_ROUTES, validate
 
 
-def test_registry_matches_flask_routes_in_both_directions(tmp_path):
-    app = create_app(tmp_path, password='test', testing=True)
+def assert_registered_routes(app):
     actual = {(rule.rule, method) for rule in app.url_map.iter_rules()
-              if rule.rule.startswith('/api/') for method in rule.methods - {'HEAD', 'OPTIONS'}}
+              for method in rule.methods - {'HEAD', 'OPTIONS'}}
     entries = registry()
     described = {(op.path, op.method) for op in entries}
     assert len(described) == len(entries), 'Duplicate route contracts'
     assert len({op.name for op in entries}) == len(entries), 'Duplicate operationId'
-    assert actual == described, {'missing': actual - described, 'obsolete': described - actual}
+    assert EXCLUDED_ROUTES <= actual, 'Stale route exclusions'
+    assert not described & EXCLUDED_ROUTES, 'Registered routes cannot also be excluded'
+    assert actual - EXCLUDED_ROUTES == described, {
+        'missing': actual - EXCLUDED_ROUTES - described, 'obsolete': described - actual}
+
+
+def test_registry_matches_flask_routes_in_both_directions(tmp_path):
+    assert_registered_routes(create_app(tmp_path, password='test', testing=True))
+
+
+@pytest.mark.parametrize('path', ['/unregistered', '/api/unregistered', '/static-extra'])
+def test_registry_coverage_rejects_new_routes_even_outside_api(tmp_path, path):
+    app = create_app(tmp_path, password='test', testing=True)
+    app.add_url_rule(path, 'unregistered', lambda: 'unregistered')
+    with pytest.raises(AssertionError, match='missing'):
+        assert_registered_routes(app)
 
 
 def test_committed_contract_is_current():
@@ -40,6 +56,50 @@ def test_authenticated_endpoint_serves_exact_committed_bytes(tmp_path, monkeypat
     assert response.json == generate()
     assert response.headers['Cache-Control'] == 'no-store'
     assert client.head('/api/openapi.json').data == b''
+
+
+@pytest.mark.parametrize('format,media', [('JPEG', 'image/jpeg'), ('PNG', 'image/png'), ('WEBP', 'image/webp')])
+def test_photo_file_contract_covers_auth_media_placeholders_ranges_and_cache(tmp_path, monkeypatch, format, media):
+    monkeypatch.delenv('INVENTORY_NO_AUTH', raising=False)
+    app = create_app(tmp_path, password='test', testing=True)
+    client = app.test_client()
+    definition = generate()['paths']['/photos/{name}']['get']
+    assert definition['security'] == [{'sessionCookie': []}]
+    assert {'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/svg+xml'} <= set(
+        definition['responses']['200']['content'])
+    assert 'not_found' in definition['x-error-codes']
+    assert 'content' not in definition['responses']['304']
+    assert client.get('/photos/missing.jpg').status_code == 401
+    assert client.post('/api/login', json={'password': 'test'},
+                       headers={'X-Inventory-Client': 'web'}).status_code == 200
+    raw = io.BytesIO()
+    Image.new('RGB', (8, 8), 'green').save(raw, format=format)
+    upload = client.post('/api/photos', data={'photo': (io.BytesIO(raw.getvalue()), 'sample.' + format.lower())},
+                         headers={'X-Inventory-Client': 'web'})
+    assert upload.status_code == 200
+    preview = '/photos/' + upload.json['id']
+    placeholder = client.get(preview)
+    assert placeholder.mimetype == 'image/svg+xml' and b'<svg' in placeholder.data
+    original = '/photos/' + upload.json['original']
+    full = client.get(original)
+    assert full.mimetype == media and full.data == raw.getvalue()
+    partial = client.get(original, headers={'Range': 'bytes=0-2'})
+    assert partial.status_code == 206 and partial.data == raw.getvalue()[:3]
+    assert client.get(original, headers={'If-None-Match': full.headers['ETag']}).status_code == 304
+    invalid_range = client.get(original, headers={'Range': 'bytes=999999-'})
+    assert invalid_range.status_code == 416 and invalid_range.json['code'] == 'range_not_satisfiable'
+    assert app.run_photo_job()
+    ready = client.get(preview)
+    assert ready.mimetype == 'image/jpeg' and ready.data.startswith(b'\xff\xd8\xff')
+    assert client.get('/photos/missing.jpg').json['code'] == 'not_found'
+
+
+def test_masked_attribute_fields_describe_read_and_write_semantics():
+    from inventory.items.schema import AttributeFact, AttributeGap, AttributeQuery, ParameterSchema
+    for model, field in ((AttributeFact, 'value'), (AttributeFact, 'evidence'), (AttributeGap, 'mask'),
+                         (ParameterSchema, 'mask'), (AttributeQuery, 'reveal')):
+        description = model.model_json_schema()['properties'][field]['description']
+        assert all(term in description for term in ('last four', 'reveal=1', 'preserves the stored originals'))
 
 
 def test_every_component_is_valid_json_schema_and_references_resolve():

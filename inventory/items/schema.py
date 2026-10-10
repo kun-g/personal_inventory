@@ -6,18 +6,28 @@ from inventory.schema import WireModel, ReasonRequest, VersionRequest
 from inventory.jobs.schema import JobFailure
 
 
+# Mirrored from service.USAGE_CODES; contract tests check all codes and labels.
+UsageCode = Literal['often', 'sometimes', 'rare', 'unused']
+UsageInput = Literal['often', 'sometimes', 'rare', 'unused', '常用', '偶尔', '很少', '没用过']
+
+MASK_DESCRIPTION = ('For parameters marked mask, value and evidence show only the last four characters '
+                    '(shorter strings are unchanged) by default. GET reveal=1 returns the original. '
+                    'Writing back the unchanged masked value and evidence preserves the stored originals; '
+                    'other values containing masking bullets are rejected.')
+
+
 class ItemFields(WireModel):
-    name: str = ''
+    name: str = Field(default='', max_length=150, description='Trimmed; blank becomes 待识别物品.')
     location_id: str | int
-    quantity: JsonValue = Field(default=None, description='Numeric strings accepted; ignored when precision is unknown.')
-    precision: Literal['exact', 'estimate', 'unknown'] = 'unknown'
-    unit: str = '件'
-    category: str = ''
-    model: str = ''
+    quantity: JsonValue = Field(default=None, description='When precision is unknown, any supplied JSON is ignored and quantity is stored/returned as null. Otherwise a finite non-negative number or numeric string up to 1e9 is required; booleans are rejected.')
+    precision: Literal['exact', 'estimate', 'unknown'] = Field(default='unknown', description='unknown normalizes quantity to null, regardless of the supplied quantity.')
+    unit: str = Field(default='件', max_length=20, description='Must remain nonempty after trimming.')
+    category: str = Field(default='', max_length=80)
+    model: str = Field(default='', max_length=150)
     condition: Literal['untested', 'usable', 'broken', 'disposed', 'incoming'] = 'untested'
     identity: Literal['pending', 'confirmed'] = 'pending'
-    notes: str = ''
-    photos: list[str] = []
+    notes: str = Field(default='', max_length=5000)
+    photos: list[str] = Field(default=[], max_length=8, description='Uploaded user photos only; creation needs at least one, editing may remove all.')
 
 
 class CreateItem(ItemFields):
@@ -33,7 +43,8 @@ class AgentCreateItem(CreateItem):
 
 class UpdateItem(ItemFields, VersionRequest):
     id: str | int
-    usage_frequency: str | None = None
+    usage_frequency: UsageInput | None = Field(default_factory=lambda: None,
+                                              description='Omitted: preserve the current frequency; null: clear it. Chinese labels normalize to the corresponding English code.')
 
 
 class Item(WireModel):
@@ -49,7 +60,7 @@ class Item(WireModel):
     identity: str
     notes: str
     photos: list[str]
-    usage_frequency: str | None = None
+    usage_frequency: UsageCode | None = None
     source: str | None
     created_at: str
     updated_at: str
@@ -68,7 +79,7 @@ class ItemQuery(WireModel):
 
 
 class AttributeQuery(WireModel):
-    reveal: str = ''
+    reveal: str = Field(default='', description=MASK_DESCRIPTION + ' Query values 1, true and yes reveal originals (case-insensitive, surrounding whitespace ignored); other values keep masking.')
 
 
 class AttributeSearchQuery(ItemQuery, AttributeQuery):
@@ -87,10 +98,10 @@ class StockMoved(WireModel):
 
 
 class AttributeFact(WireModel):
-    value: str
+    value: str = Field(description=MASK_DESCRIPTION)
     source: str
     confidence: str
-    evidence: str = ''
+    evidence: str = Field(default='', description=MASK_DESCRIPTION)
 
 
 class AttributeDocument(WireModel):
@@ -108,7 +119,7 @@ class AttributeGap(WireModel):
     label: str
     capture: str
     identity: bool
-    mask: bool
+    mask: bool = Field(description=MASK_DESCRIPTION)
 
 
 class AttributeGaps(WireModel):
@@ -171,7 +182,7 @@ class ParameterSchema(WireModel):
     required: bool
     capture: str
     identity: bool
-    mask: bool
+    mask: bool = Field(description=MASK_DESCRIPTION)
 
 
 class CategoryAttributeSchema(WireModel):
@@ -227,7 +238,7 @@ class ApplyBookCandidate(ReasonRequest):
 
 class ConsumableQuery(WireModel):
     days: str = '30'
-    filter: str = 'attention'
+    filter: Literal['attention', 'all', 'restock', 'expiry', 'moisture'] = 'attention'
 
 
 class ConsumableAction(VersionRequest):

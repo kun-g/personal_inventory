@@ -56,8 +56,10 @@ def generate():
                 'description': 'Success; a replay returns the original stored snapshot.',
                 'headers': {'X-Inventory-Replayed': {'description': 'Present with value true on an operation receipt replay.',
                                                     'schema': {'type': 'string', 'const': 'true'}}},
-                'content': {op.response_media: {'schema': ref(op.result)}},
+                'content': {media: {'schema': ref(op.result)} for media in op.response_media},
             } for status in op.statuses}
+        if 304 in op.statuses:
+            responses['304'] = {'description': 'Not modified; conditional file response without a body.'}
         errors_by_status = {}
         for code in op.error_codes:
             status, retry = ERRORS[code]
@@ -77,7 +79,7 @@ def generate():
         operation = {
             'operationId': op.name,
             'summary': op.name.replace('_', ' '),
-            'tags': [op.path.split('/')[3] if op.path.startswith('/api/agent/') else op.path.split('/')[2]],
+            'tags': [op.path.removeprefix('/api/agent').removeprefix('/api').split('/')[1]],
             'security': [{'sessionCookie': []}] if op.authenticated else [],
             'parameters': parameters,
             'responses': responses,
@@ -103,7 +105,8 @@ def generate():
             'title': '有物 Personal Inventory API',
             'version': '1.0.0',
             'description': ('Current HTTP behavior, described without adding runtime validation. '
-                            'Unknown request fields and historical response extensions remain compatible. '
+                            'Unknown request fields remain compatible except in audit request bodies, which reject extra fields, including nested lines and extras. '
+                            'Historical response extensions remain compatible. '
                             'Domain validation, resource state and receipt replay determine acceptance. '
                             'Mutations require X-Inventory-Client: web; an Origin header, when supplied, must match the host. '
                             'Session cookie authentication may be disabled explicitly by the local NO_AUTH configuration. '

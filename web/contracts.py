@@ -32,7 +32,7 @@ class Operation:
     statuses: tuple[int, ...] = (200,)
     query: type[BaseModel] = common.EmptyRequest
     request_media: str = 'application/json'
-    response_media: str = 'application/json'
+    response_media: tuple[str, ...] = ('application/json',)
     authenticated: bool = True
     alias_of: str | None = None
     variant_of: str | None = None
@@ -61,6 +61,9 @@ AUDIT = WRITE + codes('audit_invalid audit_not_auditable')
 
 # One entry per method (HEAD/OPTIONS are Flask's automatic protocol support).
 OPERATIONS = (
+    Operation('/photos/<name>', 'GET', 'photo_file', photos.PhotoFile,
+              errors=codes('not_found range_not_satisfiable'), statuses=(200, 206, 304),
+              response_media=('image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/svg+xml', '*/*')),
     Operation('/api/openapi.json', 'GET', 'openapi', web.OpenAPIResult),
     Operation('/api/meta', 'GET', 'meta', web.MetaResult),
     Operation('/api/session', 'GET', 'session', web.SessionResult, authenticated=False),
@@ -76,15 +79,15 @@ OPERATIONS = (
     Operation('/api/locations/<loc_id>', 'PUT', 'update_location', locations.LocationChanged,
               locations.UpdateLocation, LOCATION),
     Operation('/api/locations/<loc_id>', 'DELETE', 'delete_location', locations.LocationDeleted,
-              common.VersionRequest, LOCATION + codes('location_not_empty')),
+              locations.LocationVersionRequest, LOCATION + codes('location_not_empty')),
     Operation('/api/locations/<loc_id>/archive', 'POST', 'archive_location', locations.LocationChanged,
               locations.ArchiveLocation, LOCATION),
     Operation('/api/locations/<loc_id>/revert', 'POST', 'revert_location', locations.LocationChanged,
-              common.RevertRequest, LOCATION + codes('location_deleted')),
+              locations.RevertLocation, LOCATION + codes('location_deleted')),
     Operation('/api/locations/<loc_id>/history', 'GET', 'location_history', locations.LocationHistory,
               errors=codes('invalid')),
     Operation('/api/locations/<loc_id>/qr', 'GET', 'location_qr', web.QRResult,
-              errors=codes('invalid not_found range_not_satisfiable'), statuses=(200, 206), response_media='image/png'),
+              errors=codes('invalid not_found range_not_satisfiable'), statuses=(200, 206), response_media=('image/png',)),
     Operation('/api/items', 'GET', 'items', items.ItemsResult, errors=codes('invalid'), query=items.ItemQuery),
     Operation('/api/items', 'POST', 'create_item', items.Item, items.CreateItem, ITEM, (201,)),
     Operation('/api/items/<item_id>', 'GET', 'item', items.Item, errors=codes('invalid not_found')),
@@ -162,7 +165,7 @@ OPERATIONS = (
     Operation('/api/locations/<loc_id>/audits', 'POST', 'record_audit', audits.AuditRecorded,
               audits.RecordLocationAudit, AUDIT + codes('audit_stale audit_observation_used location_missing id_taken version_conflict'), (200, 201)),
     Operation('/api/locations/<loc_id>/audits/<audit_id>/revert', 'POST', 'revert_audit', audits.AuditReverted,
-              common.ReasonRequest, AUDIT + codes('audit_not_latest audit_revert_conflict location_missing version_conflict')),
+              audits.AuditRequest, AUDIT + codes('audit_not_latest audit_revert_conflict location_missing version_conflict')),
     Operation('/api/audits/due', 'GET', 'audits_due', audits.DueLocations),
     Operation('/api/audits/findings', 'GET', 'audit_findings', audits.FindingsResult),
     Operation('/api/audits/findings/<int:finding_id>/place', 'POST', 'place_found_item', audits.FoundItemPlaced,

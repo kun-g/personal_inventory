@@ -1,6 +1,8 @@
 # API 契约
 
-[openapi.json](openapi.json) 是当前 API 的 OpenAPI 3.1 描述；登录后的 `GET /api/openapi.json` 返回相同字节。覆盖全部 `/api/*` 方法，排除 Flask 自动生成的 HEAD / OPTIONS，以及页面、静态资源和 `/photos/*` 文件服务。位置二维码的 PNG、照片的 multipart 上传仍在契约中。
+[openapi.json](openapi.json) 是当前 HTTP API 的 OpenAPI 3.1 描述；登录后的 `GET /api/openapi.json` 返回相同字节。覆盖全部 103 个 `/api/*` 操作及需要登录的 `GET /photos/<name>` 文件服务，共 104 个操作。位置二维码 PNG、照片 multipart 上传、照片原图/预览/抠图和处理中的 SVG 占位图均在契约中。照片文件按文件名决定媒体类型，列出 JPEG、PNG、WebP、HEIC、SVG，并用 `*/*` 保留文件服务既有的其他类型；包括 Range 的 206/416、条件请求的无正文 304、未登录 401 和不存在 404。
+
+路由检查遍历全部 Flask 路由。只把页面 `GET /` 和 Flask 静态文件 `GET /static/<path:filename>` 列在测试的 `EXCLUDED_ROUTES` 白名单中，因为它们交付应用界面资源；Flask 自动支持的 HEAD / OPTIONS 按协议处理。任何其他未登记路由（无论是否以 `/api/` 开头）或失效的白名单项都会让测试失败。
 
 ## 更新
 
@@ -16,13 +18,17 @@
 node --test tests/*.test.cjs
 ```
 
-生成器只导入模型和登记表，不启动应用、访问库存、初始化数据库或启动任务。使用锁文件已有的 Pydantic 2.14.0 和 jsonschema 4.26.0，无新增依赖。
+生成器只导入模型和登记表，不启动应用、访问库存、初始化数据库或启动任务。使用锁文件已有的 Pydantic 2.14.0 和 jsonschema 4.26.0；分别在 `requirements.in` 和 `requirements-dev.in` 显式声明直接依赖，锁定版本不变。
 
 ## 第一版兼容边界
 
 模型用于文档与测试；生产请求仍由原有领域服务处理。不得将 `model_dump()` 的默认值写回命令、用于幂等哈希或替换历史回执。收紧字段校验是后续行为变更，需要独立评审和可见的契约 diff。
 
-请求保留未知字段、数字字符串数量、可省略字段与现有宽松分支：例如未知精度时忽略 quantity、无正文操作忽略请求体、已入库候选沿用保存的快照。schema 描述字段形状；资源存在、版本、照片来源、数量关系等状态规则继续由服务校验，失败返回登记的错误信封。模型的默认值用于说明与验证，不改变 HTTP 行为。
+请求按既有行为保留未知字段，巡检写入是例外：顶层及嵌套 lines / extras 均禁止额外字段，与服务的 audit_invalid 一致。数字字符串数量、可省略字段与现有宽松分支继续接受：例如未知精度时忽略任意 quantity 并存储/返回 null，无正文操作忽略请求体，已入库候选沿用保存的快照。schema 描述字段形状；资源存在、版本、照片来源、数量关系等状态规则继续由服务校验，失败返回登记的错误信封。模型的默认值用于说明与验证，不改变 HTTP 行为。
+
+物品文本上限为 name/model 150、unit 20、category 80、notes 5000 字符，照片最多 8 张。位置版本必须为正整数，不接受 true、数字字符串或 1.0；其他仍使用宽松比较的入口保留原语义。物品 usage_frequency 和位置局部编辑字段不声明替换默认值：省略保持原值，usage_frequency 显式 null 才清空。使用频率接受英文编码与中文标签，输出归一化英文编码；巡检 usage 的省略/null 均保持原值。
+
+标记 mask 的属性 value / evidence 默认仅展示末 4 位，较短字符串保持不变；GET `reveal=1` 返回原文（也兼容去空白、不区分大小写的 true/yes）。把原样打码的 value / evidence 写回时，保留库中原文；任意改造的打码圆点内容会被拒绝。这些规则也写入对应字段的 description。
 
 响应保留扩展字段、旧回执缺少的新任务引用、旧书目快照缺少的 message，以及 SQLite 读投影可能返回的历史异常数量文本。历史快照与任意模型输出等开放 JSON 部分在模型旁注明；这不表示写入口接受异常数据。
 
@@ -34,7 +40,7 @@ node --test tests/*.test.cjs
 
 ## 测试样本
 
-`tests/contract/` 检查 Flask API 路由与登记表双向一致、operationId 唯一、schema 引用、提交文件新鲜度和登录保护。`tests/conftest.py` 的测试钩子校验全套测试实际产生的 API 响应，并校验成功请求的正文与查询参数；错误场景的无效请求以错误信封为契约。它同时覆盖 Flask test client、MCP 的 WSGITransport 和临时 HTTP 服务。
+`tests/contract/` 检查全部 Flask 路由与登记表/明确白名单双向一致、operationId 唯一、schema 引用、提交文件新鲜度和登录保护。`tests/conftest.py` 的测试钩子校验全套测试实际产生的 API 和照片文件响应，并校验成功请求的正文与查询参数；错误场景的无效请求以错误信封为契约。已知结构合法的 4xx 样本可用 `api_contract['validate_error_requests'] = True` 同时校验请求，本轮覆盖了版本过期写入。它同时覆盖 Flask test client、MCP 的 WSGITransport 和临时 HTTP 服务。
 
 校验同时使用 Pydantic 模型与原始 JSON Schema，避免 Pydantic 类型转换掩盖线上 JSON 类型差异。错误信封单元测试明确声明人为注入任意异常，此时仍校验信封、状态和 retry，不将伪造错误计入被替换路由的错误码集合。
 
