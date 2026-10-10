@@ -155,7 +155,11 @@ def test_streamable_http_end_to_end(inventory, tmp_path, host):
                     assert denied.status_code == status, denied.text
                 async with httpx.AsyncClient(trust_env=False) as unauthenticated:
                     for method in ('GET', 'POST', 'DELETE'):
-                        assert (await unauthenticated.request(method, endpoint)).status_code == 401
+                        rejected = await unauthenticated.request(method, endpoint)
+                        assert rejected.status_code == 401
+                        assert rejected.json() == {'error': '需要有效的 MCP bearer token',
+                            'code': 'auth_required', 'retry': 'never', 'details': {}}
+                        assert rejected.headers['WWW-Authenticate'] == 'Bearer'
                 locations = await session.call_tool('list_locations', {})
                 assert len(locations.content) == 3  # Rejected POSTs did not write.
                 temporary = await call(session, 'create_location', name='HTTP 空位置', code='EMPTY')
@@ -364,6 +368,8 @@ def test_http_photo_policy_and_request_body_limit(inventory, tmp_path):
                                                content=chunks() if chunked else oversized)
                     assert response.status_code == 413
                     assert '32 MiB' in response.json()['error'] and '分批' in response.json()['error']
+                    assert response.json()['code'] == 'payload_too_large'
+                    assert response.json()['retry'] == 'never' and response.json()['details'] == {}
                 assert len((await session.call_tool('list_locations', {})).content) == 3
                 assert len((await session.call_tool('search_items', {})).content) == 1
 

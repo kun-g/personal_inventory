@@ -1,7 +1,8 @@
 """Attribute HTTP adapter; pure rules are re-exported for existing callers."""
 import json
 
-from flask import abort, jsonify, request
+from flask import jsonify, request
+from inventory.errors import DomainError
 from inventory.items.attributes import RevertAttributes, SetAttributes
 from inventory.operations import apply
 from operation_http import context as operation_context, response as operation_response
@@ -35,7 +36,7 @@ def install(app, body, identifier, now=None):
             'SELECT id, name, model, category, location_id, condition, identity FROM items WHERE id=?',
             (item_id,)).fetchone()
         if not row:
-            abort(404, '物品不存在')
+            raise DomainError('not_found', '物品不存在')
         return row
 
     def history_rows(conn, item_id, *, reveal):
@@ -88,9 +89,9 @@ def install(app, body, identifier, now=None):
         parameter = request.args.get('parameter', '').strip()
         value = request.args.get('value', '').strip()
         if bool(parameter) != bool(value):
-            abort(400, '参数筛选需要同时给出 parameter 和 value')
+            raise DomainError('invalid', '参数筛选需要同时给出 parameter 和 value')
         if not capability and not category and not parameter:
-            abort(400, '请至少给出能力、分类或参数')
+            raise DomainError('invalid', '请至少给出能力、分类或参数')
         reveal = reveal_requested()
         matches_found = []
         conn = app.db()

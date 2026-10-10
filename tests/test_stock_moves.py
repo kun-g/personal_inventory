@@ -165,8 +165,10 @@ def test_late_move_failure_rolls_back_target_source_history_and_receipt(app, cli
         original(*args, **kwargs)
         raise RuntimeError('failure after both item writes')
     monkeypatch.setattr(items, 'change_stock_quantity', fail)
-    with pytest.raises(RuntimeError):
-        move(client, item, dest, 1)
+    response = move(client, item, dest, 1)
+    assert response.status_code == 500
+    assert response.json == {'error': '服务暂时出错，请重试', 'code': 'internal',
+                             'retry': 'same', 'details': {}}
     assert snapshot(app) == before
 
 

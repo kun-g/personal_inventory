@@ -387,8 +387,8 @@ def test_apply_continues_only_after_record_failures_and_returns_nonzero(inventor
                 with conn:
                     conn.execute("UPDATE items SET category='人工分类',version=version+1 WHERE id=?", (ids[1],))
             elif failure == 'not_found':
-                from werkzeug.exceptions import NotFound
-                raise NotFound('record no longer exists')
+                from inventory.errors import DomainError
+                raise DomainError('not_found', 'record no longer exists')
             elif failure != 'history':
                 raise {'locked': sqlite3.OperationalError('database is locked'),
                        'readonly': PermissionError('read-only file'),

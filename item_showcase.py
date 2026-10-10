@@ -1,9 +1,10 @@
 """Additive item showcase API: immutable provenance, explicit selection and receipts."""
 import json
 
-from flask import abort, jsonify
+from flask import jsonify
 
 from app import identifier, text
+from inventory.errors import DomainError
 from inventory.operations import apply
 from inventory.showcase import service
 from operation_http import context, response
@@ -18,7 +19,7 @@ def install(app, body, now):
     def item(item_id):
         row = app.db().execute('SELECT * FROM items WHERE id=?', (identifier(item_id),)).fetchone()
         if row is None:
-            abort(404, '物品不存在')
+            raise DomainError('not_found', '物品不存在')
         return {**dict(row), 'photos': json.loads(row['photos'])}
 
     def photo_state(photo_id):
