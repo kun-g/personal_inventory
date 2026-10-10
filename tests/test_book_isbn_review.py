@@ -13,7 +13,7 @@ import pytest
 import book_lookup
 from inventory.context import Context
 from inventory.errors import DomainError
-from inventory.items.books import ApplyBookCandidate, SaveBookLookup
+from inventory.items.books import ApplyBookCandidate, SaveBookLookup, INACTIVE_LOOKUPS_PER_BOOK
 from inventory.operations import apply
 from test_app import app, client, location, H, uid
 from test_book_isbn import ISBN, acceptance, book, fact, gb_data, lookup, ol_data, photo_doc
@@ -280,12 +280,11 @@ def test_unicode_isbn_in_photo_matches_input(app, client, location, monkeypatch)
 
 
 def test_failed_lookup_retention_keeps_newest_twenty_without_altering_attributes(app, client, location):
-    from inventory.items.books import FAILED_LOOKUPS_PER_BOOK
     item = book(client, location)
     results = []
     with app.app_context():
         ctx = Context(app.db())
-        for _ in range(FAILED_LOOKUPS_PER_BOOK + 2):
+        for _ in range(INACTIVE_LOOKUPS_PER_BOOK + 2):
             results.append(apply(ctx, SaveBookLookup({'operation_id': uid(), 'isbn': ISBN,
                 'item_version': 1, 'attribute_version': 0,
                 'result': {'status': 'not_found', 'candidates': [], 'attempts': []}}, target=item['id'])))
@@ -293,7 +292,7 @@ def test_failed_lookup_retention_keeps_newest_twenty_without_altering_attributes
             'result': {'status': 'not_found', 'candidates': [], 'attempts': []}}, target=item['id'])
         apply(ctx, command)
         assert apply(ctx, command).replayed
-        assert app.db().execute('SELECT COUNT(*) FROM book_lookups').fetchone()[0] == FAILED_LOOKUPS_PER_BOOK
+        assert app.db().execute('SELECT COUNT(*) FROM book_lookups').fetchone()[0] == INACTIVE_LOOKUPS_PER_BOOK
         assert app.db().execute('SELECT COUNT(*) FROM item_attributes').fetchone()[0] == 0
     assert client.get(f'/api/items/{item["id"]}/book-lookup/{results[0]["id"]}').status_code == 404
     assert client.get(f'/api/items/{item["id"]}/book-lookup/{results[-1]["id"]}').status_code == 200
@@ -319,6 +318,91 @@ def test_ready_candidate_survives_failed_retries_and_can_still_be_confirmed(app,
     assert accepted.status_code == 200
     assert accepted.json['version'] == 1
     assert accepted.json['document'] == ready['candidates'][0]['document']
+
+
+@pytest.mark.parametrize('edit', ['item', 'attributes'])
+def test_stale_ready_retention_preserves_all_current_candidates_and_other_books(
+        app, client, location, monkeypatch, edit):
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: ol_data())
+    # Equal timestamps must retain the newest inserted inactive rows deterministically.
+    monkeypatch.setattr('inventory.items.books.now', lambda: '2026-10-10T00:00:00+00:00')
+    item, other = book(client, location), book(client, location)
+    other_candidate = lookup(client, other).json
+    old = [lookup(client, item).json for _ in range(INACTIVE_LOOKUPS_PER_BOOK + 3)]
+    assert all(result['status'] == 'ready' for result in old)
+    with app.app_context():
+        assert app.db().execute('SELECT COUNT(*) FROM book_lookups WHERE item_id=?',
+                                (item['id'],)).fetchone()[0] == len(old)
+    if edit == 'item':
+        changed = client.put('/api/items/' + item['id'], headers=H, json={
+            **item, 'operation_id': uid(), 'version': item['version'], 'reason': '改名', 'name': '新书名'})
+    else:
+        changed = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
+            'operation_id': uid(), 'version': 0, 'reason': '核对版次',
+            'document': {'capabilities': [], 'parameters': {'edition': fact('第1版', 'user', 'confirmed')}}})
+    assert changed.status_code == 200
+    current = [lookup(client, item).json for _ in range(INACTIVE_LOOKUPS_PER_BOOK + 3)]
+    with app.app_context():
+        ids = {row[0] for row in app.db().execute('SELECT id FROM book_lookups WHERE item_id=?', (item['id'],))}
+        assert ids == {result['id'] for result in old[-INACTIVE_LOOKUPS_PER_BOOK:] + current}
+    assert client.get(f'/api/items/{item["id"]}/book-lookup/{old[0]["id"]}').status_code == 404
+    assert client.get(f'/api/items/{other["id"]}/book-lookup/{other_candidate["id"]}').json == other_candidate
+    # Even the oldest still-current candidate survives repeated cache hits and can be applied.
+    assert client.get(f'/api/items/{item["id"]}/book-lookup/{current[0]["id"]}').json == current[0]
+    accepted = client.post(f'/api/items/{item["id"]}/book-lookup/apply', headers=H, json=acceptance(current[0]))
+    assert accepted.status_code == 200
+    with app.app_context():
+        assert app.db().execute('SELECT COUNT(*) FROM book_lookups WHERE item_id=?',
+                                (item['id'],)).fetchone()[0] == INACTIVE_LOOKUPS_PER_BOOK
+
+
+def test_applied_ready_lookups_are_bounded_and_pruned_receipts_still_replay(app, client, location, monkeypatch):
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: ol_data())
+    item = book(client, location)
+    route = f'/api/items/{item["id"]}/book-lookup/apply'
+    accepted = []
+    for index in range(INACTIVE_LOOKUPS_PER_BOOK + 3):
+        candidate = lookup(client, item).json
+        request = acceptance(candidate)
+        saved = client.post(route, headers=H, json=request)
+        assert saved.status_code == 200 and saved.json['version'] == index + 1
+        accepted.append((candidate, request, saved.json))
+        with app.app_context():
+            assert app.db().execute('SELECT COUNT(*) FROM book_lookups WHERE item_id=?',
+                                    (item['id'],)).fetchone()[0] == min(index + 1, INACTIVE_LOOKUPS_PER_BOOK)
+    first, request, result = accepted[0]
+    assert client.get(f'/api/items/{item["id"]}/book-lookup/{first["id"]}').status_code == 404
+    replay = client.post(route, headers=H, json=request)
+    assert replay.status_code == 200 and replay.json == result
+    assert replay.headers['X-Inventory-Replayed'] == 'true'
+    with app.app_context():
+        assert app.db().execute('SELECT COUNT(*) FROM attribute_history WHERE item_id=?',
+                                (item['id'],)).fetchone()[0] == len(accepted)
+    latest_result = accepted[-1][2]
+    undone = client.post(f'/api/agent/items/{item["id"]}/attributes/revert', headers=H, json={
+        'operation_id': uid(), 'reason': '撤销最后确认', 'version': latest_result['version'],
+        'history_id': latest_result['history_id']})
+    assert undone.status_code == 200
+
+
+def test_ready_cleanup_rolls_back_with_failed_confirmation(app, client, location, monkeypatch):
+    import inventory.items.books as books
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: ol_data())
+    item = book(client, location)
+    candidates = [lookup(client, item).json for _ in range(INACTIVE_LOOKUPS_PER_BOOK + 3)]
+    prune = books._prune_lookups
+    def fail_after_cleanup(*args):
+        prune(*args)
+        raise RuntimeError('failure after cleanup')
+    monkeypatch.setattr(books, '_prune_lookups', fail_after_cleanup)
+    request = acceptance(candidates[0])
+    with app.app_context():
+        with pytest.raises(RuntimeError, match='failure after cleanup'):
+            apply(Context(app.db()), ApplyBookCandidate(request, target=item['id']))
+        assert app.db().execute('SELECT COUNT(*) FROM book_lookups').fetchone()[0] == len(candidates)
+        assert app.db().execute('SELECT COUNT(*) FROM item_attributes').fetchone()[0] == 0
+        assert app.db().execute('SELECT COUNT(*) FROM attribute_history').fetchone()[0] == 0
+        assert app.db().execute('SELECT 1 FROM operations WHERE id=?', (request['operation_id'],)).fetchone() is None
 
 
 @pytest.mark.parametrize('level', [logging.INFO, logging.DEBUG])
