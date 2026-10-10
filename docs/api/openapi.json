@@ -7528,6 +7528,12 @@
       }
     },
     "securitySchemes": {
+      "cloudflareAccess": {
+        "description": "Optional configured Access team/AUD. RS256 signature, issuer, audience, exp and nbf are verified; 30-second clock tolerance. Does not bypass mutation guards.",
+        "in": "header",
+        "name": "Cf-Access-Jwt-Assertion",
+        "type": "apiKey"
+      },
       "sessionCookie": {
         "in": "cookie",
         "name": "session",
@@ -7536,7 +7542,7 @@
     }
   },
   "info": {
-    "description": "Current HTTP behavior, described without adding runtime validation. Unknown request fields remain compatible except in audit request bodies, which reject extra fields, including nested lines and extras. Historical response extensions remain compatible. Domain validation, resource state and receipt replay determine acceptance. Mutations require X-Inventory-Client: web; an Origin header, when supplied, must match the host. MCP additionally sends X-Inventory-Actor: mcp on every request. Actor is a caller-declared audit label, not a permission boundary. Deprecated agent aliases pin mcp for old clients. Session cookie authentication may be disabled explicitly by the local NO_AUTH configuration. HEAD and OPTIONS are Flask-generated protocol operations.",
+    "description": "Current HTTP behavior, described without adding runtime validation. Unknown request fields remain compatible except in audit request bodies, which reject extra fields, including nested lines and extras. Historical response extensions remain compatible. Domain validation, resource state and receipt replay determine acceptance. Mutations require X-Inventory-Client: web; an Origin header, when supplied, must match the host or an explicitly allowed origin. MCP additionally sends X-Inventory-Actor: mcp on every request. Actor is a caller-declared audit label, not a permission boundary. Deprecated agent aliases pin mcp for old clients. Authentication accepts a password session cookie or, when configured, a verified Cloudflare Access JWT on each request. Invalid or missing assertions fall back to password authentication; Access does not establish a local session. Authentication may be disabled explicitly by the local NO_AUTH configuration. HEAD and OPTIONS are Flask-generated protocol operations.",
     "title": "有物 Personal Inventory API",
     "version": "1.0.0"
   },
@@ -7891,6 +7897,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent place found item",
@@ -8261,6 +8270,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent decide idle",
@@ -8611,6 +8623,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent collect batch",
@@ -8965,6 +8980,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent save draft",
@@ -9324,6 +9342,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent commit candidates",
@@ -9683,6 +9704,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent dismiss linked",
@@ -10061,6 +10085,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent batch feedback",
@@ -10392,6 +10419,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent manual batch",
@@ -10768,6 +10798,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent merge candidate",
@@ -11133,6 +11166,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent regroup candidates",
@@ -11468,6 +11504,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent retry batch",
@@ -11825,6 +11864,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent revert candidate merge",
@@ -12165,6 +12207,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent consumable action",
@@ -12499,6 +12544,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent create item",
@@ -12843,6 +12891,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent update item",
@@ -13179,6 +13230,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent set attributes",
@@ -13517,6 +13571,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent revert attributes",
@@ -13856,6 +13913,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent lookup book",
@@ -14195,6 +14255,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent apply book candidate",
@@ -14566,6 +14629,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent move stock",
@@ -14924,6 +14990,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent request recognition",
@@ -15269,6 +15338,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent revert item",
@@ -15610,6 +15682,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent select showcase",
@@ -15941,6 +16016,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent add showcase candidate",
@@ -16270,6 +16348,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent retry showcase",
@@ -16586,6 +16667,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent create location",
@@ -16939,6 +17023,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent delete location",
@@ -17272,6 +17359,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent rename location",
@@ -17619,6 +17709,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent update location",
@@ -17973,6 +18066,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent archive location",
@@ -18354,6 +18450,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent record audit",
@@ -18722,6 +18821,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent revert audit",
@@ -19081,6 +19183,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent revert location",
@@ -19308,6 +19413,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent operation",
@@ -19593,6 +19701,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent upload photo",
@@ -19888,6 +19999,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent retry photo",
@@ -20183,6 +20297,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "agent upload showcase photo",
@@ -20336,6 +20453,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "attribute schemas",
@@ -20560,6 +20680,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "search attributes",
@@ -20706,6 +20829,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "audits due",
@@ -20851,6 +20977,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "audit findings",
@@ -21211,6 +21340,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "place found item",
@@ -21575,6 +21707,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "decide idle",
@@ -21732,6 +21867,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "batches",
@@ -22070,6 +22208,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "collect batch",
@@ -22266,6 +22407,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "batch",
@@ -22606,6 +22750,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "save draft",
@@ -22824,6 +22971,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "candidate duplicates",
@@ -23174,6 +23324,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "commit batch",
@@ -23535,6 +23688,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "dismiss linked",
@@ -23907,6 +24063,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "batch feedback",
@@ -24233,6 +24392,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "manual batch",
@@ -24603,6 +24765,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "merge candidate",
@@ -24962,6 +25127,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "regroup candidates",
@@ -25292,6 +25460,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "retry batch",
@@ -25479,6 +25650,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "candidate merge",
@@ -25825,6 +25999,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "revert candidate merge",
@@ -25983,6 +26160,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "categories",
@@ -26183,6 +26363,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "consumables",
@@ -26505,6 +26688,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "consumable action",
@@ -26725,6 +26911,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "items",
@@ -27053,6 +27242,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "create item",
@@ -27215,6 +27407,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "showcases",
@@ -27424,6 +27619,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "item",
@@ -27753,6 +27951,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "update item",
@@ -27982,6 +28183,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "attributes",
@@ -28303,6 +28507,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "set attributes",
@@ -28635,6 +28842,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "revert attributes",
@@ -28968,6 +29178,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "lookup book",
@@ -29301,6 +29514,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "apply book candidate",
@@ -29526,6 +29742,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "book lookup",
@@ -29737,6 +29956,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "completion",
@@ -29892,6 +30114,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "item history",
@@ -30249,6 +30474,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "move stock",
@@ -30418,6 +30646,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "recognition",
@@ -30760,6 +30991,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "request recognition",
@@ -31107,6 +31341,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "revert item",
@@ -31326,6 +31563,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "showcase",
@@ -31651,6 +31891,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "select showcase",
@@ -31976,6 +32219,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "add showcase candidate",
@@ -32299,6 +32545,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "retry showcase",
@@ -32494,6 +32743,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "job",
@@ -32640,6 +32892,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "locations",
@@ -32942,6 +33197,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "create location",
@@ -33289,6 +33547,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "delete location",
@@ -33616,6 +33877,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "rename location",
@@ -33957,6 +34221,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "update location",
@@ -34305,6 +34572,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "archive location",
@@ -34525,6 +34795,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "audit plan",
@@ -34891,6 +35164,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "record audit",
@@ -35253,6 +35529,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "revert audit",
@@ -35446,6 +35725,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "location history",
@@ -35703,6 +35985,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "location qr",
@@ -36047,6 +36332,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "revert location",
@@ -36643,6 +36931,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "logout",
@@ -36792,6 +37083,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "meta",
@@ -36937,6 +37231,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "openapi",
@@ -37146,6 +37443,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "operation",
@@ -37425,6 +37725,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "upload photo",
@@ -37574,6 +37877,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "photo statuses",
@@ -37860,6 +38166,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "retry photo",
@@ -38261,6 +38570,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "upload showcase photo",
@@ -38536,6 +38848,9 @@
         "security": [
           {
             "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
           }
         ],
         "summary": "photo file",
