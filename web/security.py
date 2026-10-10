@@ -50,7 +50,9 @@ class _LocalProxyFix:
 
     def __init__(self, app):
         self.app = app
-        self.proxy = ProxyFix(app, x_for=0, x_proto=1, x_host=1, x_port=0, x_prefix=0)
+        # Cloudflare preserves the routed Host, but X-Forwarded-Host may still
+        # contain client input. Only use its overwritten protocol header.
+        self.proxy = ProxyFix(app, x_for=0, x_proto=1, x_host=0, x_port=0, x_prefix=0)
 
     def __call__(self, environ, start_response):
         if environ.get('REMOTE_ADDR') in ('127.0.0.1', '::1'):

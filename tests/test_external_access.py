@@ -18,7 +18,7 @@ from app import create_app
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = 'https://inventory.guokun.xyz'
 H = {'X-Inventory-Client': 'web'}
-FORWARDED = {'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'inventory.guokun.xyz'}
+TUNNEL_HEADERS = {'Host': 'inventory.guokun.xyz', 'X-Forwarded-Proto': 'https'}
 ACCESS_ENV = ('INVENTORY_TRUSTED_PROXY', 'INVENTORY_ALLOWED_ORIGINS', 'INVENTORY_HTTPS',
               'INVENTORY_NO_AUTH', 'INVENTORY_PUBLIC_URL', 'INVENTORY_HOST')
 
@@ -50,22 +50,23 @@ def test_proxy_trust_login_and_write(monkeypatch, app_factory, enabled, peer, ex
     monkeypatch.setenv('INVENTORY_TRUSTED_PROXY', '1' if enabled else '0')
     app = app_factory()
     client = app.test_client()
-    headers = {**H, **FORWARDED, 'Origin': PUBLIC}
+    headers = {**H, **TUNNEL_HEADERS, 'Origin': PUBLIC}
     environ = {'REMOTE_ADDR': peer}
     response = client.post('/api/login', json={'password': 'test-password'},
                            headers=headers, environ_overrides=environ)
     assert response.status_code == (200 if expected == 201 else 403)
     # Authenticate the failed-proxy cases locally so writes test Origin, not auth.
     if expected == 403:
-        assert client.post('/api/login', json={'password': 'test-password'}, headers=H).status_code == 200
+        assert client.post('/api/login', json={'password': 'test-password'},
+                           headers={**H, **TUNNEL_HEADERS}).status_code == 200
     payload = location()
     response = client.post('/api/locations', json=payload, headers=headers, environ_overrides=environ)
     assert response.status_code == expected
-    ids = {item['id'] for item in client.get('/api/locations').json}
+    ids = {item['id'] for item in client.get('/api/locations', headers=TUNNEL_HEADERS).json}
     assert (payload['id'] in ids) == (expected == 201)
 
 
-def test_only_last_proxy_proto_and_host_are_trusted(monkeypatch, app_factory):
+def test_only_last_proxy_proto_is_trusted_host_is_preserved(monkeypatch, app_factory):
     monkeypatch.setenv('INVENTORY_TRUSTED_PROXY', '1')
     app = app_factory()
 
@@ -73,8 +74,8 @@ def test_only_last_proxy_proto_and_host_are_trusted(monkeypatch, app_factory):
     def observation():
         return {'host': request.host_url, 'peer': request.remote_addr, 'prefix': request.script_root}
 
-    headers = {'X-Forwarded-Proto': 'http, https',
-               'X-Forwarded-Host': 'evil.example, inventory.guokun.xyz',
+    headers = {**TUNNEL_HEADERS, 'X-Forwarded-Proto': 'http, https',
+               'X-Forwarded-Host': 'inventory.guokun.xyz, evil.example',
                'X-Forwarded-For': '203.0.113.100', 'X-Forwarded-Port': '666',
                'X-Forwarded-Prefix': '/evil', 'Forwarded': 'proto=http;host=evil.example'}
     client = app.test_client()
@@ -82,7 +83,27 @@ def test_only_last_proxy_proto_and_host_are_trusted(monkeypatch, app_factory):
         'host': PUBLIC + '/', 'peer': '127.0.0.1', 'prefix': ''}
     assert client.get('/proxy-observation', headers=headers,
                       environ_overrides={'REMOTE_ADDR': '192.168.1.5'}).json == {
-        'host': 'http://localhost/', 'peer': '192.168.1.5', 'prefix': ''}
+        'host': PUBLIC.replace('https:', 'http:') + '/', 'peer': '192.168.1.5', 'prefix': ''}
+
+
+@pytest.mark.parametrize('forwarded_host', ['evil.example', 'inventory.guokun.xyz, evil.example'])
+@pytest.mark.parametrize('allowlist', [False, True])
+def test_forwarded_host_cannot_make_attacker_origin_same_origin(monkeypatch, app_factory,
+                                                              forwarded_host, allowlist):
+    monkeypatch.setenv('INVENTORY_TRUSTED_PROXY', '1')
+    if allowlist:
+        monkeypatch.setenv('INVENTORY_ALLOWED_ORIGINS', PUBLIC)
+    client = app_factory().test_client()
+    # Valid tunnel traffic uses the routed Host and needs no X-Forwarded-Host.
+    assert client.post('/api/login', json={'password': 'test-password'},
+                       headers={**H, **TUNNEL_HEADERS, 'Origin': PUBLIC}).status_code == 200
+    headers = {**H, **TUNNEL_HEADERS, 'X-Forwarded-Host': forwarded_host,
+               'Origin': 'https://evil.example'}
+    assert client.post('/api/login', json={'password': 'test-password'}, headers=headers).status_code == 403
+    payload = location()
+    assert client.post('/api/locations', json=payload, headers=headers).status_code == 403
+    ids = {item['id'] for item in client.get('/api/locations', headers=TUNNEL_HEADERS).json}
+    assert payload['id'] not in ids
 
 
 @pytest.mark.parametrize('origin', [
@@ -95,7 +116,7 @@ def test_foreign_origins_rejected_for_login_and_writes(monkeypatch, app_factory,
     monkeypatch.setenv('INVENTORY_ALLOWED_ORIGINS', PUBLIC)
     client = app_factory().test_client()
     assert client.post('/api/login', json={'password': 'test-password'}, headers=H).status_code == 200
-    headers = {**H, **FORWARDED, 'Origin': origin}
+    headers = {**H, **TUNNEL_HEADERS, 'Origin': origin}
     assert client.post('/api/login', json={'password': 'test-password'}, headers=headers).status_code == 403
     assert client.post('/api/locations', json=location(), headers=headers).status_code == 403
 
@@ -242,7 +263,7 @@ def test_real_waitress_entrypoint_keeps_proxy_headers_only_when_enabled(tmp_path
                         pass
                     assert time.monotonic() < deadline, 'temporary Waitress did not become ready'
                     time.sleep(.05)
-                headers = {**H, **FORWARDED, 'Origin': PUBLIC}
+                headers = {**H, **TUNNEL_HEADERS, 'Origin': PUBLIC}
                 response = client.post('/api/login', json={'password': 'test-password'}, headers=headers)
                 assert response.status_code == (200 if trusted else 403)
                 if trusted:
@@ -252,6 +273,10 @@ def test_real_waitress_entrypoint_keeps_proxy_headers_only_when_enabled(tmp_path
                     headers['Cookie'] = 'session=' + response.cookies['session']
                     assert client.post('/api/locations', json=location(), headers=headers).status_code == 201
                     assert client.post('/api/logout', headers={**headers, 'Origin': PUBLIC + '.evil.example'}).status_code == 403
+                    for forwarded_host in ('evil.example', 'inventory.guokun.xyz, evil.example'):
+                        attack = {**headers, 'X-Forwarded-Host': forwarded_host, 'Origin': 'https://evil.example'}
+                        assert client.post('/api/login', json={'password': 'test-password'}, headers=attack).status_code == 403
+                        assert client.post('/api/locations', json=location(), headers=attack).status_code == 403
         finally:
             process.terminate()
             try:
