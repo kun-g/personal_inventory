@@ -222,3 +222,50 @@ def test_mcp_preserves_real_backend_500_without_private_data(app, tmp_path, monk
         anyio.run(workflow)
     finally:
         client.close()
+
+
+@pytest.mark.parametrize('error_type', [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError])
+@pytest.mark.parametrize('authenticated', [False, True])
+def test_mcp_network_failure_has_code_through_protocol(tmp_path, error_type, authenticated):
+    def backend(request):
+        raise error_type('PRIVATE url token password', request=request)
+    client = InventoryClient('http://inventory.test', tmp_path, httpx.MockTransport(backend))
+    client.authenticated = authenticated
+    async def workflow():
+        async with create_connected_server_and_client_session(create_server(client)) as session:
+            result = await session.call_tool('list_locations', {})
+            assert result.isError
+            assert result.structuredContent['code'] == 'transport_unavailable'
+            assert result.structuredContent['retry'] == 'wait'
+            assert result.structuredContent['details'] == {
+                'reason': 'timeout' if issubclass(error_type, httpx.TimeoutException) else 'network'}
+            assert json.loads(result.content[0].text) == result.structuredContent
+            assert 'PRIVATE' not in result.content[0].text and 'http://' not in result.content[0].text
+    try:
+        anyio.run(workflow)
+    finally:
+        client.close()
+
+
+def test_mcp_http_status_does_not_overwrite_backend_status():
+    body = {'error': '原有错误', 'code': 'busy', 'retry': 'wait', 'details': {}, 'status': 'queued'}
+    with pytest.raises(InventoryError) as caught:
+        InventoryClient.check(httpx.Response(409, json=body))
+    assert caught.value.payload == body
+
+
+@pytest.mark.parametrize('error', [RuntimeError('PRIVATE exception'), InternalServerError('PRIVATE exception')])
+def test_safe_server_logs_include_only_frame_locations(app, client, monkeypatch, caplog, error):
+    def inner_failure():
+        secret_local = 'PRIVATE local'
+        raise error
+    def route_failure():
+        return inner_failure()
+    monkeypatch.setitem(app.view_functions, 'categories', route_failure)
+    assert client.get('/api/categories').status_code == 500
+    record = next(r for r in caplog.records if 'frames=' in r.msg)
+    frames = record.args[2]
+    assert any(f['function'] == 'inner_failure' for f in frames)
+    assert any(f['function'] == 'route_failure' for f in frames)
+    assert all(set(f) == {'file', 'line', 'function'} and isinstance(f['line'], int) for f in frames)
+    assert 'PRIVATE' not in caplog.text and record.exc_info is None

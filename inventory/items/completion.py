@@ -6,6 +6,7 @@ list. Only current user photos can cover angles; no inventory facts are inferred
 import json
 
 from inventory.errors import DomainError
+from inventory.models.errors import public_failure
 
 ANGLES = ('front', 'back', 'label', 'ports', 'contents')
 FIELD_LABELS = {'name': '名称', 'category': '分类', 'model': '型号', 'notes': '备注'}
@@ -15,9 +16,6 @@ ISSUES = {
     'background': '换成干净的纯色背景，让主体与背景分开',
     'cropped': '退后一点，把主体完整拍进画面',
 }
-PHOTO_PROMPT = '''
-在本次识别的每件物品 JSON 中加 photo_assessments，不增加物品或推测参数。逐张判断该物品：index 为输入照片从1开始的序号；angles 只选 front（主体正面或全貌）、back（背面）、label（型号/规格/洗标/条码特写）、ports（接口）、contents（容器内容）。issues 只选 blur（模糊）、glare（反光）、background（背景乱）、cropped（主体截断）；showcase_ok 表示主体完整清晰、背景简单，适合展示。只报告能判断的照片，不抄录标签文字，不返回额外自由文本。例如："photo_assessments":[{"index":1,"angles":["front"],"issues":["background"],"showcase_ok":false}]。
-'''
 FRONT = {'angle': 'front', 'label': '主体全貌', 'tip': '放在干净的纯色背景上，完整拍下主体正面。'}
 
 
@@ -63,7 +61,7 @@ def _observations(conn, item_id, photos):
         job_photos = json.loads(job['photos'])
         # Pure deletion keeps the original job: it still evaluates every remaining photo.
         if latest is None and current_photos and current_photos.issubset(job_photos):
-            latest = {'status': job['status'], 'error': job['error'] if job['status'] == 'failed' else None}
+            latest = public_failure({'status': job['status'], 'error': job['error'] if job['status'] == 'failed' else None})
         if job['status'] != 'ready' or not job['candidate']:
             continue
         candidate = json.loads(job['candidate'])

@@ -479,7 +479,8 @@ def test_meta_reports_database_version_and_keeps_authentication(tmp_path):
     client = app.test_client()
     assert client.get('/api/meta').status_code == 401
     client.post('/api/login', json={'password': 'test'}, headers={'X-Inventory-Client': 'web'})
-    assert client.get('/api/meta').json == {'schema_version': 1}
+    assert client.get('/api/meta').json['schema_version'] == 1
+    assert client.get('/api/meta').json['model']['name'] == 'claude-sonnet-5-5'
 
 
 def test_schema_ddl_is_confined_to_migrations():

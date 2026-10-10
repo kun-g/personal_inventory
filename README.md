@@ -126,6 +126,8 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 
 识别失败不影响库存保存；任务持久化到 SQLite，服务重启后继续排队。预览缺失、缺少密钥、无效地址、证书校验失败、重定向、不可重试的 HTTP 4xx 或图片总量过大时直接标记失败，可修正后手动重试；连接失败、超时、HTTP 408/429/5xx 等临时错误沿用批量最多三次尝试。发送前限制所有图片 base64 数据合计不超过 20 MiB；超过上限的批次可转为手动整理，或分成较小批次重新收集，直接重试原批次不会减少发送量。
 
+模型实现位于 `inventory/models/anthropic.py`，JSON 解析和私有输出诊断统一在 `inventory/models/vision.py`；提示词分别位于 `inventory/recognition/prompt.py`、`inventory/batches/prompt.py` 和 `inventory/items/prompt.py`。测试通过 `Context.model` 注入 `FakeVisionModel`（应用测试为 `app.model_context.model`），支持预设文本/JSON、调用顺序及照片文件名；不再配置独立的单件、批次或属性假识别器。`GET /api/meta` 返回当前 `model.name`，新失败任务增加 `error_code`、`retry`、`details.reason`，并继续保留原 `error` 文案。提示词与请求体的全文快照见 `tests/snapshots/`。
+
 配置使用应用专用环境变量：
 
 | 变量 | 用途 |

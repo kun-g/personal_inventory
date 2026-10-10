@@ -47,7 +47,13 @@ def test_worker_logs_database_failure_and_continues(tmp_path, monkeypatch, caplo
     with pytest.raises(StopWorker):
         targets[worker_name]()
     assert calls >= 2
-    assert any(record.exc_info and 'database is locked' in str(record.exc_info[1]) for record in caplog.records)
+    if worker_name in ('inventory-vision', 'inventory-batches'):
+        record = next(record for record in caplog.records if 'frames=' in record.msg)
+        assert record.exc_info is None and 'database is locked' not in caplog.text
+        assert 'OperationalError' in caplog.text
+        assert any(frame['function'] == 'intermittent_db' for frame in record.args[2])
+    else:
+        assert any(record.exc_info and 'database is locked' in str(record.exc_info[1]) for record in caplog.records)
 
 
 def test_enqueue_notifications_only_after_commit(tmp_path, monkeypatch):

@@ -52,7 +52,7 @@ async function loadBatchList(){
  else reviewBatches=next;
  const feedback=next.flatMap(b=>b.feedback||[]).find(j=>j.id===reviewFeedbackNotice);
  if(feedback?.status==='ready'){batchMessage(`重新整理完成，${feedback.result?.length||0} 条新建议待核对。`);reviewFeedbackNotice=null;}
- else if(feedback?.status==='failed'){batchMessage(feedback.error||'重新整理未完成，原建议和意见已保留。');reviewFeedbackNotice=null;}
+ else if(feedback?.status==='failed'){batchMessage(InventoryModel.error(feedback,'重新整理未完成，原建议和意见已保留。'));reviewFeedbackNotice=null;}
  for(const b of next)if(local[rows.findIndex(row=>row.id===b.id)]?.version===b.version)reviewDirty.add(b.id);
  const oldDraft=await store('draft','readonly',s=>s.get('active'));const queue=await queueSnapshot();
  $('legacy-draft').classList.toggle('hidden',!oldDraft?.photos?.length&&!oldDraft?.data?.name&&!queue.length);
@@ -66,7 +66,7 @@ async function openReviewBatch(bid){
 }
 function processingCard(b){
  const failed=b.status==='failed',total=b.photos.length,progress=Math.min(total,b.progress||0);
- return `<div class="proc-card ${failed?'failed':''}" role="status"><div class="proc-strip">${b.photos.slice(0,4).map((photo,index)=>`<img src="/photos/${escapeHTML(photo)}" alt="批次照片" data-photo="${index}">`).join('')}</div><div class="proc-main"><div class="proc-title"><b>${failed?'整理失败':b.status==='queued'?'排队中':b.status==='retrying'?'正在重试':'整理中'}</b><span>${progress}/${total} 张 · ${escapeHTML(pathName(b.location_id))}</span></div>${failed?`<p>${escapeHTML(b.error||'自动整理未完成')}</p>`:`<progress value="${Math.max(progress,total*.04)}" max="${total}" aria-label="整理进度"></progress>`}</div><div class="proc-actions">${failed?`<button class="secondary" data-batch-retry="${b.id}">重试</button>`:''}<button class="text-button" data-manual="${b.id}">手动整理</button></div></div>`;
+ return `<div class="proc-card ${failed?'failed':''}" role="status"><div class="proc-strip">${b.photos.slice(0,4).map((photo,index)=>`<img src="/photos/${escapeHTML(photo)}" alt="批次照片" data-photo="${index}">`).join('')}</div><div class="proc-main"><div class="proc-title"><b>${failed?'整理失败':b.status==='queued'?'排队中':b.status==='retrying'?'正在重试':'整理中'}</b><span>${progress}/${total} 张 · ${escapeHTML(pathName(b.location_id))}</span></div>${failed?`<p>${escapeHTML(InventoryModel.error(b,'自动整理未完成'))}</p>`:`<progress value="${Math.max(progress,total*.04)}" max="${total}" aria-label="整理进度"></progress>`}</div><div class="proc-actions">${failed?`<button class="secondary" data-batch-retry="${b.id}">重试</button>`:''}<button class="text-button" data-manual="${b.id}">手动整理</button></div></div>`;
 }
 function reviewRow(b,r){
  const linked=linkedCandidate(b,r),links=InventoryUI.linkedItems(b,r);
@@ -89,7 +89,7 @@ function renderReviewList(){
   else html+=`<p class="review-batch-meta">${escapeHTML(new Date(b.created_at).toLocaleString())}</p>`;
   if(b.status!=='ready')html+=processingCard(b);
   if(job)html+=`<div class="panel soft" role="status">正在根据修改意见重新整理…<p>${escapeHTML(job.opinion)}</p></div>`;
-  for(const j of (b.feedback||[]).filter(j=>j.status==='failed'))html+=`<div class="panel soft"><strong>重新整理未完成</strong><p>${escapeHTML(j.error)}</p><p>你的意见：${escapeHTML(j.opinion)}</p><button data-feedback-retry="${j.id}" data-batch="${b.id}" class="secondary">重试</button></div>`;
+  for(const j of (b.feedback||[]).filter(j=>j.status==='failed'))html+=`<div class="panel soft"><strong>重新整理未完成</strong><p>${escapeHTML(InventoryModel.error(j))}</p><p>你的意见：${escapeHTML(j.opinion)}</p><button data-feedback-retry="${j.id}" data-batch="${b.id}" class="secondary">重试</button></div>`;
   html+=rows.map(r=>reviewRow(b,r)).join('');
   for(const item of otherLinks.values())html+=`<article class="review-row review-linked"><button class="review-open" data-existing-item="${escapeHTML(item.id)}"><img class="review-thumb" src="/photos/${escapeHTML(item.photos[0])}" alt=""><span class="review-row-info"><strong>${escapeHTML(item.name)}</strong><small>${item.photos.length} 张照片</small></span><span class="in-stock-tag">在库</span></button><button class="text-button dismiss-linked" data-dismiss-item="${escapeHTML(item.id)}" data-dismiss-photos="${escapeHTML(JSON.stringify(item.photos))}" data-batch="${b.id}">从批次移除</button></article>`;
   for(const row of merged)html+=`<div class="review-undo"><button class="text-button" data-existing-item="${escapeHTML(row.merged_into)}">${escapeHTML(row.name)} · 在库</button><span></span><button class="text-button" data-undo-merge="${row.merge_id}">撤销这次合并</button></div>`;

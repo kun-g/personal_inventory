@@ -24,9 +24,10 @@ CATALOG_DEADLINE = 20
 
 
 class CatalogError(Exception):
-    def __init__(self, code, message, *, candidates=None):
+    def __init__(self, code, message, *, candidates=None, model_error=None):
         self.code, self.message = code, message
         self.candidates = candidates or []
+        self.model_error = model_error
         super().__init__(message)
 
 
@@ -244,7 +245,9 @@ def validate_photo_structure(raw):
 
 
 def photo_candidate(app, snapshot, isbn):
-    from recognition import extract_attributes, recognition_error
+    from recognition import extract_attributes
+    from inventory.models.errors import ModelError, failure
+    from operation_http import context as operation_context
     photos = json.loads(snapshot['photos'])
     if not photos:
         raise CatalogError('no_photos', '没有实拍照片，请补拍封面和版权页后重新查询')
@@ -259,16 +262,24 @@ def photo_candidate(app, snapshot, isbn):
     if not paths:
         raise CatalogError('no_photos', '请补拍实物封面和版权页后重新查询')
     try:
-        raw = app.config.get('BOOK_ATTRIBUTE_EXTRACTOR', extract_attributes)(paths, BOOK_CATEGORY)
+        raw = extract_attributes(paths, BOOK_CATEGORY, ctx=operation_context())
+    except ModelError as exc:
+        if exc.details['reason'] == 'unparseable':
+            raise CatalogError('invalid_response', '照片识别返回的属性格式无效，请重新识别或手动核对', model_error=exc) from None
+        raise CatalogError('vision_error', exc.message, model_error=exc) from None
     except (ValueError, TypeError, KeyError, RecursionError):
         raise CatalogError('invalid_response', '照片识别返回的属性格式无效，请重新识别或手动核对') from None
     except Exception as exc:
-        raise CatalogError('vision_error', recognition_error(exc)) from None
+        error = failure(exc)
+        raise CatalogError('vision_error', error.message, model_error=error) from None
     try:
         validate_photo_structure(raw)
         document = accept_extraction(BOOK_CATEGORY, raw)
     except (TypeError, KeyError, ValueError, RecursionError):
-        raise CatalogError('invalid_response', '照片识别返回的属性格式无效，请重新识别或手动核对') from None
+        from inventory.models.vision import record_model_output
+        record_model_output(operation_context(), paths, 'invalid_output', raw)
+        raise CatalogError('invalid_response', '照片识别返回的属性格式无效，请重新识别或手动核对',
+                           model_error=ModelError('invalid_output')) from None
     # Only actual photo facts are accepted; note/narration cannot be invented by vision.
     document['parameters'] = {key: fact for key, fact in document['parameters'].items() if fact['source'] == 'photo'}
     facts = document['parameters']
@@ -308,7 +319,12 @@ def install(app, body):
                 attempts.append({'provider': '照片识别', 'status': 'found' if candidates else 'not_found',
                                  'message': '已提取照片候选' if candidates else '照片没有可读书目信息，请补拍封面和版权页'})
             except CatalogError as exc:
-                attempts.append({'provider': '照片识别', 'status': exc.code, 'message': exc.message})
+                attempt = {'provider': '照片识别', 'status': exc.code, 'message': exc.message}
+                if exc.model_error is not None:
+                    error = exc.model_error
+                    attempt.update(error_code=error.code, retry=error.retry,
+                                   details={**error.details, 'context': 'book'})
+                attempts.append(attempt)
         status = 'ready' if candidates else ('unavailable' if any(
             attempt['status'] not in ('not_found', 'no_photos') for attempt in attempts) else 'not_found')
         result = {'status': status, 'candidates': candidates, 'attempts': attempts,

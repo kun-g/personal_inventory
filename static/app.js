@@ -78,7 +78,7 @@ async function loadCategorySuggestions(){
   populatedCategoryLists.add(list);
  }
 }
-async function refresh(){[locations,items]=await Promise.all([api('/api/locations'),api('/api/items')]);locationSelectors();for(const id of ['batch-location','edit-location'])enhanceLocationSelect(id);renderItems();renderLocations();if(db)await renderQueue();refreshShowcases();}
+async function refresh(){const values=await Promise.all([api('/api/locations'),api('/api/items'),api('/api/meta')]);[locations,items]=values;InventoryModel.configure(values[2].model);locationSelectors();for(const id of ['batch-location','edit-location'])enhanceLocationSelect(id);renderItems();renderLocations();if(db)await renderQueue();refreshShowcases();}
 function renderPhotos(){objectURLs.forEach(u=>URL.revokeObjectURL(u));objectURLs=draftPhotos.map(p=>URL.createObjectURL(photoBlob(p)));$('photo-preview').innerHTML=objectURLs.map((u,n)=>`<div class="photo-wrap"><img src="${u}" alt="草稿照片 ${n+1}"><button type="button" data-remove="${n}" aria-label="移除照片 ${n+1}">×</button></div>`).join('');$('photo-empty').classList.toggle('hidden',draftPhotos.length>0);document.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{draftPhotos.splice(Number(b.dataset.remove),1);renderPhotos();persistDraft();});}
 function setQuantity(prefix){const unknown=$(prefix+'precision').value==='unknown';$(prefix+'quantity').disabled=unknown;if(unknown)$(prefix+'quantity').value='';}
 function applyDraft(saved){if(!saved)return;draftID=saved.data.id;for(const f of fields)$('item-'+f).value=saved.data[f]??'';fillLocationSelector('capture-location','选择存放位置',saved.data.location_id);draftPhotos=saved.photos||[];setQuantity('item-');renderPhotos();}

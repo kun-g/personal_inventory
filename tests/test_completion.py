@@ -1,3 +1,5 @@
+from inventory.models.errors import ModelError
+from inventory.models.fake import FakeVisionModel
 """Completion is a read projection; photo changes queue the existing inference job."""
 import io
 import json
@@ -38,7 +40,7 @@ def model_result(angles=('front', 'label'), issues=(), **extra):
 
 
 def recognize(app, client, item_id, monkeypatch, result):
-    monkeypatch.setattr(recognition, 'vision_json', lambda *args: result)
+    app.model_context.model.response = result
     assert client.post(f'/api/items/{item_id}/recognition', headers=H).status_code == 202
     assert app.run_recognition_job()
 
@@ -72,16 +74,17 @@ def test_read_only_gaps_follow_schema_and_saved_attributes(app, client, location
     assert client.post(f'/api/items/{record["id"]}/completion', json={}, headers=H).status_code == 405
 
 
-def test_quality_is_part_of_one_model_call_and_never_copies_private_text(app, client, location, monkeypatch):
+def test_quality_is_part_of_one_model_call_and_never_copies_private_text(app, client, location, monkeypatch, fake_model):
     record = item(client, location)
     calls = []
     def fake(paths, prompt, *args):
         calls.append(prompt)
         return model_result(issues=['background'], tip='序列号 PRIVATE123456')
-    monkeypatch.setattr(recognition, 'vision_json', fake)
+    fake_model.response = fake
     client.post(f'/api/items/{record["id"]}/recognition', headers=H)
     assert app.run_recognition_job()
-    assert len(calls) == 1 and 'photo_assessments' in calls[0]
+    assert len(calls) == 2 and 'photo_assessments' in calls[0]
+    assert 'photo_assessments' not in calls[1]  # category attributes only, no second photo assessment
     result = suggestions(client, record['id'])
     assert not any(s['id'] in ('photo:front', 'photo:label') for s in result['suggestions'])
     quality = next(s for s in result['suggestions'] if s['id'] == 'photo:showcase')
@@ -110,7 +113,7 @@ def test_bad_angles_and_old_unassessed_photos_are_not_mistaken_for_quality(app, 
     assert all(s['source'] == 'rule' for s in view['suggestions'])
 
 
-def test_apply_photo_edit_queues_after_commit_and_replay_does_not_repeat(app, client, location, monkeypatch):
+def test_apply_photo_edit_queues_after_commit_and_replay_does_not_repeat(app, client, location, monkeypatch, fake_model):
     record = item(client, location)
     recognize(app, client, record['id'], monkeypatch, model_result(angles=['front']))
     added = new_photo(client)
@@ -131,7 +134,7 @@ def test_apply_photo_edit_queues_after_commit_and_replay_does_not_repeat(app, cl
     assert not app.run_recognition_job()
     while app.run_photo_job():
         pass
-    monkeypatch.setattr(recognition, 'vision_json', lambda *args: model_result())
+    fake_model.response = lambda *args: model_result()
     assert app.run_recognition_job()
     view = suggestions(client, record['id'])
     assert view['evaluation']['status'] == 'ready'
@@ -146,7 +149,7 @@ def test_apply_photo_edit_queues_after_commit_and_replay_does_not_repeat(app, cl
 
 def test_failed_reassessment_keeps_rule_suggestions(app, client, location):
     record = item(client, location)
-    app.config['RECOGNIZER'] = lambda paths: (_ for _ in ()).throw(ValueError('fake failure'))
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: (_ for _ in ()).throw(ValueError('fake failure')))
     client.post(f'/api/items/{record["id"]}/recognition', headers=H)
     assert app.run_recognition_job()
     view = suggestions(client, record['id'])
@@ -166,14 +169,14 @@ def test_normalization_rejects_unbound_and_malformed_assessments():
 
 
 @pytest.mark.parametrize('feedback', [False, True])
-def test_batch_assessment_survives_commit_but_client_cannot_forge_it(app, client, location, monkeypatch, feedback):
+def test_batch_assessment_survives_commit_but_client_cannot_forge_it(app, client, location, monkeypatch, feedback, fake_model):
     pid = photo(client)[0]
     calls = []
     def fake(paths, prompt, *args):
         calls.append(prompt)
         angles = ['front'] if feedback and len(calls) == 1 else ['front', 'label']
         return {'items': [{**model_result(angles=angles), 'notes': '', 'photo_indices': [1]}]}
-    monkeypatch.setattr(batches, 'vision_json', fake)
+    fake_model.response = fake
     batch = client.post('/api/batches', headers=H, json={'id': uid(), 'photos': [pid], 'location_id': location}).json
     assert app.run_batch_job()
     batch = client.get('/api/batches/' + batch['id']).json
@@ -280,15 +283,15 @@ def test_completion_field_titles_use_the_field_label(app, client, location, monk
     assert titles == {'field:model': '补充型号', 'field:notes': '补充备注'}
 
 
-def test_batch_output_budget_scales_with_photos_and_feedback_candidates(monkeypatch):
+def test_batch_output_budget_scales_with_photos_and_feedback_candidates(monkeypatch, fake_model, model_context):
     from pathlib import Path
     calls = []
     def fake(paths, prompt, max_tokens):
         calls.append(max_tokens)
         return {'items': [{'name': '物品', 'photo_indices': [1]}]}
-    monkeypatch.setattr(batches, 'vision_json', fake)
+    fake_model.response = fake
     for count, originals in [(1, None), (5, None), (20, None), (1, [{}] * 20)]:
-        batches.recognize_groups([Path(str(n)) for n in range(count)], originals=originals)
+        batches.recognize_groups([Path(str(n)) for n in range(count)], originals=originals, ctx=model_context)
     assert 5000 < calls[0] < calls[1] < calls[2] <= 24000
     assert calls[3] > calls[0]  # known candidate count matters even for one crowded photo
 
@@ -300,7 +303,9 @@ def test_truncated_batch_reports_actionable_error_without_repeating_same_request
         calls.append(1)
         return io.BytesIO(json.dumps({'stop_reason': 'max_tokens',
             'content': [{'type': 'text', 'text': '{"items":['}]}).encode())
-    monkeypatch.setattr(recognition, '_open', fake)
+    from inventory.models.anthropic import AnthropicVisionModel
+    app.model_context.model = AnthropicVisionModel()
+    monkeypatch.setattr('inventory.models.anthropic._open', fake)
     pid = photo(client)[0]
     batch = client.post('/api/batches', headers=H, json={'id': uid(), 'photos': [pid], 'location_id': location}).json
     assert app.run_batch_job()
@@ -313,7 +318,7 @@ def test_truncated_batch_reports_actionable_error_without_repeating_same_request
 
 @pytest.mark.parametrize('phase', ['queued', 'running'])
 @pytest.mark.parametrize('outcome', ['ready', 'failed'])
-def test_deleting_old_photo_keeps_covering_job_status_and_result(app, client, location, monkeypatch, phase, outcome):
+def test_deleting_old_photo_keeps_covering_job_status_and_result(app, client, location, monkeypatch, phase, outcome, fake_model):
     record = item(client, location)
     added = new_photo(client)
     while app.run_photo_job():
@@ -339,12 +344,12 @@ def test_deleting_old_photo_keeps_covering_job_status_and_result(app, client, lo
         if phase == 'running':
             delete_old()
         if outcome == 'failed':
-            raise recognition.ModelCallError('合成模型暂不可用', retryable=False)
+            raise ModelError('not_configured', retryable=False)
         return model_result(photo_assessments=[
             {'index': index, 'angles': ['front', 'label'], 'issues': [], 'showcase_ok': True}
             for index in (1, 2)])
 
-    monkeypatch.setattr(recognition, 'vision_json', fake)
+    fake_model.response = fake
     if phase == 'queued':
         delete_old()
     assert app.run_recognition_job() and removed == [True]
@@ -354,7 +359,7 @@ def test_deleting_old_photo_keeps_covering_job_status_and_result(app, client, lo
         assert view['evaluation']['photos_assessed']
         assert not any(s['kind'] == 'photo' for s in view['suggestions'])
     else:
-        assert view['evaluation']['error'] == '合成模型暂不可用'
+        assert view['evaluation']['error'] == ModelError('not_configured').message
         assert any(s['kind'] == 'photo' for s in view['suggestions'])
     with app.app_context():
         assert app.db().execute('SELECT count(*) FROM recognition_jobs').fetchone()[0] == 1

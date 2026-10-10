@@ -5,6 +5,7 @@ import uuid
 from inventory import _operations_impl as operations
 from inventory.commands import Command
 from inventory.errors import DomainError, NOT_FOUND_MESSAGE
+from inventory.models.errors import public_failure
 from inventory.items.service import ITEM_FIELDS, validate_candidate, create_candidate
 from inventory.values import now, photo_id as validate_photo_id
 from inventory.quantities import quantity_locked
@@ -13,7 +14,7 @@ NOTE_LIMIT = 1000
 NOTES_TOTAL_LIMIT = 3000
 
 def public(conn, row):
-    value=dict(row)
+    value=public_failure(row)
     for k in ['photos','candidates','photo_notes','dismissed_links']:value[k]=json.loads(value[k])
     # Derive links from authoritative inventory instead of rewriting old batches.
     links={}
@@ -23,7 +24,7 @@ def public(conn, row):
         for photo in json.loads(item['photos']):
             if photo in value['photos']:links.setdefault(photo,[]).append({'id':item['id'],'name':item['name']})
     value['existing_links']=links
-    value['feedback']=[dict(j) for j in conn.execute('SELECT id,candidate_ids,opinion,status,result,error,created_at FROM batch_feedback WHERE batch_id=? ORDER BY created_at',(value['id'],))]
+    value['feedback']=[public_failure(j) for j in conn.execute('SELECT id,candidate_ids,opinion,status,result,error,created_at FROM batch_feedback WHERE batch_id=? ORDER BY created_at',(value['id'],))]
     for j in value['feedback']:
         j['candidate_ids']=json.loads(j['candidate_ids'])
         j['result']=json.loads(j['result']) if j['result'] else None

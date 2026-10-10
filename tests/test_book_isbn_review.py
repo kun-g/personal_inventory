@@ -1,4 +1,5 @@
 """Regression cases from PR #44's consolidated reviews; no external network."""
+from inventory.models.fake import FakeVisionModel
 import copy
 import json
 import logging
@@ -88,7 +89,7 @@ def test_malformed_photo_is_explicit_and_cannot_be_applied(app, client, location
     calls = []
     monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
     monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: calls.append(url) or {})
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: copy.deepcopy(raw)
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: copy.deepcopy(raw))
     item = book(client, location)
     response = lookup(client, item)
     assert response.status_code == 200
@@ -102,7 +103,7 @@ def test_malformed_photo_is_explicit_and_cannot_be_applied(app, client, location
 @pytest.mark.parametrize('error', [TypeError('secret'), RecursionError('secret')])
 def test_photo_normalization_errors_are_redacted(app, client, location, monkeypatch, error):
     monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: {})
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: photo_doc()
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: photo_doc())
     def invalid(*args):
         raise error
     monkeypatch.setattr(book_lookup, 'accept_extraction', invalid)
@@ -128,7 +129,7 @@ def test_google_malformed_preserves_error_and_continues_fallback(app, client, lo
         calls.append(url)
         return {} if 'openlibrary' in url else raw
     monkeypatch.setattr(book_lookup, 'fetch_json', fetch)
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: photo_doc() if photo_succeeds else {'parameters': {}}
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: photo_doc() if photo_succeeds else {'parameters': {}})
     item = book(client, location)
     found = lookup(client, item).json
     assert len(calls) == 2
@@ -145,7 +146,7 @@ def test_google_malformed_preserves_error_and_continues_fallback(app, client, lo
 def test_google_valid_nonmatching_and_zero_results_differ(app, client, location, monkeypatch, response, status):
     monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
     monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: {} if 'openlibrary' in url else response)
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: {'parameters': {}}
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: {'parameters': {}})
     found = lookup(client, book(client, location)).json
     assert found['attempts'][1]['status'] == status
     assert found['attempts'][2]['status'] == 'not_found'
@@ -156,7 +157,7 @@ def test_google_partial_corruption_retains_valid_matches_and_error(app, client, 
     response = gb_data()
     response['items'].append({'id': 'broken'})
     monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: {} if 'openlibrary' in url else response)
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: pytest.fail('valid Google result should stop fallback')
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: pytest.fail('valid Google result should stop fallback'))
     found = lookup(client, book(client, location)).json
     assert found['status'] == 'ready' and len(found['candidates']) == 1
     assert found['attempts'][1]['status'] == 'invalid_response'
@@ -184,7 +185,7 @@ def test_deep_json_is_invalid_response_then_continues(app, client, location, mon
             raise RecursionError('provider secret')
         return original_loads(raw, *args, **kwargs)
     monkeypatch.setattr(book_lookup.json, 'loads', bounded_parser)
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: {'parameters': {}}
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: {'parameters': {}})
     item = book(client, location)
     found = lookup(client, item).json
     assert calls == ['openlibrary.org', 'www.googleapis.com']
@@ -212,7 +213,7 @@ def test_request_total_deadline_closes_trickling_response_and_falls_back(app, cl
         calls.append(request.url.host)
         return (httpx.Response(200, stream=body) if len(calls) == 1 else httpx.Response(200, json={}))
     mock_http(monkeypatch, handler)
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: {'parameters': {}}
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: {'parameters': {}})
     item = book(client, location)
     found = lookup(client, item).json
     assert body.closed
@@ -274,7 +275,7 @@ def test_cached_lookup_does_not_wait_for_other_network_request(monkeypatch):
 
 def test_unicode_isbn_in_photo_matches_input(app, client, location, monkeypatch):
     monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: {})
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: photo_doc(isbn=fact('ＩＳＢＮ：９７８‐７–１１１‐６３６１５–１'))
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: photo_doc(isbn=fact('ＩＳＢＮ：９７８‐７–１１１‐６３６１５–１')))
     found = lookup(client, book(client, location), 'ISBN-13: 9787111636151').json
     assert found['status'] == 'ready' and found['candidates'][0]['document']['parameters']['isbn']['value'] == ISBN
 
@@ -456,7 +457,7 @@ def test_missing_socks_dependency_is_network_error_and_continues_to_photo(app, c
     monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'fake-only')
     monkeypatch.setitem(sys.modules, 'socksio', None)
     monkeypatch.setattr(book_lookup, 'catalog_client', REAL_CATALOG_CLIENT)
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: photo_doc()
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: photo_doc())
     found = lookup(client, book(client, location)).json
     assert found['status'] == 'ready'
     assert [attempt['status'] for attempt in found['attempts']] == ['network_error', 'network_error', 'found']

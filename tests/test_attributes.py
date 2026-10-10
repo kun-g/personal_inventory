@@ -1,4 +1,5 @@
 """Attribute documents stay off the item row and round-trip through receipts."""
+from inventory.models.fake import FakeVisionModel
 import json
 
 import anyio
@@ -298,8 +299,8 @@ def test_recognition_candidate_is_not_written_until_confirm(app, client, locatio
     item = board(client, location)
     candidate = dict(name='ESP32 开发板', category='开发板与模块/开发板', model='ESP32-DevKitC-32E',
                      evidence='丝印', uses='实验', uncertainty='核对电压', confidence='high')
-    app.config['RECOGNIZER'] = lambda paths: candidate
-    monkeypatch.setattr('recognition.extract_attributes', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('属性模型不应被调用')))
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: candidate)
+    app.model_context.model = FakeVisionModel(responses=[candidate, {'capabilities': [], 'parameters': {}}])
     assert app.run_recognition_job()
     job = client.get(f'/api/items/{item["id"]}/recognition').json
     assert 'attributes' not in job['candidate']
@@ -311,8 +312,8 @@ def test_recognition_candidate_is_not_written_until_confirm(app, client, locatio
             'logic_level': _read('3.3V', '逻辑电平 3.3V'),
         }}
 
-    app.config['RECOGNIZER'] = lambda paths: candidate
-    app.config['ATTRIBUTE_EXTRACTOR'] = extractor
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: candidate)
+    app.model_context.model = FakeVisionModel(responses=[candidate, extractor([], "开发板与模块/开发板")])
     assert client.post(f'/api/items/{item["id"]}/recognition', headers=H).status_code == 202
     assert app.run_recognition_job()
     ready = client.get(f'/api/items/{item["id"]}/recognition').json
@@ -341,7 +342,7 @@ def test_batch_commit_confirms_attributes_and_drops_a_mismatched_category(app, c
                          'publisher': {'value': '某社', 'source': 'note', 'confidence': 'inferred', 'evidence': '某社'},
                      }})]
 
-    app.config['GROUP_RECOGNIZER'] = groups
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: groups(paths))
     assert client.post('/api/batches', json={'id': bid, 'photos': [pid], 'location_id': location, 'note': note}, headers=H).status_code == 201
     assert app.run_batch_job()
     batch = client.get('/api/batches/' + bid).json
@@ -361,9 +362,9 @@ def test_batch_commit_confirms_attributes_and_drops_a_mismatched_category(app, c
     assert kept['attributes']['parameters']['isbn']['value'] == '9787530212345'
 
     other = uid()
-    app.config['GROUP_RECOGNIZER'] = lambda paths, *args, **kwargs: [dict(
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [dict(
         name='旧外套', model='', category='衣物/上装', notes='', photo_indices=[1],
-        attributes={'capabilities': [], 'parameters': {'size': _read('L', '吊牌 L')}})]
+        attributes={'capabilities': [], 'parameters': {'size': _read('L', '吊牌 L')}})])
     import io
     from PIL import Image
     image = io.BytesIO()
@@ -442,7 +443,7 @@ def test_batch_note_does_not_ground_every_candidate(app, client, location):
                  attributes={'capabilities': [], 'parameters': {'author': _read(quote, quote, 'note')}}),
         ]
 
-    app.config['GROUP_RECOGNIZER'] = groups
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: groups(paths))
     bid = uid()
     created = client.post('/api/batches', json={
         'id': bid, 'photos': [first, second], 'location_id': location,
@@ -573,7 +574,7 @@ def test_review_queue_masks_candidate_serials(app, client, location):
                      photo_indices=[1], attributes={'capabilities': [], 'parameters': {
                          'serial_number': _read(serial, evidence)}})]
 
-    app.config['GROUP_RECOGNIZER'] = groups
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: groups(paths))
     uploaded = photo(client)[0]
     bid = uid()
     created = client.post('/api/batches', json={

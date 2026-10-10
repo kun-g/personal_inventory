@@ -14,6 +14,7 @@ from inventory.errors import NOT_FOUND_MESSAGE, DomainError
 from inventory.values import identifier, now, text, photo_id as validate_photo_id
 from inventory.quantities import quantity_value, subtract
 from inventory.items.completion import bound_assessments
+from inventory.items.prompt import PHOTO_PROMPT
 
 ITEM_FIELDS = frozenset(('name', 'location_id', 'quantity', 'precision', 'unit', 'category',
                          'model', 'condition', 'identity', 'notes', 'photos'))

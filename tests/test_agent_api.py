@@ -1,4 +1,5 @@
 """Additive API contracts, audit snapshots, concurrency and legacy compatibility."""
+from inventory.models.fake import FakeVisionModel
 import json
 from concurrent.futures import ThreadPoolExecutor
 
@@ -82,7 +83,7 @@ def test_revert_rejects_legacy_creation_and_bad_inputs(client, location):
 def test_agent_commit_audit(app, client, location):
     data = payload(client, location)
     batch = client.post('/api/batches', json={'id': uid(), 'photos': data['photos'], 'location_id': location}, headers=H).json
-    app.config['GROUP_RECOGNIZER'] = lambda paths: [dict(name='元件', photo_indices=[1])]
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [dict(name='元件', photo_indices=[1])])
     assert app.run_batch_job()
     batch = client.get('/api/batches/' + batch['id']).json
     batch['candidates'][0]['selected'] = True
@@ -101,7 +102,7 @@ def test_agent_commit_audit(app, client, location):
 def test_agent_commit_atomic_rollback_and_version(app, client, location):
     data = payload(client, location)
     batch = client.post('/api/batches', json={'id': uid(), 'photos': data['photos'], 'location_id': location}, headers=H).json
-    app.config['GROUP_RECOGNIZER'] = lambda paths: [dict(name='A', photo_indices=[1]), dict(name='B', photo_indices=[1])]
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [dict(name='A', photo_indices=[1]), dict(name='B', photo_indices=[1])])
     app.run_batch_job()
     batch = client.get('/api/batches/' + batch['id']).json
     ids = [r['id'] for r in batch['candidates']]
@@ -121,7 +122,7 @@ def test_agent_commit_atomic_rollback_and_version(app, client, location):
 
 
 def test_agent_recognition_receipt(app, client, location, monkeypatch):
-    monkeypatch.setenv('INVENTORY_VISION_MODEL', 'test-agent-vision-model')
+    app.model_context.model.name = 'test-agent-vision-model'
     data = {**payload(client, location), 'identity': 'confirmed'}
     client.post('/api/items', json=data, headers=H)
     args = {'operation_id': uid(), 'reason': '[agent] 识别'}
@@ -129,7 +130,7 @@ def test_agent_recognition_receipt(app, client, location, monkeypatch):
     result = client.post(path, json=args, headers=H)
     assert result.status_code == 202
     assert result.json['model'] == 'test-agent-vision-model'
-    app.config['RECOGNIZER'] = lambda paths: {'name': '测试器件'}
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: {'name': '测试器件', 'category': '其他', 'model': '', 'evidence': '', 'uses': '', 'uncertainty': '', 'confidence': 'low'})
     assert app.run_recognition_job()
     current = client.get(f"/api/items/{data['id']}/recognition").json
     assert current['status'] == 'ready' and current['model'] == 'test-agent-vision-model'
@@ -143,7 +144,7 @@ def test_agent_recognition_receipt(app, client, location, monkeypatch):
 def test_agent_candidate_id_collision_is_structured_and_atomic(app, client, location):
     data = payload(client, location)
     batch = client.post('/api/batches', json={'id': uid(), 'photos': data['photos'], 'location_id': location}, headers=H).json
-    app.config['GROUP_RECOGNIZER'] = lambda paths: [dict(name='A', photo_indices=[1]), dict(name='B', photo_indices=[1])]
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [dict(name='A', photo_indices=[1]), dict(name='B', photo_indices=[1])])
     assert app.run_batch_job()
     batch = client.get('/api/batches/' + batch['id']).json
     ids = [r['id'] for r in batch['candidates']]

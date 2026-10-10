@@ -1,4 +1,5 @@
 """User-supplied quantities stay grounded in notes and require review before inventory."""
+from inventory.models.fake import FakeVisionModel
 import io
 
 from PIL import Image, ImageDraw
@@ -10,7 +11,7 @@ from test_app import H, app, client, location, photo, uid
 
 def collect(app, client, location, monkeypatch, rows, *, note='', photo_notes=None, photos=None):
     photos = photos or [photo(client)[0]]
-    monkeypatch.setattr(batches, 'vision_json', lambda *args: {'items': rows})
+    app.model_context.model.response = {'items': rows}
     response = client.post('/api/batches', headers=H, json=dict(
         id=uid(), photos=photos, location_id=location, note=note, photo_notes=photo_notes or {}))
     assert response.status_code == 201
@@ -133,14 +134,13 @@ def test_explicit_count_can_be_extracted_alongside_dimensions():
     assert batches.quantity_from_notes(row, dict(note='3 根 1.5 米线材'), [])['quantity'] == 3
 
 
-def test_quantity_provenance_is_not_resent_outside_note_boundary(monkeypatch):
+def test_quantity_provenance_is_not_resent_outside_note_boundary(monkeypatch, fake_model, model_context):
     prompts = []
-    monkeypatch.setattr(batches, 'vision_json', lambda paths, prompt, tokens:
-                        prompts.append(prompt) or {'items': [model_row()]})
+    fake_model.response = lambda paths, prompt, tokens: prompts.append(prompt) or {'items': [model_row()]}
     note = '大概 40 根'
     original = dict(name='线材', notes='证据', quantity_locked=False,
                     quantity_evidence=['quote:' + note, 'sentence:' + note])
-    batches.recognize_groups(['p'], '重新核对', [original], note=note)
+    batches.recognize_groups(['p'], '重新核对', [original], note=note, ctx=model_context)
     prefix, references = prompts[0].split(batches.NOTE_PROMPT)
     assert note not in prefix and 'quantity_evidence' not in prefix
     assert references.count(note) == 1
@@ -162,7 +162,7 @@ def test_one_quote_cannot_supply_multiple_candidates(app, client, location, monk
 
 
 def regroup(app, client, monkeypatch, batch, ids, rows):
-    monkeypatch.setattr(batches, 'vision_json', lambda *args: {'items': rows})
+    app.model_context.model.response = {'items': rows}
     response = client.post('/api/batches/' + batch['id'] + '/feedback', headers=H, json=dict(
         operation_id=uid(), version=batch['version'], candidate_ids=ids, opinion='重新核对'))
     assert response.status_code == 202 and app.run_batch_job()
@@ -198,6 +198,7 @@ def test_quantity_lock_survives_save_restart_and_repeated_regroup(app, client, l
         version=batch['version'], candidates=batch['candidates']))
     assert saved.status_code == 200 and saved.json['candidates'][0]['quantity_locked']
     restarted = create_app(app.config['DATA_DIR'], password='test-password', testing=True)
+    restarted.model_context.model = FakeVisionModel()
     with restarted.test_client() as other:
         assert other.post('/api/login', json={'password': 'test-password'}, headers=H).status_code == 200
         batch = other.get('/api/batches/' + batch['id']).json
@@ -369,20 +370,20 @@ def test_quantity_quote_cannot_come_from_another_photos_notes(app, client, locat
 
 def test_fake_group_recognizer_cannot_bypass_quantity_provenance(app, client, location, monkeypatch):
     row = model_row(quantity=3, precision='exact', unit='块', quantity_quote='3 块')
-    app.config['GROUP_RECOGNIZER'] = lambda *args, **kwargs: [row]
-    batch = collect(app, client, location, monkeypatch, [], note='没有数量信息')
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [row])
+    batch = collect(app, client, location, monkeypatch, [row], note='没有数量信息')
     assert batch['candidates'][0]['quantity'] == 1
     assert '数量来自说明' not in batch['candidates'][0]['notes']
 
 
-def test_merging_quantified_candidates_resets_quantity(app, client, location, monkeypatch):
+def test_merging_quantified_candidates_resets_quantity(app, client, location, monkeypatch, fake_model):
     photos = two_photos(app, client)
     row = model_row(quantity=3, precision='exact', unit='块', quantity_quote='3 块')
     second = {**row, 'quantity': 2, 'quantity_quote': '两块', 'photo_indices': [2]}
     batch = collect(app, client, location, monkeypatch, [row, second],
                     photos=photos, photo_notes={photos[0]: '3 块', photos[1]: '两块'})
     assert [r['quantity'] for r in batch['candidates']] == [3, 2]
-    monkeypatch.setattr(batches, 'vision_json', lambda *args: {'items': [{**row, 'photo_indices': [1, 2]}]})
+    fake_model.response = lambda *args: {'items': [{**row, 'photo_indices': [1, 2]}]}
     response = client.post('/api/batches/' + batch['id'] + '/feedback', headers=H, json=dict(
         operation_id=uid(), version=batch['version'], candidate_ids=[r['id'] for r in batch['candidates']],
         opinion='这些照片属于同一件实物，请合并为一件；数量保持未知。'))

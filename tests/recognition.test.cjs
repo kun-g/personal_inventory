@@ -13,8 +13,9 @@ test('recognition UI explains cloud processing without stale local-model claims'
  assert.match(html,/新登记的待确认物品会发送预览图到云端识别/);
  assert.match(html,/照片预览会发送到云端 Claude 识别/);
  const script=fs.readFileSync('static/recognition.js','utf8');
- assert.match(script,/等待云端识别/);
- assert.match(script,/云端模型正在识别照片预览/);
+ assert.match(script,/InventoryModel.name\(\)/);
+ assert.match(script,/正在识别照片预览/);
+ assert.match(script,/InventoryModel.error\(job\)/);
 });
 
 test('collection discloses sending previews and notes to the cloud',()=>{

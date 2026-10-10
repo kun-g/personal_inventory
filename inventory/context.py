@@ -1,6 +1,8 @@
 """Application dependencies for a write; no framework objects enter the kernel."""
 from dataclasses import dataclass, field
 from typing import Callable
+from pathlib import Path
+from inventory.models import VisionModel, configured_model
 
 
 @dataclass
@@ -17,6 +19,8 @@ class Context:
     showcase_background: Callable | None = None
     photo_state: Callable | None = None
     merge_attribute_history: Callable | None = None
+    model: VisionModel = field(default_factory=configured_model)
+    data_dir: Path | None = None
     _pending: set = field(default_factory=set, init=False)
     _operation_id: str | None = field(default=None, init=False)
     _audit_reason: str | None = field(default=None, init=False)

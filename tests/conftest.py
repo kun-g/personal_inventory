@@ -4,7 +4,9 @@ import http.client
 import os
 
 import pytest
-import recognition
+from inventory.models import anthropic as recognition
+from inventory.models.fake import FakeVisionModel
+from inventory.context import Context
 import book_lookup
 
 
@@ -30,3 +32,15 @@ def isolated_vision_http(monkeypatch):
     monkeypatch.setattr(http.client.HTTPSConnection, 'connect', blocked)
     yield original_open
     assert not unexpected, 'A test attempted an unmocked HTTP request'
+
+
+@pytest.fixture
+def fake_model():
+    return FakeVisionModel()
+
+
+@pytest.fixture
+def model_context(fake_model, tmp_path, request):
+    if 'app' in request.fixturenames:
+        return request.getfixturevalue('app').model_context
+    return Context(None, model=fake_model, data_dir=tmp_path)

@@ -47,7 +47,7 @@ async function lookupBook() {
 function renderBookLookup() {
   const schema = attributeSchemas?.schemas?.['书籍与资料/书籍'];
   const attempts = bookLookup.attempts.map(attempt =>
-    `<p class="small muted">${escapeHTML(attempt.provider)}：${escapeHTML(attempt.message)}</p>`).join('');
+    `<p class="small muted">${escapeHTML(attempt.provider)}：${escapeHTML(InventoryModel.error(attempt, attempt.message))}</p>`).join('');
   const cards = bookLookup.candidates.map((candidate, index) => {
     const facts = Object.entries(candidate.document.parameters).map(([key, fact]) => {
       const previous = bookLookup.current_parameters?.[key];

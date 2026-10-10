@@ -13,11 +13,11 @@ def row(quantity=3, *, quote='3 个', unit='个', precision='exact', **fields):
 
 
 @pytest.fixture
-def recognize(monkeypatch):
+def recognize(monkeypatch, fake_model, model_context):
     def run(text, rows, *, photos=None, photo_notes=None, originals=None):
-        monkeypatch.setattr(batches, 'vision_json', lambda *args: {'items': rows})
+        fake_model.response = lambda *args: {'items': rows}
         return batches.recognize_groups(photos or ['p'], note=text, photo_notes=photo_notes,
-                                        originals=originals, feedback='重新核对' if originals else None)
+                                        originals=originals, feedback='重新核对' if originals else None, ctx=model_context)
     return run
 
 

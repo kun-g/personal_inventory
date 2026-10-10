@@ -61,12 +61,22 @@ class InventoryError(ValueError):
         self.payload = payload
 
 
+def transport_error(message, *, timeout=False):
+    return InventoryError(message, payload={
+        'error': message, 'code': 'transport_unavailable', 'retry': 'wait',
+        'details': {'reason': 'timeout' if timeout else 'network'},
+    })
+
+
 class _InventoryMCP(FastMCP):
     async def call_tool(self, name, arguments):
         try:
             return await super().call_tool(name, arguments)
         except ToolError as error:
             cause = error.__cause__
+            if isinstance(cause, httpx.HTTPError):
+                cause = transport_error('库存 HTTP 请求失败；相同参数可安全重试',
+                                        timeout=isinstance(cause, httpx.TimeoutException))
             if not isinstance(cause, InventoryError) or cause.payload is None:
                 raise
             # Catch outside FastMCP's success-output validation: errors do not
@@ -222,9 +232,11 @@ async def download_photo(source):
                         if index == len(checked) - 1:
                             raise
     except TimeoutError:
-        raise InventoryError('图片 URL 下载超过总时限') from None
-    except (httpx.HTTPError, httpx.InvalidURL, OSError):
+        raise transport_error('图片 URL 下载超过总时限', timeout=True) from None
+    except httpx.InvalidURL:
         raise InventoryError('图片 URL 下载失败') from None
+    except (httpx.HTTPError, OSError) as exc:
+        raise transport_error('图片 URL 下载失败', timeout=isinstance(exc, (httpx.TimeoutException, TimeoutError))) from None
 
 
 class PhotoSource(BaseModel):
@@ -336,7 +348,8 @@ class InventoryClient:
                 return self.http.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
             # Avoid reflecting URLs, photo bytes, passwords or cookies in tool errors.
-            raise InventoryError(f'库存 HTTP 请求失败（{type(exc).__name__}）；相同参数可安全重试') from None
+            message = f'库存 HTTP 请求失败（{type(exc).__name__}）；相同参数可安全重试'
+            raise transport_error(message, timeout=isinstance(exc, httpx.TimeoutException)) from None
 
     @staticmethod
     def check(response):
@@ -349,7 +362,7 @@ class InventoryClient:
                 message = '库存请求失败'
             payload = None
             if isinstance(body.get('code'), str) and isinstance(body.get('retry'), str):
-                payload = {**body, 'error': message, 'status': response.status_code}
+                payload = {'status': response.status_code, **body, 'error': message}
             raise InventoryError(f'HTTP {response.status_code}: {message}', payload=payload)
         return response
 
@@ -472,7 +485,7 @@ class InventoryClient:
                         payload['photo_notes'] = resolve_photo_notes(fields['photo_notes'], ids)
                     result = await anyio.to_thread.run_sync(self.submit, op, 'POST', endpoint, payload, abandon_on_cancel=True)
         except TimeoutError:
-            raise InventoryError('照片操作超过总时限；相同参数可安全重试') from None
+            raise transport_error('照片操作超过总时限；相同参数可安全重试', timeout=True) from None
         # This advisory read must never turn a confirmed commit/replay into a failed write.
         # Give it only the remaining tool budget, with its own timeout outside the write scope.
         try:
@@ -806,7 +819,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 return await anyio.to_thread.run_sync(lambda: client.submit(op, 'POST',
                     f'/api/agent/items/{item_id}/showcase/candidates', {**fields, 'photo_id': photo_id}), abandon_on_cancel=True)
         except TimeoutError as error:
-            raise InventoryError('提交候选超时，可用相同参数重试') from error
+            raise transport_error('提交候选超时，可用相同参数重试', timeout=True) from None
 
     @tool(annotations=WRITE, description='设置物品当前展示图。必须先展示候选及来源并取得用户明确确认，才可传 confirmed_by_user=true；不能把请求搜索、抠图或生成当作采用确认。传 get_showcase_candidates 返回的 current.version。reference/generated 使用 candidate_id，cutout/original 使用 photo_id；生成图永久标注「AI 生成」。相同参数与 request_key 幂等；409 时重新查看并确认。')
     def set_item_showcase(item_id: str, kind: Literal['cutout', 'reference', 'generated', 'original'],
