@@ -3,16 +3,19 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 function setup(){
- let xhr,tick,now=0,cleared=false;
+ let xhr,tick,now=0,cleared=false,logins=0;
  class Request{
   constructor(){xhr=this;this.upload={};}
-  open(){} setRequestHeader(){} send(){}
+  open(method,path){this.method=method;this.path=path;this.headers=new Headers();}
+  setRequestHeader(key,value){this.headers.set(key,value);} send(body){this.body=body;}
   abort(){this.aborted=true;this.onabort();}
  }
- const context=vm.createContext({XMLHttpRequest:Request,Date:{now:()=>now},setInterval:f=>(tick=f,1),clearInterval:()=>cleared=true});
+ const context=vm.createContext({Headers,FormData,XMLHttpRequest:Request,Date:{now:()=>now},setInterval:f=>(tick=f,1),clearInterval:()=>cleared=true});
+ vm.runInContext(fs.readFileSync('static/api.js','utf8'),context);
+ vm.runInContext('api',context).configure({onUnauthorized:()=>logins++});
  vm.runInContext(fs.readFileSync('static/upload.js','utf8'),context);
- const events=[];const handle=context.uploadPhotoWithProgress({},p=>events.push(p));
- return {xhr,events,handle,advance:ms=>{now+=ms;tick();},cleared:()=>cleared};
+ const events=[];const handle=context.uploadPhotoWithProgress(new FormData(),p=>events.push(p));
+ return {xhr,events,handle,advance:ms=>{now+=ms;tick();},cleared:()=>cleared,logins:()=>logins};
 }
 test('reports actual bytes then server processing and completion',async()=>{
  const s=setup();s.xhr.upload.onprogress({loaded:128,total:512,lengthComputable:true});
@@ -30,4 +33,28 @@ test('progress resets inactivity deadline',async()=>{
 });
 test('HTTP failure reports server error',async()=>{
  const s=setup();s.xhr.status=400;s.xhr.responseText='{"error":"照片格式无效"}';s.xhr.onload();await assert.rejects(s.handle.promise,/照片格式无效/);
+});
+test('upload shares CSRF header and preserves the browser multipart boundary',async()=>{
+ const s=setup();
+ assert.equal(s.xhr.method,'POST');assert.equal(s.xhr.path,'/api/photos');
+ assert.equal(s.xhr.headers.get('X-Inventory-Client'),'web');
+ assert.equal(s.xhr.headers.has('Content-Type'),false);assert.ok(s.xhr.body instanceof FormData);
+ s.handle.cancel();await assert.rejects(s.handle.promise,/已停止上传/);
+});
+test('expired upload session returns to login and keeps the error envelope',async()=>{
+ const s=setup();s.xhr.status=401;
+ s.xhr.responseText=JSON.stringify({error:'请登录',code:'auth_required',retry:'never',details:{reason:'expired'}});
+ s.xhr.onload();
+ await assert.rejects(s.handle.promise,error=>{
+  assert.equal(error.status,401);assert.equal(error.code,'auth_required');assert.equal(error.retry,'never');
+  assert.equal(error.details.reason,'expired');return true;
+ });
+ assert.equal(s.logins(),1);assert.ok(s.cleared());
+});
+test('non-JSON 401 also returns to login; a late response cannot resolve a cancelled upload',async()=>{
+ const s=setup();s.xhr.status=401;s.xhr.responseText='proxy';s.xhr.onload();
+ await assert.rejects(s.handle.promise,/服务器返回异常/);assert.equal(s.logins(),1);
+ const cancelled=setup();cancelled.handle.cancel();cancelled.xhr.status=200;
+ cancelled.xhr.responseText='{"id":"late-photo"}';cancelled.xhr.onload();
+ await assert.rejects(cancelled.handle.promise,/已停止上传/);
 });

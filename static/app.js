@@ -5,16 +5,7 @@ const uid = () => { const b = crypto.getRandomValues(new Uint8Array(16)); b[6]=(
 let locations=[], items=[], draftPhotos=[], objectURLs=[], editItem=null, draftID=uid(), db, working=false, draftChain=Promise.resolve(), toastTimer, locationCreateID=uid();
 let serverReachable=true;
 function toast(message){const dialog=document.querySelector('dialog[open]');(dialog||document.body).appendChild($('toast'));$('toast').textContent=message;$('toast').classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.add('hidden'),6500);}
-async function api(path, options={}){
-  const headers={'X-Inventory-Client':'web',...(options.headers||{})};
-  if(options.body && !(options.body instanceof FormData)){headers['Content-Type']='application/json';options.body=JSON.stringify(options.body);}
-  let response;
-  try{response=await fetch(path,{...options,headers,signal:AbortSignal.timeout(60000)});serverReachable=true;network();}
-  catch(e){serverReachable=false;network();throw new Error('连接中断，记录仍保留在本机，请重试');}
-  const data=await response.json();
-  if(!response.ok){if(response.status===401 && path!='/api/login'){showLogin();}throw Object.assign(new Error(data.error||'请求失败'),{status:response.status,code:data.code,batch_id:data.batch_id});}
-  return data;
-}
+api.configure({onUnauthorized:() => showLogin(), onConnection:reachable => {serverReachable=reachable;network();}});
 function network(){const offline=!navigator.onLine||!serverReachable;$('network').textContent=offline?'等待连接':'已连接';$('network').classList.toggle('offline',offline);}
 function openDB(){return new Promise((resolve,reject)=>{const req=indexedDB.open('you-wu-inventory',1);req.onupgradeneeded=()=>{req.result.createObjectStore('draft');req.result.createObjectStore('queue',{keyPath:'id'});};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
 function store(name,mode,action){return new Promise((resolve,reject)=>{const tx=db.transaction(name,mode);let req;try{req=action(tx.objectStore(name));}catch(e){reject(e);return;}tx.oncomplete=()=>resolve(req?.result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('本地保存失败'));});}
@@ -43,8 +34,8 @@ async function refreshShowcases(){
  if(showcasePollBusy)return;
  showcasePollBusy=true;
  try{
-  const response=await fetch('/api/items/showcases',{signal:AbortSignal.timeout(5000)});if(!response.ok)return;
-  const next=Object.fromEntries((await response.json()).map(value=>[value.item_id,value]));
+  const values=await api('/api/items/showcases',{timeout:5000,background:true});
+  const next=Object.fromEntries(values.map(value=>[value.item_id,value]));
   if(JSON.stringify(next)!==JSON.stringify(itemShowcases)){itemShowcases=next;renderItems();if($('detail-dialog').open)renderItemHero();}
  }catch{/* Optional decoration must not block inventory. */}
  finally{showcasePollBusy=false;}
@@ -65,8 +56,7 @@ async function loadCategorySuggestions(){
  const lists=['edit-categories','review-categories'].map($).filter(list=>list&&!populatedCategoryLists.has(list));
  if(!lists.length)return;
  if(!categorySuggestionsPromise){
-  categorySuggestionsPromise=fetch('/api/categories',{signal:AbortSignal.timeout(60000)})
-   .then(response=>{if(!response.ok)throw new Error('Categories unavailable');return response.json();})
+  categorySuggestionsPromise=api('/api/categories',{background:true})
    .then(categories=>categories.flatMap(c=>[c.name,...c.children.map(child=>c.name+'/'+child)]))
    .catch(()=>{categorySuggestionsPromise=null;return null;});
  }
