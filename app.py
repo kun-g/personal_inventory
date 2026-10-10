@@ -5,15 +5,14 @@ import json
 import os
 from pathlib import Path
 import secrets
-import sqlite3
 import threading
 import time
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory, session
+from flask import Flask, g, jsonify, request, send_file, send_from_directory, session
 from categories import category_table
 from inventory import db as inventory_db
-from inventory.errors import DomainError
+from inventory.errors import BAD_REQUEST_MESSAGE, DomainError, NOT_FOUND_MESSAGE
 from inventory.items import service as items_service
 # Compatibility exports for existing callers; rules are owned by inventory.
 from inventory.items import item_dict
@@ -26,7 +25,6 @@ import qrcode
 from pillow_heif import register_heif_opener
 
 register_heif_opener()
-from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
 ROOT = Path(__file__).resolve().parent
@@ -89,12 +87,12 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         if request.method in ('POST', 'PUT', 'DELETE', 'PATCH'):
             origin = request.headers.get('Origin')
             if origin and origin != request.host_url.rstrip('/'):
-                abort(403, '请在应用页面内操作')
+                raise DomainError('forbidden', '请在应用页面内操作')
             if request.headers.get('X-Inventory-Client') != 'web':
-                abort(403, '缺少请求校验标记')
+                raise DomainError('forbidden', '缺少请求校验标记')
         if request.path.startswith(('/api/', '/photos/')) and request.path not in ('/api/login', '/api/session'):
             if not app.config['NO_AUTH'] and not session.get('authenticated'):
-                abort(401, '请先输入访问口令')
+                raise DomainError('auth_required', '请先输入访问口令')
 
     @app.after_request
     def headers(response):
@@ -105,23 +103,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         return response
 
-    @app.errorhandler(HTTPException)
-    def http_error(error):
-        return jsonify(error=error.description), error.code
-
-    @app.errorhandler(DomainError)
-    def domain_error(error):
-        payload = error.to_dict()
-        if error.code == 'location_version_conflict':
-            payload['version'] = error.details['current']
-        elif error.details and (error.code.startswith(('audit_', 'idle_'))
-                                or error.code in ('location_not_empty', 'batch_notes_conflict')):
-            payload.update(error.details)
-        return jsonify(payload), error.status
-
-    @app.errorhandler(sqlite3.IntegrityError)
-    def integrity_error(error):
-        return jsonify(error='记录冲突，请刷新后重试'), 409
+    from web.errors import install as install_errors
+    install_errors(app)
 
     @app.get('/')
     def index():
@@ -141,11 +124,11 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         with lock:
             recent = [t for t in attempts.get(address, []) if t > time.time() - 300]
             if len(recent) >= 12:
-                abort(429, '尝试次数较多，请五分钟后重试')
+                raise DomainError('rate_limited', '尝试次数较多，请五分钟后重试')
             attempts[address] = recent + [time.time()]
         supplied = (request.get_json(silent=True) or {}).get('password', '')
         if not isinstance(supplied, str) or len(supplied) > 200 or not check_password_hash(app.config['PASSWORD_HASH'], supplied):
-            abort(401, '访问口令不正确')
+            raise DomainError('auth_required', '访问口令不正确')
         with lock:
             attempts.pop(address, None)
         session.clear()
@@ -160,7 +143,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     def body():
         value = request.get_json(silent=True)
         if not isinstance(value, dict):
-            abort(400, '需要 JSON 对象')
+            raise DomainError('invalid', '需要 JSON 对象')
         return value
 
     from locations import install as install_locations
@@ -190,10 +173,10 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     @app.get('/api/locations/<loc_id>/qr')
     def location_qr(loc_id):
         if not db().execute('SELECT 1 FROM locations WHERE id=?', (loc_id,)).fetchone():
-            abort(404)
+            raise DomainError('not_found', NOT_FOUND_MESSAGE)
         public = os.environ.get('INVENTORY_PUBLIC_URL', request.host_url).rstrip('/')
         if urlsplit(public).scheme not in ('http', 'https'):
-            abort(400, '访问地址配置错误')
+            raise DomainError('invalid', '访问地址配置错误')
         output = io.BytesIO()
         qrcode.make(public + '/?location=' + loc_id).save(output, format='PNG')
         output.seek(0)
@@ -223,7 +206,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     def update_item(item_id):
         b = body()
         if b.get('id') != item_id:
-            abort(400)
+            raise DomainError('invalid', BAD_REQUEST_MESSAGE)
         return operation_response(transaction_item(db(), b, b, True))
 
     @app.get('/api/items')
@@ -234,7 +217,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         value = request.args.get('value', '').strip()
         category = request.args.get('category', '').strip()
         if bool(parameter) != bool(value):
-            abort(400, '参数筛选需要同时给出 parameter 和 value')
+            raise DomainError('invalid', '参数筛选需要同时给出 parameter 和 value')
         rows = db().execute('SELECT * FROM items ORDER BY created_at DESC').fetchall()
         if not capability and not parameter and not category:
             return jsonify([item_dict(row) for row in rows])
@@ -270,7 +253,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     def item_detail(item_id):
         item = db().execute('SELECT * FROM items WHERE id=?', (identifier(item_id),)).fetchone()
         if item is None:
-            abort(404, '物品不存在')
+            raise DomainError('not_found', '物品不存在')
         return jsonify(item_dict(item))
 
     @app.post('/api/items/<item_id>/move')

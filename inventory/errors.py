@@ -13,12 +13,14 @@ ERRORS = {
     'auth_required': (401, 'never'),
     'forbidden': (403, 'never'),
     'not_found': (404, 'never'),
+    'method_not_allowed': (405, 'never'),
     'version_conflict': (409, 'refresh'),
     'operation_reused': (409, 'never'),
     'id_taken': (409, 'never'),
     'already_linked': (409, 'never'),
     'busy': (409, 'wait'),
     'invalid_state': (409, 'never'),
+    'integrity_conflict': (409, 'refresh'),
     'location_cycle': (409, 'refresh'),
     'location_parent_missing': (409, 'refresh'),
     'location_code_conflict': (409, 'refresh'),
@@ -50,13 +52,17 @@ ERRORS = {
     'idle_not_candidate': (409, 'refresh'),
 
     'not_ready': (409, 'wait'),
+    'payload_too_large': (413, 'never'),
+    'unsupported_media_type': (415, 'never'),
+    'range_not_satisfiable': (416, 'never'),
     'rate_limited': (429, 'wait'),
     'model_unavailable': (503, 'wait'),
     'internal': (500, 'same'),
 }
 
-# Werkzeug's default 404 text; kept so responses stay byte-identical while
-# routes migrate. Replace with a Chinese message in the error-code step.
+# Existing default messages are part of the compatibility contract too.
+BAD_REQUEST_MESSAGE = ('The browser (or proxy) sent a request that this server '
+                       'could not understand.')
 NOT_FOUND_MESSAGE = ('The requested URL was not found on the server. If you entered the URL '
                      'manually please check your spelling and try again.')
 
@@ -80,7 +86,5 @@ class DomainError(Exception):
 
     def to_dict(self):
         """`error` keeps its old meaning so existing clients need no change."""
-        value = {'error': self.message, 'code': self.code, 'retry': self.retry}
-        if self.details:
-            value['details'] = self.details
-        return value
+        return {'error': self.message, 'code': self.code, 'retry': self.retry,
+                'details': self.details}

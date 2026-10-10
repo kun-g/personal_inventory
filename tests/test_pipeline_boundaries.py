@@ -204,7 +204,7 @@ def test_impossible_batch_retry_does_not_tell_client_to_wait(http_app):
     client.post(f'/api/batches/{batch["id"]}/manual', headers=H)
     retry = client.post(f'/api/batches/{batch["id"]}/retry', headers=H)
     assert retry.status_code == 409
-    assert retry.json == {'code': 'invalid_state', 'error': '这批照片已有整理结果', 'retry': 'never'}
+    assert retry.json == {'code': 'invalid_state', 'error': '这批照片已有整理结果', 'retry': 'never', 'details': {}}
 
 
 def test_every_inventory_write_route_has_one_agent_entry(http_app):

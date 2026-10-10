@@ -13,7 +13,6 @@ import warnings
 import zipfile
 
 import yaml
-from werkzeug.exceptions import Conflict, HTTPException
 from app import create_app, now
 from inventory.context import Context
 from inventory.operations import apply as apply_operation
@@ -91,9 +90,6 @@ def normalize_categories(data, apply=False, confirmed=None):
                     except DomainError as exc:
                         row['error'] = dict(code='conflict' if exc.status == 409 else 'write_failed',
                                             message=exc.message)
-                    except HTTPException as exc:
-                        row['error'] = dict(code='conflict' if isinstance(exc, Conflict) else 'write_failed',
-                                            message=exc.description)
                     active_row = None
         except Exception as exc:
             # System/storage failures and unexpected bugs must stop further writes.

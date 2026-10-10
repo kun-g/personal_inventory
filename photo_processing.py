@@ -3,8 +3,10 @@ import hashlib
 import io
 import secrets
 import threading
-from flask import abort, jsonify, request, Response
+from flask import jsonify, request, Response
 from PIL import Image, ImageOps
+
+from inventory.errors import DomainError, NOT_FOUND_MESSAGE
 
 
 def render_preview(raw):
@@ -38,7 +40,7 @@ def install(app):
     def require_user_photo(photo_id):
         if origin(photo_id) != 'user' or app.db().execute(
                 'SELECT 1 FROM showcase_candidates WHERE photo_id=? LIMIT 1', (photo_id,)).fetchone():
-            abort(400, '参考图或 AI 生成图不能用作实拍照片；请通过 /api/photos 上传实拍')
+            raise DomainError('invalid', '参考图或 AI 生成图不能用作实拍照片；请通过 /api/photos 上传实拍')
 
     app.photo_origin = origin
     app.require_user_photo = require_user_photo
@@ -71,16 +73,16 @@ def install(app):
     @app.post('/api/showcase/photos/<kind>')
     def upload_showcase(kind):
         if kind not in ('reference', 'generated'):
-            abort(400, '候选图片来源必须为 reference 或 generated')
+            raise DomainError('invalid', '候选图片来源必须为 reference 或 generated')
         return store_upload(kind)
 
     def store_upload(photo_origin):
         file = request.files.get('photo')
         if file is None:
-            abort(400, '请选择照片')
+            raise DomainError('invalid', '请选择照片')
         raw = file.read(20 * 1024 * 1024 + 1)
         if len(raw) > 20 * 1024 * 1024:
-            abort(413, '单张照片需小于 20 MB')
+            raise DomainError('payload_too_large', '单张照片需小于 20 MB')
         # Cheap container signature/size check only. No image decoding in this request.
         if raw.startswith(b'\xff\xd8\xff'):
             ext = 'jpg'
@@ -91,7 +93,7 @@ def install(app):
         elif raw[4:8] == b'ftyp' and any(b in raw[8:64] for b in (b'heic',b'heix',b'mif1',b'hevc')):
             ext = 'heic'
         else:
-            abort(400, '请选择 JPEG、PNG、WebP 或 HEIC 照片')
+            raise DomainError('invalid', '请选择 JPEG、PNG、WebP 或 HEIC 照片')
         digest = hashlib.sha256(raw).hexdigest()
         original, photo_id = digest + '.' + ext, digest + '.preview.jpg'
         with app.db():
@@ -99,7 +101,7 @@ def install(app):
             prior = app.db().execute('SELECT origin FROM photo_jobs WHERE id=?', (photo_id,)).fetchone()
             if (prior and prior['origin'] != photo_origin) or (
                     not prior and photo_origin != 'user' and legacy_photo(photo_id)):
-                abort(400, '照片来源已确定，不能将实拍、参考图或 AI 生成图互相转换')
+                raise DomainError('invalid', '照片来源已确定，不能将实拍、参考图或 AI 生成图互相转换')
             if photo_origin == 'user':
                 require_user_photo(photo_id)
             atomic_write(original, raw)
@@ -122,7 +124,7 @@ def install(app):
     def placeholder(photo_id):
         row = app.db().execute('SELECT status FROM photo_jobs WHERE id=?', (photo_id,)).fetchone()
         if not row:
-            abort(404)
+            raise DomainError('not_found', NOT_FOUND_MESSAGE)
         message = '照片已保存，预览准备中' if row['status'] != 'failed' else '原照片已保存，预览失败'
         svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#e7eddd"/><text x="200" y="150" text-anchor="middle" fill="#214f3c" font-size="20">{message}</text></svg>'
         return Response(svg, mimetype='image/svg+xml')

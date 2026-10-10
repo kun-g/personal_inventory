@@ -113,4 +113,4 @@ def test_http_error_keeps_message_and_adds_code(tmp_path):
     client.post('/api/login', json={'password': 'test-password'}, headers=headers)
     response = client.post('/api/locations', json={'id': 'not-a-uuid', 'name': 'x', 'code': 'X'}, headers=headers)
     assert response.status_code == 400
-    assert response.json == {'error': '记录编号无效', 'code': 'invalid', 'retry': 'never'}
+    assert response.json == {'error': '记录编号无效', 'code': 'invalid', 'retry': 'never', 'details': {}}

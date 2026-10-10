@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 from starlette.responses import JSONResponse
 import uvicorn
 
+from inventory.errors import DomainError
+
 MCP_HOSTS = ('127.0.0.1', '::1')
 MCP_PORT = 8760
 HTTP_MAX_BODY_BYTES = 32 * 1024 * 1024
@@ -112,7 +114,7 @@ class LocalHTTP:
         credentials = [value for key, value in scope['headers'] if key.lower() == b'authorization']
         scheme, _, value = credentials[0].partition(b' ') if len(credentials) == 1 else (b'', b'', b'')
         if scheme.lower() != b'bearer' or not hmac.compare_digest(value, self.token):
-            return await JSONResponse({'error': '需要有效的 MCP bearer token'}, status_code=401,
+            return await JSONResponse(DomainError('auth_required', '需要有效的 MCP bearer token').to_dict(), status_code=401,
                 headers={'WWW-Authenticate': 'Bearer'})(scope, receive, send)
 
         # Keep the SDK's streaming body limiter, including chunked requests, but
@@ -123,7 +125,8 @@ class LocalHTTP:
             nonlocal rejected
             if message['type'] == 'http.response.start' and message['status'] == 413:
                 rejected = True
-                await JSONResponse({'error': HTTP_BODY_LIMIT_MESSAGE}, status_code=413)(scope, receive, send)
+                await JSONResponse(DomainError('payload_too_large', HTTP_BODY_LIMIT_MESSAGE).to_dict(),
+                                   status_code=413)(scope, receive, send)
             elif not rejected:
                 await send(message)
 

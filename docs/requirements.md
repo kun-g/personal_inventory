@@ -192,6 +192,8 @@ AI 识别：可手动触发 `POST /api/items/<id>/recognition`，轮询 GET 获�
 
 全部 JSON，写操作需同源。错误响应带中文描述。
 
+库存 HTTP 错误统一为 `{error, code, retry, details}`，`details` 无补充信息时为 `{}`。原有 `error` 文案、HTTP 状态码和兼容字段（如 `version`、`batch_id`）保留，前端继续读取 `error`。`retry` 为 `never`（停止）、`refresh`（重读后决定）、`wait`（等待后原样重试）或 `same`（同一幂等编号原样重试一次）；领域错误码见 `inventory/errors.py`，少见框架状态使用 `http_<状态码>`。未预期异常返回 HTTP 500、`code: internal` 和固定文案，不包含异常原文、堆栈、路径或密钥。MCP 工具失败保持 `isError: true`，在 JSON 文本及 `structuredContent` 中透传这些字段，并附 `status` 表示后端 HTTP 状态。
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | /api/session | `{authenticated, no_auth}` |

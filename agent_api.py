@@ -1,6 +1,7 @@
 """Compatibility HTTP endpoints; all agent mutations use the inventory pipeline."""
 import json
-from flask import abort, jsonify
+from flask import jsonify
+from inventory.errors import DomainError
 from inventory.values import identifier
 from inventory.operations import apply
 from inventory.items.service import AgentCreateItem, RevertItem, RequestRecognition
@@ -13,7 +14,7 @@ def install(app, transaction_item, validate_item, item_dict, body, now):
     def agent_operation(operation_id):
         row = app.db().execute('SELECT kind,result FROM operations WHERE id=?', (identifier(operation_id),)).fetchone()
         if not row:
-            abort(404, '操作尚未提交')
+            raise DomainError('not_found', '操作尚未提交')
         return jsonify(kind=row['kind'], result=json.loads(row['result']))
 
     @app.post('/api/agent/items')

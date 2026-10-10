@@ -23,6 +23,7 @@ import uuid
 import anyio
 import httpx
 from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -55,7 +56,24 @@ ATTRIBUTE_RETRY = '设置属性必须提供非空 request_key：同一次动作�
 
 
 class InventoryError(ValueError):
-    pass
+    def __init__(self, message, *, payload=None):
+        super().__init__(message)
+        self.payload = payload
+
+
+class _InventoryMCP(FastMCP):
+    async def call_tool(self, name, arguments):
+        try:
+            return await super().call_tool(name, arguments)
+        except ToolError as error:
+            cause = error.__cause__
+            if not isinstance(cause, InventoryError) or cause.payload is None:
+                raise
+            # Catch outside FastMCP's success-output validation: errors do not
+            # conform to a tool's successful result schema (e.g. a list of items).
+            return CallToolResult(
+                isError=True, structuredContent=cause.payload,
+                content=[TextContent(type='text', text=json.dumps(cause.payload, ensure_ascii=False))])
 
 
 def checkout_environment(checkout):
@@ -324,10 +342,15 @@ class InventoryClient:
     def check(response):
         if not response.is_success:
             try:
-                message = response.json().get('error', '库存请求失败')
+                body = response.json()
+                message = body.get('error', '库存请求失败')
             except (ValueError, AttributeError):
+                body = {}
                 message = '库存请求失败'
-            raise InventoryError(f'HTTP {response.status_code}: {message}')
+            payload = None
+            if isinstance(body.get('code'), str) and isinstance(body.get('retry'), str):
+                payload = {**body, 'error': message, 'status': response.status_code}
+            raise InventoryError(f'HTTP {response.status_code}: {message}', payload=payload)
         return response
 
     def login(self, expired_generation=None):
@@ -537,7 +560,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     if client is None:
         raise InventoryError('创建 MCP 服务需要 InventoryClient')
     authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
-    mcp = FastMCP('inventory', instructions=RULES + RETRY +
+    mcp = _InventoryMCP('inventory', instructions=RULES + RETRY +
                  '用户已允许 agent 直接核对和写入；逐次确认由客户端权限决定。'
                  '展示图选择和书籍 ISBN 补全例外：必须先获得用户对具体候选的明确确认；生成图仅用户要求时生成，永久标注 AI 生成。'
                  '展示图工作流先读 inventory://showcase。delete_location 可物理删除无引用的空位置并通过历史恢复；物品不提供物理删除。'
