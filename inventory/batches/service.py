@@ -100,6 +100,16 @@ def validate_candidates(ctx, b, rows):
         fields_by_id[rid]=fields
         photos=json.loads(fields['photos'])
         trusted={k:original[rid][k] for k in ('quantity_locked','quantity_evidence','source_candidate_ids') if rid in original and k in original[rid]}
+        if rid not in original:
+            # A client-side replacement must retain locks tied to the same photos.
+            sources=[source for source in b['candidates']
+                     if set(source['photos']) & set(photos) and quantity_locked(source,b)]
+            if sources:
+                trusted['quantity_locked']=True
+                trusted['source_candidate_ids']=list(dict.fromkeys(
+                    ancestor for source in sources for ancestor in source.get('source_candidate_ids',[source['id']])))
+                evidence=list(dict.fromkeys(value for source in sources for value in source.get('quantity_evidence',[])))
+                if evidence:trusted['quantity_evidence']=evidence
         from inventory.items.service import bound_assessments
         trusted['photo_assessments']=bound_assessments(original.get(rid, {}).get('photo_assessments'), photos)
         trusted['quantity_locked']=quantity_locked({'photos':photos,**trusted},b)

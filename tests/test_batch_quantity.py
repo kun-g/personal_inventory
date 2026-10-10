@@ -221,6 +221,68 @@ def test_normalization_discards_raw_quantity_and_forged_metadata():
     assert rows[0]['quantity'] == 3 and rows[0]['quantity_evidence'] != ['forged']
 
 
+@pytest.mark.parametrize('lock_source', ['regroup', 'photo_edit'])
+@pytest.mark.parametrize('keep_all_photos', [True, False])
+def test_replacing_candidate_id_inherits_overlapping_photo_lock(
+        app, client, location, monkeypatch, lock_source, keep_all_photos):
+    photos = two_photos(app, client)
+    row = model_row(quantity=3, precision='exact', unit='块', quantity_quote='3 块')
+    batch = collect(app, client, location, monkeypatch,
+                    [row, {**row, 'photo_indices': [2]}], photos=photos,
+                    photo_notes={photos[0]: '3 块', photos[1]: '3 块'} if lock_source == 'photo_edit' else {},
+                    note='3 块')
+    if lock_source == 'regroup':
+        batch = regroup(app, client, monkeypatch, batch, [r['id'] for r in batch['candidates']],
+                        [{**row, 'photo_indices': [1, 2]}])
+    else:
+        candidate = {**batch['candidates'][0], 'photos': photos}
+        saved = client.put('/api/batches/' + batch['id'], headers=H, json=dict(
+            version=batch['version'], candidates=[candidate]))
+        assert saved.status_code == 200
+        batch = saved.json
+    original = batch['candidates'][0]
+    assert original['quantity_locked']
+    lineage = original.get('source_candidate_ids', [original['id']])
+    evidence = original.get('quantity_evidence')
+    if lock_source == 'photo_edit':
+        assert evidence
+    # Delete the old row and add a new ID; forged provenance must not clear the lock.
+    for _ in range(2):
+        replacement = {**batch['candidates'][0], 'id': uid(),
+                       'photos': photos if keep_all_photos else photos[:1],
+                       'quantity_locked': False, 'source_candidate_ids': [uid()],
+                       'quantity_evidence': ['forged'], 'quantity': 7, 'precision': 'exact'}
+        saved = client.put('/api/batches/' + batch['id'], headers=H, json=dict(
+            version=batch['version'], candidates=[replacement]))
+        assert saved.status_code == 200
+        batch = saved.json
+        candidate = batch['candidates'][0]
+        assert candidate['id'] == replacement['id'] and candidate['quantity_locked']
+        assert candidate['source_candidate_ids'] == lineage
+        assert candidate.get('quantity_evidence') == evidence
+        assert candidate['quantity'] == 7  # Manual review remains allowed.
+    batch = regroup(app, client, monkeypatch, batch, [candidate['id']], [row])
+    candidate = batch['candidates'][0]
+    assert candidate['quantity_locked'] and candidate['quantity'] is None
+    assert candidate['source_candidate_ids'] == lineage
+
+
+def test_new_candidate_without_overlap_does_not_inherit_lock(app, client, location, monkeypatch):
+    photos = two_photos(app, client)
+    row = model_row()
+    batch = collect(app, client, location, monkeypatch, [row, row], photos=photos)
+    batch = regroup(app, client, monkeypatch, batch, [r['id'] for r in batch['candidates']], [row])
+    original = batch['candidates'][0]
+    assert original['quantity_locked']
+    replacement = {**original, 'id': uid(), 'photos': photos[1:]}
+    saved = client.put('/api/batches/' + batch['id'], headers=H, json=dict(
+        version=batch['version'], candidates=[original, replacement]))
+    assert saved.status_code == 200
+    assert saved.json['candidates'][0]['quantity_locked']
+    assert not saved.json['candidates'][1]['quantity_locked']
+    assert 'source_candidate_ids' not in saved.json['candidates'][1]
+
+
 def test_photo_edits_persist_quantity_lock_before_regroup(app, client, location, monkeypatch):
     photos = two_photos(app, client)
     row = model_row(quantity=3, precision='exact', unit='块', quantity_quote='3 块')

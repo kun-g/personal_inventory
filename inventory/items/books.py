@@ -15,7 +15,7 @@ from inventory.items.attribute_schema import AttributesInvalid, normalize_docume
 from inventory.values import identifier, now
 
 BOOK_CATEGORY = '书籍与资料/书籍'
-FAILED_LOOKUPS_PER_BOOK = 20
+INACTIVE_LOOKUPS_PER_BOOK = 20
 
 
 def book_snapshot(conn, item_id):
@@ -49,6 +49,17 @@ def same_book_value(key, current, candidate):
         except (ValueError, KeyError):
             pass
     return current.get('value') == candidate.get('value')
+
+
+def _prune_lookups(conn, item_id, item_version, attribute_version):
+    # Current ready candidates may still be open in another client: keep all of them.
+    # Successful application always increments attribute_version, even for equal facts.
+    # Receipts and attribute history are independent and remain available for retry/undo.
+    conn.execute('''DELETE FROM book_lookups WHERE id IN
+        (SELECT id FROM book_lookups WHERE item_id=? AND
+            (json_extract(result, '$.status') != 'ready' OR item_version != ? OR attribute_version != ?)
+         ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?)''',
+        (item_id, item_version, attribute_version, INACTIVE_LOOKUPS_PER_BOOK))
 
 
 class SaveBookLookup(Command):
@@ -95,13 +106,7 @@ class SaveBookLookup(Command):
             (id,item_id,isbn,item_version,attribute_version,result,created_at) VALUES(?,?,?,?,?,?,?)''',
             (ctx._operation_id, self.target, isbn, self.payload['item_version'],
              self.payload['attribute_version'], json.dumps(result, ensure_ascii=False), now()))
-        # Retry cleanup must never invalidate a candidate awaiting review elsewhere.
-        # Only empty results count toward the limit; ready results and receipts remain.
-        ctx.conn.execute('''DELETE FROM book_lookups WHERE item_id=?
-            AND json_extract(result, '$.status') != 'ready' AND id NOT IN
-            (SELECT id FROM book_lookups WHERE item_id=? AND json_extract(result, '$.status') != 'ready'
-             ORDER BY created_at DESC, rowid DESC LIMIT ?)''',
-            (self.target, self.target, FAILED_LOOKUPS_PER_BOOK))
+        _prune_lookups(ctx.conn, self.target, snapshot['version'], snapshot['attribute_version'])
         return get_book_lookup(ctx.conn, self.target, ctx._operation_id)
 
 
@@ -145,5 +150,7 @@ class ApplyBookCandidate(Command):
             document['parameters'][key] = facts[key]
         # Composition stays in the owning item domain and shares the outer transaction.
         # No client-supplied source/confidence is accepted or upgraded to confirmed.
-        return SetAttributes({'version': lookup['attribute_version'], 'reason': self.payload.get('reason'),
-                              'document': document}, target=self.target)._execute(ctx)
+        result = SetAttributes({'version': lookup['attribute_version'], 'reason': self.payload.get('reason'),
+                                'document': document}, target=self.target)._execute(ctx)
+        _prune_lookups(ctx.conn, self.target, snapshot['version'], result['version'])
+        return result
