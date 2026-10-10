@@ -63,10 +63,13 @@ with tempfile.TemporaryDirectory(prefix='issue75-') as temp:
             draft_id = page.evaluate('batchUpload.id')
 
             # Background GET expiry invokes the same login transition as foreground requests.
+            page.evaluate("document.getElementById('detail-dialog').showModal(); document.getElementById('location-picker-dialog').showModal()")
+            expect(page.locator('dialog[open]')).to_have_count(2)
             page.route('**/api/categories', lambda route:route.fulfill(status=401, json={
                 'error':'请登录', 'code':'auth_required', 'retry':'never', 'details':{}}))
             code = page.evaluate("api('/api/categories',{background:true}).catch(error=>error.code)")
             assert code == 'auth_required'
+            expect(page.locator('dialog[open]')).to_have_count(0)
             expect(page.locator('#login')).to_be_visible()
             expect(page.locator('#shell')).not_to_be_visible()
             page.unroute('**/api/categories')
@@ -76,6 +79,8 @@ with tempfile.TemporaryDirectory(prefix='issue75-') as temp:
             assert page.evaluate('batchUpload.id') == draft_id
 
             # Multipart upload expiry keeps the saved local draft for explicit retry.
+            page.evaluate("document.getElementById('label-dialog').showModal()")
+            expect(page.locator('dialog[open]')).to_have_count(1)
             page.route('**/api/photos', lambda route:route.fulfill(status=401, json={
                 'error':'请登录', 'code':'auth_required', 'retry':'never', 'details':{}}))
             envelope = page.evaluate('''async () => {
@@ -84,6 +89,7 @@ with tempfile.TemporaryDirectory(prefix='issue75-') as temp:
               catch(error) {return {status:error.status,code:error.code,retry:error.retry};}
             }''')
             assert envelope == {'status':401,'code':'auth_required','retry':'never'}
+            expect(page.locator('dialog[open]')).to_have_count(0)
             expect(page.locator('#login')).to_be_visible()
             page.unroute('**/api/photos')
             login()
@@ -95,6 +101,6 @@ with tempfile.TemporaryDirectory(prefix='issue75-') as temp:
             assert page.evaluate('(async()=> (await photoBytes(batchUpload.photos[0])).byteLength)()') == len(photo_bytes)
             assert not errors, errors
             browser.close()
-            print('PASS: Range/QR binary responses, background/upload 401, login recovery and photo draft bytes/ID')
+            print('PASS: Range/QR binary responses, background/upload 401 closes all dialogs, login recovery and photo draft bytes/ID')
     finally:
         server.shutdown()

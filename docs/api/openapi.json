@@ -7567,7 +7567,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -7937,7 +7937,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -8307,7 +8307,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -8660,7 +8660,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -9019,7 +9019,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -9378,7 +9378,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -9737,7 +9737,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -10115,7 +10115,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -10439,7 +10439,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -10828,7 +10828,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -11187,7 +11187,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -11516,7 +11516,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -11880,7 +11880,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -12206,7 +12206,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -12550,7 +12550,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -12894,7 +12894,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -13228,7 +13228,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -13567,7 +13567,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -13906,7 +13906,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -14245,7 +14245,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -14624,7 +14624,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -14972,7 +14972,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -15321,7 +15321,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -15660,7 +15660,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -15989,7 +15989,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -16310,7 +16310,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -16634,7 +16634,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -16991,7 +16991,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -17318,7 +17318,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -17672,7 +17672,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -18026,7 +18026,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -18417,7 +18417,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -18776,7 +18776,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -19125,7 +19125,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -19344,7 +19344,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -19639,7 +19639,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -19934,7 +19934,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -20209,7 +20209,7 @@
         "operationId": "attribute_schemas",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -20405,7 +20405,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -20579,7 +20579,7 @@
         "operationId": "audits_due",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -20724,7 +20724,7 @@
         "operationId": "audit_findings",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -20887,7 +20887,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -21251,7 +21251,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -21605,7 +21605,7 @@
         "operationId": "batches",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -21745,7 +21745,7 @@
         ]
       },
       "post": {
-        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason.",
+        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp (after trimming whitespace and lowercasing) selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason.",
         "operationId": "collect_batch",
         "parameters": [
           {
@@ -21759,7 +21759,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -22111,7 +22111,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -22301,7 +22301,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -22669,7 +22669,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -22840,7 +22840,7 @@
     },
     "/api/batches/{bid}/commit": {
       "post": {
-        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason.",
+        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp (after trimming whitespace and lowercasing) selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason.",
         "operationId": "commit_batch",
         "parameters": [
           {
@@ -22862,7 +22862,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -23230,7 +23230,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -23583,7 +23583,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -23956,7 +23956,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -24274,7 +24274,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -24657,7 +24657,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -25011,7 +25011,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -25324,7 +25324,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -25516,7 +25516,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -25856,7 +25856,7 @@
         "operationId": "categories",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -26028,7 +26028,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -26220,7 +26220,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -26570,7 +26570,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -26739,7 +26739,7 @@
         ]
       },
       "post": {
-        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason.",
+        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp (after trimming whitespace and lowercasing) selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason.",
         "operationId": "create_item",
         "parameters": [
           {
@@ -26753,7 +26753,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -27088,7 +27088,7 @@
         "operationId": "showcases",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -27241,7 +27241,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -27460,7 +27460,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -27799,7 +27799,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -28018,7 +28018,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -28346,7 +28346,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -28679,7 +28679,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -29012,7 +29012,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -29343,7 +29343,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -29554,7 +29554,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -29765,7 +29765,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -29928,7 +29928,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -30291,7 +30291,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -30431,7 +30431,7 @@
         ]
       },
       "post": {
-        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason. Browser recognition ignores the body and retries; MCP recognition returns the existing task unless retry is requested.",
+        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp (after trimming whitespace and lowercasing) selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason. Browser recognition ignores the body and retries; MCP recognition returns the existing task unless retry is requested.",
         "operationId": "request_recognition",
         "parameters": [
           {
@@ -30453,7 +30453,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -30810,7 +30810,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -31143,7 +31143,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -31362,7 +31362,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -31695,7 +31695,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -32018,7 +32018,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -32339,7 +32339,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -32513,7 +32513,7 @@
         "operationId": "locations",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -32666,7 +32666,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -32984,7 +32984,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -33335,7 +33335,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -33656,7 +33656,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -34004,7 +34004,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -34342,7 +34342,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -34563,7 +34563,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -34948,7 +34948,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -35291,7 +35291,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -35473,7 +35473,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -35742,7 +35742,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -36087,7 +36087,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -36394,7 +36394,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -36665,7 +36665,7 @@
         "operationId": "meta",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -36810,7 +36810,7 @@
         "operationId": "openapi",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -36963,7 +36963,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -37176,7 +37176,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -37447,7 +37447,7 @@
         "operationId": "photo_statuses",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -37611,7 +37611,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -37882,7 +37882,7 @@
         "operationId": "session",
         "parameters": [
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -38012,7 +38012,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,
@@ -38291,7 +38291,7 @@
             }
           },
           {
-            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
             "required": false,

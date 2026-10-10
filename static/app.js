@@ -5,7 +5,10 @@ const uid = () => { const b = crypto.getRandomValues(new Uint8Array(16)); b[6]=(
 let locations=[], items=[], draftPhotos=[], objectURLs=[], editItem=null, draftID=uid(), db, working=false, draftChain=Promise.resolve(), toastTimer, locationCreateID=uid();
 let serverReachable=true;
 function toast(message){const dialog=document.querySelector('dialog[open]');(dialog||document.body).appendChild($('toast'));$('toast').textContent=message;$('toast').classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.add('hidden'),6500);}
-api.configure({onUnauthorized:() => showLogin(), onConnection:reachable => {serverReachable=reachable;network();}});
+api.configure({onUnauthorized:() => {
+ for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
+ showLogin();
+}, onConnection:reachable => {serverReachable=reachable;network();}});
 function network(){const offline=!navigator.onLine||!serverReachable;$('network').textContent=offline?'等待连接':'已连接';$('network').classList.toggle('offline',offline);}
 function openDB(){return new Promise((resolve,reject)=>{const req=indexedDB.open('you-wu-inventory',1);req.onupgradeneeded=()=>{req.result.createObjectStore('draft');req.result.createObjectStore('queue',{keyPath:'id'});};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
 function store(name,mode,action){return new Promise((resolve,reject)=>{const tx=db.transaction(name,mode);let req;try{req=action(tx.objectStore(name));}catch(e){reject(e);return;}tx.oncomplete=()=>resolve(req?.result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('本地保存失败'));});}

@@ -12,6 +12,7 @@ from test_app import H, app, client, location, payload, photo, uid
 from test_attributes import board, document, fact
 
 MCP = {**H, 'X-Inventory-Actor': 'mcp'}
+MCP_VARIANTS = ['MCP', ' mcp', ' \tMcP\t ']
 ENTRYPOINTS = [
     ('/api', MCP),
     ('/api/agent', H),
@@ -24,12 +25,16 @@ def test_actor_is_header_or_forwarding_context_not_path(app):
     with app.app_context():
         assert actor() == 'worker'
     for path in ('/api/items', '/api/agent/not-a-registered-alias'):
-        for headers, expected in ((H, 'web'), (MCP, 'mcp'), ({**H, 'X-Inventory-Actor': 'cli'}, 'web')):
+        values = [(None, 'web'), ('mcp', 'mcp'), *[(value, 'mcp') for value in MCP_VARIANTS],
+                  ('', 'web'), (' WEB ', 'web'), ('cli', 'web'), (' WORKER ', 'web'), ('unknown', 'web')]
+        for value, expected in values:
+            headers = H if value is None else {**H, 'X-Inventory-Actor': value}
             with app.test_request_context(path, headers=headers):
                 assert actor() == expected
 
 
-@pytest.mark.parametrize('prefix,headers', ENTRYPOINTS)
+@pytest.mark.parametrize('prefix,headers', ENTRYPOINTS + [
+    ('/api', {**H, 'X-Inventory-Actor': value}) for value in MCP_VARIANTS])
 @pytest.mark.parametrize('source,confidence', [('user', 'confirmed'), ('datasheet', 'confirmed')])
 def test_mcp_confirmation_rules_cover_all_entrypoints(client, location, prefix, headers, source, confidence):
     item = board(client, location)
@@ -50,6 +55,20 @@ def test_mcp_confirmation_rules_cover_all_entrypoints(client, location, prefix, 
     changed.update(version=2, operation_id=uid())
     changed['document']['parameters']['logic_level']['value'] = '5V'
     assert client.put(f'{prefix}/items/{item["id"]}/attributes', json=changed, headers=headers).status_code == 400
+
+
+@pytest.mark.parametrize('value', MCP_VARIANTS)
+def test_normalized_actor_keeps_mcp_command_history_and_receipt(client, location, value):
+    headers = {**H, 'X-Inventory-Actor': value}
+    data = payload(client, location)
+    assert client.post('/api/items', json=data, headers=headers).status_code == 400
+    data['reason'] = '核对新建'
+    first = client.post('/api/items', json=data, headers=headers)
+    assert first.status_code == 201
+    history = client.get(f'/api/items/{data["id"]}/history').json
+    assert history[0]['actor'] == 'mcp' and history[0]['reason'] == '[agent] 核对新建'
+    replay = client.post('/api/items', json=data, headers=MCP)
+    assert replay.json == first.json and replay.headers['X-Inventory-Replayed'] == 'true'
 
 
 @pytest.mark.parametrize('prefix,headers', ENTRYPOINTS)

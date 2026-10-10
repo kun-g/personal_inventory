@@ -88,6 +88,7 @@ function endpoints(source) {
 function validate(endpoints, contract) {
  const paths = new Map(Object.entries(contract.paths).map(([path, methods]) => [path.replace(/\{[^}]+\}/g, '{}'), methods]));
  for (const [method, path] of endpoints) {
+  assert.ok(!path.startsWith('/api/agent/'), `Deprecated frontend alias: ${method} ${path}`);
   assert.ok(paths.get(path)?.[method.toLowerCase()], `Frontend endpoint missing from OpenAPI: ${method} ${path}`);
  }
 }

@@ -84,7 +84,7 @@ async function undoCandidateMerge(id){
  try{
   const old=await store('draft','readonly',s=>s.get(key));
   let receipt=null;
-  if(old){try{receipt=await api('/api/agent/operations/'+old.id);}catch(e){if(e.status!==404)throw e;}}
+  if(old){try{receipt=await api('/api/operations/'+old.id);}catch(e){if(e.status!==404)throw e;}}
   const record=await api('/api/candidate-merges/'+id);
   if(!receipt){
    const operation={id:old?.id||uid()};await store('draft','readwrite',s=>s.put(operation,key));

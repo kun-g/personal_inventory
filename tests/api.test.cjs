@@ -2,6 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const {webcrypto} = require('node:crypto');
 
 function setup(fetch) {
  const context = vm.createContext({fetch, Headers, FormData, AbortSignal});
@@ -59,6 +60,24 @@ test('all 401s return to login before parsing, including background requests; lo
  assert.equal(s.logins(), 1); assert.deepEqual(s.connections, []);
  await assert.rejects(s.api('/api/login', {method:'POST', body:{password:'wrong'}}));
  assert.equal(s.logins(), 1);
+});
+
+test('app closes every open dialog before showing login on 401, including repeated expiry', async () => {
+ const s = setup(async () => new Response('not json', {status:401}));
+ const events = [], dialogs = [0, 1].map(id => ({open:true, close() {this.open=false; events.push(id);}}));
+ Object.assign(s.context, {crypto:webcrypto, document:{querySelectorAll:selector => {
+  assert.equal(selector, 'dialog[open]'); return dialogs.filter(dialog => dialog.open);
+ }}, showLogin:() => {
+  assert.ok(dialogs.every(dialog => !dialog.open)); events.push('login');
+ }});
+ // Execute the real app hook without its startup or DOM event wiring.
+ vm.runInContext(fs.readFileSync('static/app.js', 'utf8').split('async function refresh()')[0], s.context);
+ await assert.rejects(s.api('/api/items', {background:true}));
+ assert.deepEqual(events, [0, 1, 'login']);
+ await assert.rejects(s.api('/api/items', {background:true}));
+ assert.deepEqual(events, [0, 1, 'login', 'login']);
+ await assert.rejects(s.api('/api/login', {method:'POST', background:true, body:{password:'wrong'}}));
+ assert.deepEqual(events, [0, 1, 'login', 'login']);
 });
 
 test('background failures do not change connection state; network failures never replay writes', async () => {
