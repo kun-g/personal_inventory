@@ -33,7 +33,37 @@ uv pip install --python .venv/bin/python -r requirements.lock.txt
 .venv/bin/python app.py
 ```
 
-直接运行默认为 `127.0.0.1:8765`。`start.command` 绑定 `0.0.0.0` 并设置 `INVENTORY_PUBLIC_URL`，保证电脑上打印的标签也指向手机可访问的地址。地址变化需重印标签；建议固定 DHCP 租约。`INVENTORY_DATA` 可覆盖数据目录。
+直接运行默认为 `127.0.0.1:8765`。`start.command` 默认绑定 `0.0.0.0`；未配置 `INVENTORY_PUBLIC_URL` 时使用局域网地址，保证电脑上打印的标签也指向手机可访问的地址。已配置的对外地址会保留。地址变化需重印标签；建议固定 DHCP 租约。`INVENTORY_DATA` 可覆盖数据目录。
+
+### 外网访问（Cloudflare Tunnel + Access）
+
+外网入口使用 `https://inventory.guokun.xyz`，由本机 cloudflared 转发到应用的 HTTP 端口。隧道、DNS 和 Cloudflare Access 需要另外配置；应用仍要求访问口令，Access 不替代应用登录。不要把应用端口直接转发到公网。
+
+在被 Git 忽略的 `.inventory.env` 中加入以下普通配置；已有 `INVENTORY_PORT` 保持不变，cloudflared 的本机目标端口与它一致（正式服务为 8765，开发 worktree 必须用自己的端口）：
+
+```dotenv
+INVENTORY_TRUSTED_PROXY=1
+INVENTORY_HTTPS=1
+INVENTORY_PUBLIC_URL=https://inventory.guokun.xyz
+INVENTORY_ALLOWED_ORIGINS=https://inventory.guokun.xyz
+INVENTORY_NO_AUTH=0
+INVENTORY_HOST=127.0.0.1
+```
+
+用 `start.command` 或 `start-dev.command` 完整重启，启动器会导出 `.inventory.env` 配置，并保留已有的 1Password 密钥注入。直接执行 `app.py` 不读取该文件，需先 `set -a; source .inventory.env; set +a`，再按自己的端口运行。二维码使用 `INVENTORY_PUBLIC_URL`，切换地址后重印标签。
+
+| 配置 | 行为 |
+| --- | --- |
+| `INVENTORY_TRUSTED_PROXY=1` | 仅信任本机连接（`127.0.0.1` / `::1`）的一层 `X-Forwarded-Proto`、`X-Forwarded-Host`，取最右一项；默认关闭。忽略 `X-Forwarded-For`、端口和路径前缀头，登录限流仍按连接地址计数 |
+| `INVENTORY_ALLOWED_ORIGINS` | 可选，逗号分隔的完整 origin（协议、主机和可选端口），逐字精确匹配；不写末尾 `/`、路径、通配符或用户信息。同源写入始终允许；不自动把 `INVENTORY_PUBLIC_URL` 当作允许项。不改变口令、写入标记和 CORS 行为 |
+| `INVENTORY_HTTPS=1` | 所有会话 cookie 固定带 Secure，继续使用 HttpOnly、SameSite=Strict；不根据请求头降级 |
+| `INVENTORY_HOST` | 启动器绑定地址；默认局域网为 `0.0.0.0`，开启代理信任时默认 `127.0.0.1`。直接运行用 `--host` |
+
+**推荐在家和外出都使用 HTTPS 外网地址。** 开启 Secure cookie 后，普通局域网 HTTP 地址不能保持登录；本次选择保留固定 Secure cookie，不支持同一实例同时通过局域网 HTTP 和外网 HTTPS 登录。仅局域网使用时取消上述外网配置，继续沿用原来的 HTTP 登录。不要为了同时使用两个地址关闭外网服务的 `INVENTORY_HTTPS`。
+
+本机代理必须覆盖或清理客户端传入的转发头，且只转发已通过 Access 的请求。应用只信任本机这一跳，不验证 Cloudflare Access JWT；本机其他进程也在此信任边界内。Waitress 入口在显式启用代理信任时保留转发头，由应用按连接来源筛选；使用其他 WSGI 服务器时也需保留这两个头，避免重复代理改写。若确实额外绑定局域网地址，局域网直连的转发头仍不受信任。
+
+`INVENTORY_NO_AUTH=1` 不能与代理信任、非空 Origin 允许列表、`INVENTORY_HTTPS=1` 或外网 `INVENTORY_PUBLIC_URL` 同时使用，应用会在初始化数据前报错退出。这里仅 HTTP 的 localhost / 私有或本机 IP 地址被视为局域网配置；DNS 名称按外网处理。应用无法检测未声明的隧道，部署者仍必须关闭免口令模式。配置错误或登录失败时先查看启动终端。
 
 ## 开发模式（自动重启）
 

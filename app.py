@@ -20,6 +20,7 @@ from inventory.values import identifier, now, text
 from inventory.operations import apply
 from operation_http import context as operation_context, response as operation_response
 from operation_http import json_body
+from web.security import configure_access, waitress_options
 
 from PIL import Image
 import qrcode
@@ -46,6 +47,7 @@ def require_location(conn, location_id):
 
 def create_app(data_dir=None, password=None, testing=False, *, start_workers=False):
     app = Flask(__name__, static_folder=str(ROOT / 'static'), static_url_path='/static')
+    configure_access(app)
     data = Path(data_dir or os.environ.get('INVENTORY_DATA', ROOT / 'data')).resolve()
     data.mkdir(parents=True, exist_ok=True, mode=0o700)
     (data / 'photos').mkdir(exist_ok=True, mode=0o700)
@@ -61,9 +63,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         password = password_file.read_text().strip()
     app.config.update(SECRET_KEY=secret_file.read_text(), TESTING=testing, START_WORKERS=start_workers,
                       MAX_CONTENT_LENGTH=35 * 1024 * 1024, SESSION_COOKIE_HTTPONLY=True,
-                      SESSION_COOKIE_SAMESITE='Strict', SESSION_COOKIE_SECURE=os.environ.get('INVENTORY_HTTPS') == '1',
-                      DATA_DIR=data, PASSWORD_HASH=generate_password_hash(password),
-                      NO_AUTH=os.environ.get('INVENTORY_NO_AUTH') == '1')
+                      SESSION_COOKIE_SAMESITE='Strict',
+                      DATA_DIR=data, PASSWORD_HASH=generate_password_hash(password))
     from inventory.context import Context
     app.model_context = Context(None, data_dir=data)
     lock = threading.Lock()
@@ -88,10 +89,10 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
 
     @app.before_request
     def protect():
-        # Local app uses same-origin requests; reject cross-site mutations including login.
+        # Reject foreign mutations, including login, unless explicitly allowed.
         if request.method in ('POST', 'PUT', 'DELETE', 'PATCH'):
             origin = request.headers.get('Origin')
-            if origin and origin != request.host_url.rstrip('/'):
+            if origin and origin != request.host_url.rstrip('/') and origin not in app.config['ALLOWED_ORIGINS']:
                 raise DomainError('forbidden', '请在应用页面内操作')
             if request.headers.get('X-Inventory-Client') != 'web':
                 raise DomainError('forbidden', '缺少请求校验标记')
@@ -309,4 +310,4 @@ if __name__ == '__main__':
     app = create_app(start_workers=True)
     print(f'Inventory: http://{args.host}:{args.port}', flush=True)
     print(f'访问口令文件: {app.config["DATA_DIR"] / "access-code.txt"}', flush=True)
-    serve(app, host=args.host, port=args.port, threads=6)
+    serve(app, host=args.host, port=args.port, threads=6, **waitress_options(app))
