@@ -282,7 +282,9 @@ def test_changed_file_during_photo_preparation_does_not_write(photo_http, tmp_pa
 
 
 @pytest.mark.parametrize('failure,code,retry', [
-    ('dns', 'photo_download_rejected', 'never'),
+    ('dns', 'transport_unavailable', 'wait'),
+    ('dns_again', 'transport_unavailable', 'wait'),
+    ('dns_noname', 'transport_unavailable', 'wait'),
     (400, 'photo_download_rejected', 'never'),
     (404, 'photo_download_rejected', 'never'),
     (408, 'transport_unavailable', 'wait'),
@@ -291,9 +293,10 @@ def test_changed_file_during_photo_preparation_does_not_write(photo_http, tmp_pa
 ])
 def test_photo_download_errors_have_actionable_retry_hints(photo_http, monkeypatch, failure, code, retry):
     client, requests, responses = photo_http
-    if failure == 'dns':
+    if isinstance(failure, str) and failure.startswith('dns'):
         def missing(*a, **kw):
-            raise socket.gaierror('PRIVATE url')
+            errno = {'dns_again': socket.EAI_AGAIN, 'dns_noname': socket.EAI_NONAME}.get(failure, 0)
+            raise socket.gaierror(errno, 'PRIVATE url')
         monkeypatch.setattr(socket, 'getaddrinfo', missing)
     else:
         responses.append(httpx.Response(failure))

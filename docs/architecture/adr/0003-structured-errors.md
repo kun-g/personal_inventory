@@ -38,8 +38,9 @@ class DomainError(Exception):
 | `rate_limited` | 429 | `wait` | `details.after` 秒后再试 |
 | `model_unavailable` | 503 | `wait` | 模型超时或临时服务错误，`details.reason` 细分 |
 | `model_rejected` | 503 | `never` | 配置缺失、非法 URL、截断、图片超限及不可重试的提供方错误 |
-| `transport_unavailable` | 503 | `wait` | MCP HTTP 连接或临时下载失败 |
-| `photo_download_rejected` | 400 | `never` | 图片下载的不可重试 HTTP 4xx 或 DNS 失败 |
+| `transport_unavailable` | 503 | `wait` | MCP HTTP 连接、临时下载或无法区分永久/临时原因的 DNS 失败 |
+| `storage_unavailable` | 503 | `wait` | 反馈结果保存失败，原候选已回滚，可重新提交 |
+| `photo_download_rejected` | 400 | `never` | 图片下载的不可重试 HTTP 4xx（不含 408/429） |
 | `internal` | 500 | `same` | 未预期错误；同一请求可原样重试一次 |
 
 `retry` 的取值：`never` 不要重试；`refresh` 重新读取后再决定；`wait` 等待后原样重试；`same` 可以立即原样重试（依赖幂等编号）。

@@ -1,4 +1,4 @@
-"""One claim/finish loop, two lanes, no framework or schema side effects.
+"""One claim/finish loop, independent lanes, no framework or schema side effects.
 
 Table/column names are fixed here; registered handlers only supply business work.
 Single-attempt legacy tables have no counter: attempts is inferred as 0/1 (not
@@ -89,7 +89,9 @@ class Runner:
         self.log_error = log_error
         self.clock = clock or (lambda: time.time())
         self.kinds = {}
-        self.events = {lane: threading.Event() for lane in ('preview', 'model')}
+        self.events = {lane: threading.Event() for lane in ('preview', 'model', 'showcase')}
+        self._claim_sequence = 0
+        self._last_claim = {}
         self.started = False
 
     def register(self, kind):
@@ -190,7 +192,7 @@ class Runner:
         names = (kind,) if isinstance(kind, str) else kind
         kinds = sorted((k for k in self.kinds.values()
                         if (names is None or k.name in names) and (lane is None or k.lane == lane)),
-                       key=lambda k: k.priority)
+                       key=lambda k: (k.priority, self._last_claim.get(k.name, 0)))
         with self.scope():
             conn = self.connection()
             for spec in kinds:
@@ -217,6 +219,10 @@ class Runner:
                         changes['version'] = job['version'] + 1
                     self._update(conn, spec, job[key], changes)
                     job.update(changes)
+                # Equal-priority kinds take turns; an idle/dependency-blocked kind
+                # keeps its place. Feedback retains its explicit higher priority.
+                self._claim_sequence += 1
+                self._last_claim[spec.name] = self._claim_sequence
                 self._execute(conn, spec, job)
                 return True
         return False
@@ -228,11 +234,15 @@ class Runner:
                 result = spec.handle(job)
                 self._finish(conn, spec, job, result)
             except Exception as exc:
-                # Storage failures leave the claim intact for recovery; never turn a
-                # failed commit into a model retry or publish stale partial results.
-                if isinstance(exc, sqlite3.Error):
+                # A failed publication transaction has already rolled back. Feedback
+                # has no lease: record its failure in a new transaction so the user
+                # can retry without restarting, preserving the original candidates.
+                if isinstance(exc, sqlite3.Error) and spec.name != 'feedback':
                     raise
                 self.log_error(f'{spec.name} job {job[TABLES[spec.name][1]]} failed', exc)
+                if isinstance(exc, sqlite3.Error):
+                    exc = DomainError('storage_unavailable', '重新整理结果保存失败，请稍后重试。',
+                                      details={'reason': 'storage'})
                 delay = spec.retry.delay(exc, job.get('attempts', 1))
                 failure = JobResult(
                     values={'error': encode_failure(exc, feedback=spec.name == 'feedback')})
@@ -287,8 +297,11 @@ class Runner:
             result_ref = refs[kind].format(**row)
             if kind == 'showcase' and row['status'] == 'ready':
                 result_ref = '/photos/' + row['photo_id'][:64] + '.showcase.jpg'
+            inferred_attempts = int(row['status'] != 'queued')
+            if kind == 'feedback' and row['status'] == 'superseded':
+                inferred_attempts = int(row['error'] is not None or row['result'] is not None)
             return {'kind': kind, 'id': identifier, 'status': status,
-                    'attempts': row.get('attempts', int(row['status'] != 'queued')),
+                    'attempts': row.get('attempts', inferred_attempts),
                     'progress': {'completed': completed, 'total': total},
                     'error_code': value.get('error_code'), 'error': value.get('error'),
                     'retry': value.get('retry'), 'details': value.get('details', {}),

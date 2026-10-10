@@ -15,7 +15,7 @@ Issue #13 要求把对单用户、单机部署来说过度设计的方案明确�
 | --- | --- | --- |
 | 换 PostgreSQL 或其他数据库服务 | SQLite WAL 对单写者足够，且备份就是一个文件 | 保留 SQLite；版本化迁移（ADR-0005） |
 | ORM（SQLAlchemy 等）与 Alembic | 表少、SQL 简单；ORM 会改变全部数据访问代码 | 手写 SQL 收拢到各领域的 service；`user_version` 迁移 |
-| Celery / RQ / Redis 等任务队列 | 需要额外进程和服务 | 进程内 runner，两条通道（ADR-0004） |
+| Celery / RQ / Redis 等任务队列 | 需要额外进程和服务 | 进程内 runner，三条通道（ADR-0004） |
 | 拆分微服务或独立识别服务 | 部署、调试、认证成本数倍增加 | 进程内领域模块，边界由测试守护（ADR-0008） |
 | 换 FastAPI / ASGI | 替换全部路由、认证和服务器，收益仅是原生 OpenAPI | Flask + pydantic 生成 OpenAPI（ADR-0007） |
 | 事件溯源 / CQRS | 需要重写读路径和存量数据 | 回执 + history 快照 + 撤销（ADR-0002） |

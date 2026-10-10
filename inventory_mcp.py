@@ -243,8 +243,9 @@ async def download_photo(source):
             raise InventoryError(error.message, payload=error.to_dict()) from None
         raise transport_error('图片 URL 下载失败') from None
     except socket.gaierror:
-        error = DomainError('photo_download_rejected', '图片 URL 下载失败', details={'reason': 'dns'})
-        raise InventoryError(error.message, payload=error.to_dict()) from None
+        # EAI_NONAME also occurs offline on macOS; getaddrinfo cannot reliably
+        # distinguish a nonexistent host from temporary resolver/network failure.
+        raise transport_error('图片 URL 下载失败') from None
     except (httpx.HTTPError, OSError) as exc:
         raise transport_error('图片 URL 下载失败', timeout=isinstance(exc, (httpx.TimeoutException, TimeoutError))) from None
 

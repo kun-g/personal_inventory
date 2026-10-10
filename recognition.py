@@ -86,7 +86,7 @@ def install(app):
         return JobResult(values={'candidate': json.dumps(candidate, ensure_ascii=False) if candidate else None})
 
     app.jobs.register(JobKind('recognition', 'model', process,
-                             photos=lambda job: json.loads(job['photos']), priority=20))
+                             photos=lambda job: json.loads(job['photos']), priority=10))
     app.enqueue_recognition = enqueue
     # Compatibility for old tests/adapters; new commands use the domain service.
     app.enqueue_recognition_in_transaction = lambda conn, item_id, retry=False: enqueue_in_transaction(

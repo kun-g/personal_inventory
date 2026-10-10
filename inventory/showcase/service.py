@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from inventory import _operations_impl as operations
 from inventory.commands import Command
 from inventory.errors import DomainError
+from inventory.models.errors import public_failure
 from inventory.values import identifier, text, now, photo_id
 
 
@@ -132,4 +133,4 @@ class RetryShowcase(Command):
         from inventory.jobs import job_ref
         row['job'] = job_ref('showcase', row)
         ctx._notify('showcase')
-        return operations.Result(row, status=202)
+        return operations.Result(public_failure(row), status=202)

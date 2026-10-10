@@ -15,6 +15,7 @@ from inventory.jobs import JobKind, JobResult
 from inventory.db import immediate
 from inventory.errors import DomainError
 from inventory.models.errors import encode_failure
+from web.errors import log_exception
 
 PHOTO_ID = re.compile(r'[0-9a-f]{64}\.preview\.jpg\Z')
 VARIANT_ID = re.compile(r'([0-9a-f]{64})\.(cutout\.webp|showcase\.jpg)\Z')
@@ -176,8 +177,8 @@ def install(app):
                 error = 'Swift Vision 工具仍无法启动；请检查编译和执行权限后手动重试。'
         except FileNotFoundError:
             status, result, error = 'failed', {'error_code': 'file_missing'}, '展示图输入或遮罩产物缺失；请检查预览和抠图工具后重试。'
-        except Exception:
-            app.logger.exception('Showcase processing failed job=%s', job['photo_id'])
+        except Exception as exc:
+            log_exception(app.logger, f"Showcase processing failed job={job['photo_id']}", exc)
             status, result, error = 'failed', {}, '展示图处理失败；实拍和库存已保留，可以重新抠图。'
 
         def publish(conn, current):
@@ -187,8 +188,8 @@ def install(app):
                     for kind in ('cutout', 'showcase'):
                         name = variant_name(job['photo_id'], kind)
                         (output / name).replace(folder / name)
-                except OSError:
-                    app.logger.exception('Showcase publication failed job=%s', job['photo_id'])
+                except OSError as exc:
+                    log_exception(app.logger, f"Showcase publication failed job={job['photo_id']}", exc)
                     state, metadata, message = 'failed', {}, '展示图产物保存失败；实拍和库存已保留，可以重新抠图。'
             owner = conn.execute("""SELECT i.category FROM items i, json_each(i.photos) p
                 WHERE p.value=? ORDER BY i.created_at,i.id LIMIT 1""", (job['photo_id'],)).fetchone()
@@ -217,10 +218,10 @@ def install(app):
             if path.is_dir() and not path.is_symlink():
                 try:
                     shutil.rmtree(path)
-                except OSError:
-                    app.logger.exception('Cannot clean abandoned showcase directory')
+                except OSError as exc:
+                    log_exception(app.logger, 'Cannot clean abandoned showcase directory', exc)
 
-    app.jobs.register(JobKind('showcase', 'preview', process, photos=lambda job: [job['photo_id']],
+    app.jobs.register(JobKind('showcase', 'showcase', process, photos=lambda job: [job['photo_id']],
         require_preview=True, prepare=prepare, recover=recover, lease_seconds=JOB_LEASE_SECONDS, priority=10))
     app.run_showcase_job = lambda: app.jobs.run_one('showcase')
     app.showcase_available = available

@@ -144,7 +144,7 @@ def test_query_is_authenticated_read_only_and_reports_preview_failure(app, clien
     assert client.get('/api/photos/status').json[0]['error'] == failed['error']
 
 
-def test_feedback_precedes_batch_and_both_precede_single(app, client, location):
+def test_feedback_precedes_fair_batch_and_single_scheduling(app, client, location):
     pid = photo(client)[0]
     batch = collect(client, location, [pid])
     manual = client.post('/api/batches/' + batch['id'] + '/manual', headers=H).json
@@ -160,8 +160,8 @@ def test_feedback_precedes_batch_and_both_precede_single(app, client, location):
     assert status(client, feedback)['status'] == 'failed'
     assert status(client, another['job'])['status'] == 'queued'
     assert app.jobs.run_one(lane='model')
-    assert status(client, another['job'])['status'] == 'failed'
     assert app.jobs.run_one(lane='model')
+    assert status(client, another['job'])['status'] == 'failed'
     assert not app.jobs.run_one(lane='model')
 
 

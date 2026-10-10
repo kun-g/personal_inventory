@@ -136,10 +136,16 @@ def install(app):
     def process(job):
         try:
             output = app.config.get('PREVIEW_PROCESSOR', render_preview)((folder / job['original']).read_bytes())
-            atomic_write(job['id'], output)
         except Exception:
             raise DomainError('preview_failed', '原照片已保存，但无法生成预览；可重试或补选照片。') from None
-        return JobResult()
+
+        def publish(conn, current):
+            try:
+                atomic_write(job['id'], output)
+            except OSError:
+                raise DomainError('preview_failed', '原照片已保存，但无法生成预览；可重试或补选照片。') from None
+
+        return JobResult(publish=publish)
 
     app.jobs.register(JobKind('preview', 'preview', process, priority=0))
     app.run_photo_job = lambda: app.jobs.run_one('preview')

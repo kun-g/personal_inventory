@@ -24,7 +24,7 @@
 
 2. **runner** 负责：在事务中领取（`queued` 或到期的 `retrying`，且前置条件满足）→ 标记 `running` 并递增 `attempts` → 事务外执行处理函数 → 在事务中写结果或失败（`error_code` 用 ADR-0003 的错误码）→ 按策略进入 `retrying` 或 `failed`。启动时把 `running` 恢复为 `queued`。
 
-3. **两条通道**：`preview`（CPU，图片处理）和 `model`（模型调用，串行，取代现在的 `MODEL_LOCK`）。各一个线程。修改意见与批量识别同在 `model` 通道，并保持「修改意见优先」。
+3. **三条通道**（#72 评审修正）：`preview`（图片预览）、`showcase`（本地抠图）和 `model`（模型调用，串行）。各一个线程，保持展示图与预览独立，避免最长 60 秒的抠图阻塞上传预览。修改意见与批量、单件识别同在 `model` 通道；修改意见优先，批量与单件轮转，避免持续批次积压饿死单件识别。模型调用锁继续保护同步模型入口。
 
 4. **唤醒**：`ctx.jobs.notify(kind)`，任何服务函数插入任务后调用；runner 按 kind 找到通道唤醒。写操作提交后才唤醒（避免 worker 读不到未提交的行）。
 
@@ -44,7 +44,7 @@
 ## 后果
 
 - 收益：新任务类型（例如视频抽帧）只写处理函数；跨模块插入任务都能及时唤醒；重试、恢复、依赖规则一处实现；agent 有统一的状态查询。
-- 成本：重写四段 worker；各表补齐 `attempts`、`error_code`、`retry_at` 列（迁移）。
+- 成本：重写各段 worker；保留既有任务列，缺失计数从状态推导，错误码使用原 error 信封（#69 未改表）。
 - 风险：调度变化引入时序问题（例如预览和识别的先后）。对策：通道划分与现在的线程划分相同；前置条件逻辑保持与现有代码等价并有测试；测试继续用 `run_one` 确定性驱动。
 
 ## 对 Agent 的影响
@@ -57,8 +57,8 @@
 ### 操作层
 
 - 任何长任务都可以用 `GET /api/jobs/<kind>/<id>` 查询，状态词表一致；`retrying` 和 `retry_at` 告诉 agent 系统会自己重试，不需要介入。
-- 失败带错误码：`model_unavailable` 意味着检查配置或等待，`invalid` 意味着输入有问题，agent 可以据此决定下一步。
+- 失败带错误码：`model_unavailable` 意味着等待，`model_rejected` 意味着修正输入或配置，`invalid` 意味着输入有问题，agent 可以据此决定下一步。
 
 ## 第 8 步实现说明（2026-10-10，#69）
 
-本步按 Issue 保留全部表结构，未新增迁移：既有计数/重试列继续使用，recognition 与 feedback 的单次 attempts 从状态推导为 0/1，错误码复用第 7 步的 error JSON 信封。展示图纳入 preview 通道并保留原租约与工具就绪行为；修改意见是独立的 feedback kind，与 batch 共用 model 通道且优先领取。模型调用锁仍保护同步书籍补全等非后台入口。取消、旧状态映射、任务引用、计数精度和注册契约见 [后台任务](../../features/jobs.md)。`model_rejected` / never 与 `model_unavailable` / wait 分别表示必须修正的错误与临时失败。
+本步按 Issue 保留全部表结构，未新增迁移：既有计数/重试列继续使用，recognition 与 feedback 的单次 attempts 从状态推导为 0/1，错误码复用第 7 步的 error JSON 信封。#72 评审将原先的两通道方案修正为三通道，展示图独立并保留原租约与工具就绪行为；修改意见是独立的 feedback kind，与 batch、recognition 共用 model 通道且优先领取。模型调用锁仍保护同步书籍补全等非后台入口。取消、旧状态映射、任务引用、计数精度、反馈保存失败恢复和注册契约见 [后台任务](../../features/jobs.md)。`model_rejected` / never 与 `model_unavailable` / wait 分别表示必须修正的错误与临时失败。

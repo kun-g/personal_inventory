@@ -10,7 +10,7 @@ from app import create_app
 from test_app import H, payload, uid
 
 
-@pytest.mark.parametrize('worker_name', ['inventory-preview', 'inventory-model'])
+@pytest.mark.parametrize('worker_name', ['inventory-preview', 'inventory-model', 'inventory-showcase'])
 @pytest.mark.parametrize('error_type', [sqlite3.OperationalError, RuntimeError])
 def test_worker_logs_database_failure_and_continues(tmp_path, monkeypatch, caplog, worker_name, error_type):
     targets = {}
@@ -115,7 +115,7 @@ def test_cli_factory_preserves_running_tasks_and_starts_no_workers(tmp_path, mon
         for table in ('photo_jobs', 'recognition_jobs', 'batches', 'batch_feedback', 'showcase_jobs'):
             assert cli.db().execute(f'SELECT status FROM {table}').fetchone()[0] == 'running'
     service = create_app(tmp_path / 'data', password='test', start_workers=True)
-    assert set(started) == {'inventory-preview', 'inventory-model'}
+    assert set(started) == {'inventory-preview', 'inventory-model', 'inventory-showcase'}
     with service.app_context():
         for table in ('photo_jobs', 'recognition_jobs', 'batches', 'batch_feedback', 'showcase_jobs'):
             assert service.db().execute(f'SELECT status FROM {table}').fetchone()[0] == 'queued'

@@ -59,6 +59,7 @@ ERRORS = {
     'model_unavailable': (503, 'wait'),
     'model_rejected': (503, 'never'),
     'transport_unavailable': (503, 'wait'),
+    'storage_unavailable': (503, 'wait'),
     'photo_download_rejected': (400, 'never'),
     'preview_failed': (422, 'never'),
     'showcase_failed': (422, 'never'),
