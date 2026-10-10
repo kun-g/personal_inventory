@@ -33,7 +33,7 @@ class ItemFields(WireModel):
 class CreateItem(ItemFields):
     id: str | int
     operation_id: str | int
-    # Web creation ignores reason; the dedicated agent request requires it.
+    # Web creation ignores reason; actor=mcp requires it on the same endpoint.
     reason: JsonValue = None
 
 

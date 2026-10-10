@@ -117,6 +117,4 @@ def install(app, body, identifier, now=None):
         return operation_response(apply(operation_context(), RevertAttributes(body(), target=item_id)))
 
     app.add_url_rule('/api/items/<item_id>/attributes', 'set_user_attributes', write_attributes, methods=['PUT'])
-    app.add_url_rule('/api/agent/items/<item_id>/attributes', 'set_agent_attributes', write_attributes, methods=['PUT'])
     app.add_url_rule('/api/items/<item_id>/attributes/revert', 'revert_user_attributes', revert, methods=['POST'])
-    app.add_url_rule('/api/agent/items/<item_id>/attributes/revert', 'revert_agent_attributes', revert, methods=['POST'])

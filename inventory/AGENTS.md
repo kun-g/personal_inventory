@@ -28,7 +28,7 @@ result = apply(ctx, UpdateItem(payload))
 
 1. 在对应 service 声明 Command 子类，列出固定 `fields`、kind、目标和需要保留的响应状态。存量 kind 保持原名，新 kind 用 `领域.动作`。
 2. 在 `_execute` 内调用领域校验；版本和历史用内核 helper，后台通知用 `ctx._notify(kind)` 登记。apply 成功提交后自动通知。
-3. HTTP 入口构造命令并调用 apply/response；CLI 设置 actor=`cli`。actor 支持 web/mcp/cli/worker；HTTP 由已通过登录校验的路由决定（网页 web，`/api/agent/` 为 mcp），不接受客户端 actor 请求头。原因前缀统一在 `actors.py`，不要在路由拼接。
+3. HTTP 入口构造命令并调用 apply/response；CLI 设置 actor=`cli`。actor 支持 web/mcp/cli/worker；HTTP 经 `operation_http.actor()` 读取 `X-Inventory-Actor: mcp`，未声明时为 web；旧 agent 别名转发时固定 mcp。浏览器与 MCP 都保留 `X-Inventory-Client: web` 同源写入标记。actor 是审计标签，身份边界见 [ADR 0002](../docs/architecture/adr/0002-write-operation-pipeline.md#actor-的审计语义写管线迁移补充)。原因前缀统一在 `actors.py`，不要在路由拼接。
 4. 新增直接调用 apply 的行为测试，跑 `tests/test_write_pipeline_layers.py`。已有入口只调用公开函数；跨领域只导入对方 service 的公开函数。
 
 ## 存量兼容与迁移边界

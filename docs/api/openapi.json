@@ -7536,7 +7536,7 @@
     }
   },
   "info": {
-    "description": "Current HTTP behavior, described without adding runtime validation. Unknown request fields remain compatible except in audit request bodies, which reject extra fields, including nested lines and extras. Historical response extensions remain compatible. Domain validation, resource state and receipt replay determine acceptance. Mutations require X-Inventory-Client: web; an Origin header, when supplied, must match the host. Session cookie authentication may be disabled explicitly by the local NO_AUTH configuration. HEAD and OPTIONS are Flask-generated protocol operations.",
+    "description": "Current HTTP behavior, described without adding runtime validation. Unknown request fields remain compatible except in audit request bodies, which reject extra fields, including nested lines and extras. Historical response extensions remain compatible. Domain validation, resource state and receipt replay determine acceptance. Mutations require X-Inventory-Client: web; an Origin header, when supplied, must match the host. MCP additionally sends X-Inventory-Actor: mcp on every request. Actor is a caller-declared audit label, not a permission boundary. Deprecated agent aliases pin mcp for old clients. Session cookie authentication may be disabled explicitly by the local NO_AUTH configuration. HEAD and OPTIONS are Flask-generated protocol operations.",
     "title": "有物 Personal Inventory API",
     "version": "1.0.0"
   },
@@ -7544,7 +7544,8 @@
   "paths": {
     "/api/agent/audits/findings/{finding_id}/place": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_place_found_item",
         "parameters": [
           {
@@ -7562,6 +7563,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -7912,7 +7922,8 @@
     },
     "/api/agent/audits/idle": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_decide_idle",
         "parameters": [
           {
@@ -7922,6 +7933,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -8272,7 +8292,8 @@
     },
     "/api/agent/batches": {
       "post": {
-        "description": "Dedicated legacy MCP operation with its own request/replay semantics; retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_collect_batch",
         "parameters": [
           {
@@ -8282,6 +8303,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -8599,364 +8629,16 @@
           "payload_too_large",
           "unsupported_media_type"
         ],
-        "x-inventory-agent-variant-of": {
+        "x-inventory-alias-of": {
           "method": "post",
           "path": "/api/batches"
         }
       }
     },
-    "/api/agent/batches/{batch_id}/commit": {
-      "post": {
-        "description": "Dedicated legacy MCP operation with its own request/replay semantics; retained until migration step 11.",
-        "operationId": "agent_commit_candidates",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "batch_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "Existing same-origin mutation guard (also sent by MCP).",
-            "in": "header",
-            "name": "X-Inventory-Client",
-            "required": true,
-            "schema": {
-              "const": "web",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CommitCandidates"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Batch"
-                }
-              }
-            },
-            "description": "Success; a replay returns the original stored snapshot.",
-            "headers": {
-              "X-Inventory-Replayed": {
-                "description": "Present with value true on an operation receipt replay.",
-                "schema": {
-                  "const": "true",
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/ErrorEnvelope"
-                    },
-                    {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "invalid",
-                            "location_missing"
-                          ]
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "invalid, location_missing",
-            "x-error-codes": {
-              "invalid": {
-                "retry": "never"
-              },
-              "location_missing": {
-                "retry": "never"
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/ErrorEnvelope"
-                    },
-                    {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "auth_required"
-                          ]
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "auth_required",
-            "x-error-codes": {
-              "auth_required": {
-                "retry": "never"
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/ErrorEnvelope"
-                    },
-                    {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "forbidden"
-                          ]
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "forbidden",
-            "x-error-codes": {
-              "forbidden": {
-                "retry": "never"
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/ErrorEnvelope"
-                    },
-                    {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "not_found"
-                          ]
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "not_found",
-            "x-error-codes": {
-              "not_found": {
-                "retry": "never"
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/ErrorEnvelope"
-                    },
-                    {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "already_linked",
-                            "busy",
-                            "id_taken",
-                            "integrity_conflict",
-                            "invalid_state",
-                            "operation_reused",
-                            "version_conflict"
-                          ]
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "already_linked, busy, id_taken, integrity_conflict, invalid_state, operation_reused, version_conflict",
-            "x-error-codes": {
-              "already_linked": {
-                "retry": "never"
-              },
-              "busy": {
-                "retry": "wait"
-              },
-              "id_taken": {
-                "retry": "never"
-              },
-              "integrity_conflict": {
-                "retry": "refresh"
-              },
-              "invalid_state": {
-                "retry": "never"
-              },
-              "operation_reused": {
-                "retry": "never"
-              },
-              "version_conflict": {
-                "retry": "refresh"
-              }
-            }
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/ErrorEnvelope"
-                    },
-                    {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "payload_too_large"
-                          ]
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "payload_too_large",
-            "x-error-codes": {
-              "payload_too_large": {
-                "retry": "never"
-              }
-            }
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/ErrorEnvelope"
-                    },
-                    {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "unsupported_media_type"
-                          ]
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "unsupported_media_type",
-            "x-error-codes": {
-              "unsupported_media_type": {
-                "retry": "never"
-              }
-            }
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/ErrorEnvelope"
-                    },
-                    {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "internal"
-                          ]
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "internal",
-            "x-error-codes": {
-              "internal": {
-                "retry": "same"
-              }
-            }
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
-          }
-        },
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "summary": "agent commit candidates",
-        "tags": [
-          "batches"
-        ],
-        "x-error-codes": [
-          "already_linked",
-          "auth_required",
-          "busy",
-          "forbidden",
-          "id_taken",
-          "integrity_conflict",
-          "internal",
-          "invalid",
-          "invalid_state",
-          "location_missing",
-          "not_found",
-          "operation_reused",
-          "payload_too_large",
-          "unsupported_media_type",
-          "version_conflict"
-        ],
-        "x-inventory-agent-variant-of": {
-          "method": "post",
-          "path": "/api/batches/{bid}/commit"
-        }
-      }
-    },
     "/api/agent/batches/{bid}": {
       "put": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_save_draft",
         "parameters": [
           {
@@ -8974,6 +8656,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -9303,9 +8994,369 @@
         }
       }
     },
+    "/api/agent/batches/{bid}/commit": {
+      "post": {
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
+        "operationId": "agent_commit_candidates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitCandidates"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Batch"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid",
+                            "location_missing"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid, location_missing",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              },
+              "location_missing": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "already_linked",
+                            "busy",
+                            "id_taken",
+                            "integrity_conflict",
+                            "invalid_state",
+                            "operation_reused",
+                            "version_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "already_linked, busy, id_taken, integrity_conflict, invalid_state, operation_reused, version_conflict",
+            "x-error-codes": {
+              "already_linked": {
+                "retry": "never"
+              },
+              "busy": {
+                "retry": "wait"
+              },
+              "id_taken": {
+                "retry": "never"
+              },
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "invalid_state": {
+                "retry": "never"
+              },
+              "operation_reused": {
+                "retry": "never"
+              },
+              "version_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "agent commit candidates",
+        "tags": [
+          "batches"
+        ],
+        "x-error-codes": [
+          "already_linked",
+          "auth_required",
+          "busy",
+          "forbidden",
+          "id_taken",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "invalid_state",
+          "location_missing",
+          "not_found",
+          "operation_reused",
+          "payload_too_large",
+          "unsupported_media_type",
+          "version_conflict"
+        ],
+        "x-inventory-alias-of": {
+          "method": "post",
+          "path": "/api/batches/{bid}/commit"
+        }
+      }
+    },
     "/api/agent/batches/{bid}/dismiss-linked": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_dismiss_linked",
         "parameters": [
           {
@@ -9323,6 +9374,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -9654,7 +9714,8 @@
     },
     "/api/agent/batches/{bid}/feedback": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_batch_feedback",
         "parameters": [
           {
@@ -9672,6 +9733,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -10022,7 +10092,8 @@
     },
     "/api/agent/batches/{bid}/manual": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_manual_batch",
         "parameters": [
           {
@@ -10040,6 +10111,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -10336,7 +10416,8 @@
     },
     "/api/agent/batches/{bid}/merge": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_merge_candidate",
         "parameters": [
           {
@@ -10354,6 +10435,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -10715,7 +10805,8 @@
     },
     "/api/agent/batches/{bid}/regroup": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_regroup_candidates",
         "parameters": [
           {
@@ -10733,6 +10824,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -11064,7 +11164,8 @@
     },
     "/api/agent/batches/{bid}/retry": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_retry_batch",
         "parameters": [
           {
@@ -11082,6 +11183,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -11383,7 +11493,8 @@
     },
     "/api/agent/candidate-merges/{merge_id}/revert": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_revert_candidate_merge",
         "parameters": [
           {
@@ -11401,6 +11512,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -11737,7 +11857,8 @@
     },
     "/api/agent/consumables/{item_id}/actions": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_consumable_action",
         "parameters": [
           {
@@ -11755,6 +11876,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -12061,7 +12191,8 @@
     },
     "/api/agent/items": {
       "post": {
-        "description": "Dedicated legacy MCP operation with its own request/replay semantics; retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_create_item",
         "parameters": [
           {
@@ -12071,6 +12202,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -12379,7 +12519,7 @@
           "unsupported_media_type",
           "version_conflict"
         ],
-        "x-inventory-agent-variant-of": {
+        "x-inventory-alias-of": {
           "method": "post",
           "path": "/api/items"
         }
@@ -12387,7 +12527,8 @@
     },
     "/api/agent/items/{item_id}": {
       "put": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_update_item",
         "parameters": [
           {
@@ -12405,6 +12546,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -12721,7 +12871,8 @@
     },
     "/api/agent/items/{item_id}/attributes": {
       "put": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_set_attributes",
         "parameters": [
           {
@@ -12739,6 +12890,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -13045,7 +13205,8 @@
     },
     "/api/agent/items/{item_id}/attributes/revert": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_revert_attributes",
         "parameters": [
           {
@@ -13063,6 +13224,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -13374,7 +13544,8 @@
     },
     "/api/agent/items/{item_id}/book-lookup": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_lookup_book",
         "parameters": [
           {
@@ -13392,6 +13563,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -13703,7 +13883,8 @@
     },
     "/api/agent/items/{item_id}/book-lookup/apply": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_apply_book_candidate",
         "parameters": [
           {
@@ -13721,6 +13902,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -14032,7 +14222,8 @@
     },
     "/api/agent/items/{item_id}/move": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_move_stock",
         "parameters": [
           {
@@ -14050,6 +14241,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -14401,7 +14601,8 @@
     },
     "/api/agent/items/{item_id}/recognition": {
       "post": {
-        "description": "Dedicated legacy MCP operation with its own request/replay semantics; retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_request_recognition",
         "parameters": [
           {
@@ -14419,6 +14620,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -14731,7 +14941,7 @@
           "payload_too_large",
           "unsupported_media_type"
         ],
-        "x-inventory-agent-variant-of": {
+        "x-inventory-alias-of": {
           "method": "post",
           "path": "/api/items/{item_id}/recognition"
         }
@@ -14739,7 +14949,8 @@
     },
     "/api/agent/items/{item_id}/revert": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_revert_item",
         "parameters": [
           {
@@ -14757,6 +14968,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -15078,7 +15298,8 @@
     },
     "/api/agent/items/{item_id}/showcase": {
       "put": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_select_showcase",
         "parameters": [
           {
@@ -15096,6 +15317,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -15407,7 +15637,8 @@
     },
     "/api/agent/items/{item_id}/showcase/candidates": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_add_showcase_candidate",
         "parameters": [
           {
@@ -15425,6 +15656,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -15726,7 +15966,8 @@
     },
     "/api/agent/items/{item_id}/showcase/retry": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_retry_showcase",
         "parameters": [
           {
@@ -15744,6 +15985,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -16045,7 +16295,8 @@
     },
     "/api/agent/locations": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_create_location",
         "parameters": [
           {
@@ -16055,6 +16306,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -16351,7 +16611,8 @@
     },
     "/api/agent/locations/{loc_id}": {
       "delete": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_delete_location",
         "parameters": [
           {
@@ -16369,6 +16630,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -16698,7 +16968,8 @@
         }
       },
       "patch": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_rename_location",
         "parameters": [
           {
@@ -16716,6 +16987,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -17015,7 +17295,8 @@
         }
       },
       "put": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_update_location",
         "parameters": [
           {
@@ -17033,6 +17314,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -17359,7 +17649,8 @@
     },
     "/api/agent/locations/{loc_id}/archive": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_archive_location",
         "parameters": [
           {
@@ -17377,6 +17668,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -17703,7 +18003,8 @@
     },
     "/api/agent/locations/{loc_id}/audits": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_record_audit",
         "parameters": [
           {
@@ -17721,6 +18022,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -18076,7 +18386,8 @@
     },
     "/api/agent/locations/{loc_id}/audits/{audit_id}/revert": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_revert_audit",
         "parameters": [
           {
@@ -18102,6 +18413,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -18433,7 +18753,8 @@
     },
     "/api/agent/locations/{loc_id}/revert": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_revert_location",
         "parameters": [
           {
@@ -18451,6 +18772,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -18782,12 +19112,23 @@
     },
     "/api/agent/operations/{operation_id}": {
       "get": {
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_operation",
         "parameters": [
           {
             "in": "path",
             "name": "operation_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -18979,12 +19320,17 @@
           "internal",
           "invalid",
           "not_found"
-        ]
+        ],
+        "x-inventory-alias-of": {
+          "method": "get",
+          "path": "/api/operations/{operation_id}"
+        }
       }
     },
     "/api/agent/photos": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_upload_photo",
         "parameters": [
           {
@@ -18994,6 +19340,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -19261,7 +19616,8 @@
     },
     "/api/agent/photos/{photo_id}/retry": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_retry_photo",
         "parameters": [
           {
@@ -19279,6 +19635,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -19546,7 +19911,8 @@
     },
     "/api/agent/showcase/photos/{kind}": {
       "post": {
-        "description": "Compatibility alias; same handler and schema, mcp audit actor. Retained until migration step 11.",
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
         "operationId": "agent_upload_showcase_photo",
         "parameters": [
           {
@@ -19564,6 +19930,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -19832,7 +20207,17 @@
     "/api/attribute-schemas": {
       "get": {
         "operationId": "attribute_schemas",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -20018,6 +20403,15 @@
               "title": "Category",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -20183,7 +20577,17 @@
     "/api/audits/due": {
       "get": {
         "operationId": "audits_due",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -20318,7 +20722,17 @@
     "/api/audits/findings": {
       "get": {
         "operationId": "audit_findings",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -20469,6 +20883,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -20826,6 +21249,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -21171,7 +21603,17 @@
     "/api/batches": {
       "get": {
         "operationId": "batches",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -21303,6 +21745,7 @@
         ]
       },
       "post": {
+        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason.",
         "operationId": "collect_batch",
         "parameters": [
           {
@@ -21314,13 +21757,29 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CollectBatch"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CollectBatch"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AgentCollectBatch"
+                  }
+                ]
               }
             }
           },
@@ -21628,7 +22087,15 @@
           "operation_reused",
           "payload_too_large",
           "unsupported_media_type"
-        ]
+        ],
+        "x-inventory-request-by-actor": {
+          "mcp": {
+            "$ref": "#/components/schemas/AgentCollectBatch"
+          },
+          "web": {
+            "$ref": "#/components/schemas/CollectBatch"
+          }
+        }
       }
     },
     "/api/batches/{bid}": {
@@ -21639,6 +22106,15 @@
             "in": "path",
             "name": "bid",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -21821,6 +22297,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -22182,6 +22667,15 @@
               "default": null,
               "title": "Item Id"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -22346,6 +22840,7 @@
     },
     "/api/batches/{bid}/commit": {
       "post": {
+        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason.",
         "operationId": "commit_batch",
         "parameters": [
           {
@@ -22365,13 +22860,29 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CommitBatch"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CommitBatch"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CommitCandidates"
+                  }
+                ]
               }
             }
           },
@@ -22685,7 +23196,15 @@
           "payload_too_large",
           "unsupported_media_type",
           "version_conflict"
-        ]
+        ],
+        "x-inventory-request-by-actor": {
+          "mcp": {
+            "$ref": "#/components/schemas/CommitCandidates"
+          },
+          "web": {
+            "$ref": "#/components/schemas/CommitBatch"
+          }
+        }
       }
     },
     "/api/batches/{bid}/dismiss-linked": {
@@ -22707,6 +23226,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -23051,6 +23579,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -23417,6 +23954,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -23724,6 +24270,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -24100,6 +24655,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -24445,6 +25009,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -24749,6 +25322,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -24930,6 +25512,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -25263,7 +25854,17 @@
     "/api/categories": {
       "get": {
         "operationId": "categories",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -25423,6 +26024,15 @@
                 "moisture"
               ],
               "title": "Filter",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -25606,6 +26216,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -25949,6 +26568,15 @@
               "title": "Category",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -26111,6 +26739,7 @@
         ]
       },
       "post": {
+        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason.",
         "operationId": "create_item",
         "parameters": [
           {
@@ -26122,13 +26751,29 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateItem"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CreateItem"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AgentCreateItem"
+                  }
+                ]
               }
             }
           },
@@ -26427,13 +27072,31 @@
           "payload_too_large",
           "unsupported_media_type",
           "version_conflict"
-        ]
+        ],
+        "x-inventory-request-by-actor": {
+          "mcp": {
+            "$ref": "#/components/schemas/AgentCreateItem"
+          },
+          "web": {
+            "$ref": "#/components/schemas/CreateItem"
+          }
+        }
       }
     },
     "/api/items/showcases": {
       "get": {
         "operationId": "showcases",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -26573,6 +27236,15 @@
             "in": "path",
             "name": "item_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -26784,6 +27456,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -27116,6 +27797,15 @@
               "title": "Reveal",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -27324,6 +28014,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -27643,6 +28342,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -27969,6 +28677,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -28293,6 +29010,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -28615,6 +29341,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -28814,6 +29549,15 @@
             "in": "path",
             "name": "item_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -29019,6 +29763,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -29171,6 +29924,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -29527,6 +30289,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -29660,7 +30431,7 @@
         ]
       },
       "post": {
-        "description": "The handler ignores the request body; it may be omitted.",
+        "description": "One handler with compatible command shapes: X-Inventory-Actor: mcp selects the MCP request schema and historical receipt semantics; otherwise web. MCP requires operation_id and reason. Browser recognition ignores the body and retries; MCP recognition returns the existing task unless retry is requested.",
         "operationId": "request_recognition",
         "parameters": [
           {
@@ -29680,19 +30451,54 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IgnoredBody"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/IgnoredBody"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RequestRecognition"
+                  }
+                ]
               }
             }
           },
           "required": false
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecognitionResult"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "202": {
             "content": {
               "application/json": {
@@ -29836,7 +30642,8 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "integrity_conflict"
+                            "integrity_conflict",
+                            "operation_reused"
                           ]
                         }
                       }
@@ -29845,10 +30652,13 @@
                 }
               }
             },
-            "description": "integrity_conflict",
+            "description": "integrity_conflict, operation_reused",
             "x-error-codes": {
               "integrity_conflict": {
                 "retry": "refresh"
+              },
+              "operation_reused": {
+                "retry": "never"
               }
             }
           },
@@ -29963,9 +30773,18 @@
           "internal",
           "invalid",
           "not_found",
+          "operation_reused",
           "payload_too_large",
           "unsupported_media_type"
-        ]
+        ],
+        "x-inventory-request-by-actor": {
+          "mcp": {
+            "$ref": "#/components/schemas/RequestRecognition"
+          },
+          "web": {
+            "$ref": "#/components/schemas/IgnoredBody"
+          }
+        }
       }
     },
     "/api/items/{item_id}/revert": {
@@ -29987,6 +30806,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -30313,6 +31141,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -30521,6 +31358,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -30847,6 +31693,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -31161,6 +32016,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -31473,6 +32337,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -31638,7 +32511,17 @@
     "/api/locations": {
       "get": {
         "operationId": "locations",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -31779,6 +32662,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -32088,6 +32980,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -32432,6 +33333,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -32742,6 +33652,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -33083,6 +34002,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -33412,6 +34340,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -33622,6 +34559,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -34000,6 +34946,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -34334,6 +35289,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -34504,6 +35468,15 @@
             "in": "path",
             "name": "loc_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -34765,6 +35738,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -35103,6 +36085,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -35401,6 +36392,15 @@
               "const": "web",
               "type": "string"
             }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -35663,7 +36663,17 @@
     "/api/meta": {
       "get": {
         "operationId": "meta",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -35798,7 +36808,17 @@
     "/api/openapi.json": {
       "get": {
         "operationId": "openapi",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -35930,6 +36950,217 @@
         ]
       }
     },
+    "/api/operations/{operation_id}": {
+      "get": {
+        "operationId": "operation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationReceipt"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "operation",
+        "tags": [
+          "operations"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found"
+        ]
+      }
+    },
     "/api/photos": {
       "post": {
         "operationId": "upload_photo",
@@ -35941,6 +37172,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -36205,7 +37445,17 @@
     "/api/photos/status": {
       "get": {
         "operationId": "photo_statuses",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -36357,6 +37607,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -36621,7 +37880,17 @@
     "/api/session": {
       "get": {
         "operationId": "session",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -36739,6 +38008,15 @@
             "required": true,
             "schema": {
               "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -37008,6 +38286,15 @@
             "in": "path",
             "name": "name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
             "schema": {
               "type": "string"
             }

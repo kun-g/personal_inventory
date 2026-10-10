@@ -182,6 +182,8 @@ setup 钩子还会复制主 checkout 的 `.inventory.secrets.env`（仅包含 `o
 
 ## MCP（本机 stdio / Streamable HTTP）
 
+MCP 使用普通 `/api/*` 端点，保留 `X-Inventory-Client: web` 并固定附加 `X-Inventory-Actor: mcp`；浏览器请求不变。旧 `/api/agent/*` 保留一个版本作为 deprecated 转发，固定 MCP actor。actor 是审计标签，沿用单用户会话权限；契约与兼容语义见 [API 契约](docs/api/README.md)。
+
 `inventory_mcp.py` 是独立的 Python 进程，使用[官方 MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)，只通过 HTTP 调用库存应用。先安装锁定依赖并用 `start.command` 启动对应 checkout 的应用，再启动 MCP。MCP 自身不启动 Flask，也不打开 SQLite。当前固定使用 SDK 1.x 维护线；M1 提供 stdio，M2 增加仅本机 Streamable HTTP。OAuth、隧道、公网访问和手机客户端接入暂不提供。
 
 地址按 `INVENTORY_URL` → 进程环境变量 `INVENTORY_PORT` → 脚本所在 checkout 的 `.inventory.env` 中 `INVENTORY_PORT` → `http://127.0.0.1:8765` 解析；`--checkout /绝对路径` 可指定配置归属。启动客户端的工作目录不影响选择。隐式回落到 8765 时会向 stderr 明确警告。显式 URL 必须是 HTTP(S) origin；明文 HTTP 仅允许 loopback 地址（含 localhost），其他主机必须使用 HTTPS。口令从同一 checkout 的 `data/access-code.txt` 读取；自定义数据目录用 `INVENTORY_DATA` 指定（环境变量优先于 `.inventory.env`，相对路径相对 checkout）。指定其他 URL 时也要把 `INVENTORY_DATA` 指向该实例的数据目录。服务端启用免口令模式时，通过 `/api/session` 自动识别，无需读取口令文件。请求附带 `X-Inventory-Client: web` 和与服务地址一致的 `Origin`。
@@ -235,7 +237,7 @@ codex
 
 HTTP MCP 面向持有本机令牌的客户端，不提供 OAuth，也不对外共享。HTTP 注册不会自动启动服务，也不向服务传递后端的 `INVENTORY_URL` / `INVENTORY_DATA` 等配置；需要固定后端实例时，在启动 MCP 的终端设置这些环境变量。按 Ctrl+C 停止服务；两种传输共用工具、版本检查、history 与持久幂等回执。
 
-两种传输提供相同的 34 个工具。同步工具在线程中执行，共享的库存 HTTP 客户端串行处理请求、登录重试和关闭，避免并发修改登录会话；等待后端时不会阻塞 MCP 事件循环。工具超时结束等待，不会中止已启动的后端请求；持锁线程结束前，后续请求仍排队，已超时的排队请求也可能稍后执行，请用相同参数和 `request_key` 重试。客户端关闭最多等待锁 5 秒，超时会提示并跳过关闭，避免卡住退出；不会强行关闭线程仍在使用的连接，由进程退出回收，嵌入调用方也可稍后再次调用 `close()`。
+两种传输提供相同的 39 个工具。同步工具在线程中执行，共享的库存 HTTP 客户端串行处理请求、登录重试和关闭，避免并发修改登录会话；等待后端时不会阻塞 MCP 事件循环。工具超时结束等待，不会中止已启动的后端请求；持锁线程结束前，后续请求仍排队，已超时的排队请求也可能稍后执行，请用相同参数和 `request_key` 重试。客户端关闭最多等待锁 5 秒，超时会提示并跳过关闭，避免卡住退出；不会强行关闭线程仍在使用的连接，由进程退出回收，嵌入调用方也可稍后再次调用 `close()`。
 
 Orca 中的 **Codex / Claude Code 终端会话**使用各自客户端的 MCP 配置。在对应 Orca worktree 终端执行相应的 stdio 或 HTTP 注册命令，然后开启新的对应客户端会话；使用 HTTP 时保持服务终端运行。HTTP Codex 要在新终端中先执行上述 `export INVENTORY_MCP_TOKEN=...` 再启动 `codex`，Orca 新终端不会自动继承另一个终端 export 的变量；Claude Code 使用已注册的 header。例如，使用 stdio 时完成 Codex 注册后：
 

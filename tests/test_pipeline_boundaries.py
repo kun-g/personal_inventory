@@ -117,10 +117,11 @@ def test_batch_receipt_ignores_unaccepted_candidate_metadata(http_app):
     assert repeated.json == first.json and repeated.headers['X-Inventory-Replayed'] == 'true'
 
 
-@pytest.mark.parametrize('prefix,actor', [('/api', 'web'), ('/api/agent', 'mcp')])
-def test_http_actor_comes_from_authenticated_route_and_ignores_forged_header(http_app, prefix, actor):
+@pytest.mark.parametrize('prefix,claimed,actor', [('/api', None, 'web'), ('/api', 'web', 'web'),
+    ('/api', 'mcp', 'mcp'), ('/api/agent', 'web', 'mcp'), ('/api/agent', 'mcp', 'mcp')])
+def test_http_actor_comes_from_header_and_legacy_forwarding(http_app, prefix, claimed, actor):
     app, client, location, photo = http_app
-    headers = {**H, 'X-Inventory-Actor': 'mcp' if actor == 'web' else 'web'}
+    headers = {**H, **({'X-Inventory-Actor': claimed} if claimed else {})}
     body = {'id': uid(), 'operation_id': uid(), 'location_id': location, 'photos': [photo],
             'identity': 'confirmed', 'reason': '[agent] 客户端自报'}
     created = client.post(prefix + '/items', json=body, headers=headers)
@@ -142,7 +143,7 @@ def test_agent_route_prefix_requires_login_and_same_origin(http_app):
     app, _, _, _ = http_app
     client = app.test_client()
     headers = {**H, 'X-Inventory-Actor': 'mcp'}
-    # Includes the aliases used by MCP after removing its actor header.
+    # Old clients still use these aliases without an actor header.
     for method, path in [('POST', '/api/agent/items'), ('PUT', '/api/agent/items/' + uid()),
                          ('POST', '/api/agent/locations'), ('PUT', '/api/agent/locations/' + uid()),
                          ('PUT', '/api/agent/items/' + uid() + '/showcase')]:
@@ -180,10 +181,11 @@ def test_recognition_receipt_replay_returns_completed_request_status(http_app):
     assert replay.json == first.json and replay.headers['X-Inventory-Replayed'] == 'true'
 
 
-@pytest.mark.parametrize('prefix,actor', [('/api', 'web'), ('/api/agent', 'mcp')])
-def test_location_and_showcase_aliases_keep_server_selected_actor(http_app, prefix, actor):
+@pytest.mark.parametrize('prefix,claimed,actor', [('/api', None, 'web'), ('/api', 'web', 'web'),
+    ('/api', 'mcp', 'mcp'), ('/api/agent', 'web', 'mcp'), ('/api/agent', 'mcp', 'mcp')])
+def test_location_and_showcase_use_header_or_legacy_actor(http_app, prefix, claimed, actor):
     app, client, location, photo = http_app
-    headers = {**H, 'X-Inventory-Actor': 'mcp' if actor == 'web' else 'web'}
+    headers = {**H, **({'X-Inventory-Actor': claimed} if claimed else {})}
     changed = client.put(prefix + '/locations/' + location, json={'operation_id': uid(), 'version': 1,
                                                                  'name': '改位置', 'reason': '核对'}, headers=headers)
     assert changed.status_code == 200
@@ -222,9 +224,9 @@ def test_every_inventory_write_route_has_one_agent_entry(http_app):
         for method in route.methods & writes:
             matches = [r for r in routes if shape(r.rule) == shape(agent) and method in r.methods]
             assert len(matches) == 1, (route.rule, method, matches)
-            # Only these commands have distinct agent payload contracts.
-            if route.endpoint not in {'create_item', 'create', 'commit', 'start'}:
-                assert app.view_functions[matches[0].endpoint] is app.view_functions[route.endpoint]
+            # Every legacy route now forwards to the same canonical handler,
+            # including the four commands with actor-specific payload shapes.
+            assert app.view_functions[matches[0].endpoint].__wrapped__ is app.view_functions[route.endpoint]
 
 
 def test_mcp_reorganize_feedback_receipt_is_labelled_mcp(http_app):
@@ -272,7 +274,7 @@ def test_video_push_uses_agent_commands_for_every_batch_write(http_app, tmp_path
     monkeypatch.setattr(batches, 'apply', observe)
     push.main()
     push.main()  # Stable agent collection receipt; draft saves still see the current version.
-    assert observed == [('batch.manual', 'mcp'), ('batch.save', 'mcp')] * 2
+    assert observed == [('agent_collect', 'mcp'), ('batch.manual', 'mcp'), ('batch.save', 'mcp')] * 2
     with app.app_context():
         assert app.db().execute("SELECT actor FROM operations WHERE kind='agent_collect'").fetchone()['actor'] == 'mcp'
         assert app.db().execute('SELECT COUNT(*) FROM batches').fetchone()[0] == 1

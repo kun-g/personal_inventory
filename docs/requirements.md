@@ -194,7 +194,7 @@ HTTP API 以 [OpenAPI 3.1 契约](api/openapi.json) 为可校验基线，覆盖�
 
 契约由各领域 `inventory/*/schema.py`、应用级 `web/schema.py` 和 `web/contracts.py` 登记表生成。更新方式、兼容边界和测试说明见 [API 契约维护](api/README.md)。第一版只描述现有行为，不替换生产校验，不改变数据库。
 
-`/api/agent/*` 自动别名用 `x-inventory-alias-of` 指向普通操作；少数请求或回放语义不同的既有 agent 入口用 `x-inventory-agent-variant-of` 标注。它们继续沿用现有认证、actor 与回执规则，第 11 步再合并。
+`/api/agent/*` 保留一个版本，用 `deprecated: true` 和 `x-inventory-alias-of` 指向普通操作，并在转发时固定 MCP actor。MCP 调用普通端点时附加 `X-Inventory-Actor: mcp`；浏览器继续只发既有的 `X-Inventory-Client: web` 写入标记。按 actor 区分的历史请求形状见 `x-inventory-request-by-actor`，回执语义保持兼容。
 
 ## 10. 分支实验规则
 

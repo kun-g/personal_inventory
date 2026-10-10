@@ -19,6 +19,7 @@ from inventory.items import item_dict
 from inventory.values import identifier, now, text
 from inventory.operations import apply
 from operation_http import context as operation_context, response as operation_response
+from operation_http import json_body
 
 from PIL import Image
 import qrcode
@@ -33,8 +34,10 @@ Image.MAX_IMAGE_PIXELS = 45_000_000
 
 def transaction_item(conn, b, fields, editing=False, *, creation_reason='首次登记'):
     """Compatibility name for in-flight branches; HTTP writes validate inside apply."""
-    command = items_service.UpdateItem(b) if editing else items_service.CreateItem(b)
-    return apply(operation_context(), command)
+    ctx = operation_context()
+    create = items_service.AgentCreateItem if ctx.actor == 'mcp' else items_service.CreateItem
+    command = items_service.UpdateItem(b) if editing else create(b)
+    return apply(ctx, command)
 
 
 def require_location(conn, location_id):
@@ -149,10 +152,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         return jsonify(ok=True)
 
     def body():
-        value = request.get_json(silent=True)
-        if not isinstance(value, dict):
-            raise DomainError('invalid', '需要 JSON 对象')
-        return value
+        return json_body()
 
     from locations import install as install_locations
     install_locations(app, body, identifier, text, now)

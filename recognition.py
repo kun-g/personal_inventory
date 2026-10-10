@@ -11,7 +11,7 @@ from inventory.jobs import JobKind, JobResult, job_ref
 from inventory.recognition.service import enqueue_in_transaction
 from web.errors import log_exception
 from flask import jsonify
-from operation_http import context as operation_context
+from operation_http import context as operation_context, json_body, response
 
 PREVIEW_ERROR = MESSAGES['preview']
 
@@ -62,6 +62,12 @@ def install(app):
 
     @app.post('/api/items/<item_id>/recognition')
     def start(item_id):
+        from inventory.items.service import RequestRecognition
+        from inventory.operations import apply
+        from inventory.values import identifier
+        ctx = operation_context()
+        if ctx.actor == 'mcp':
+            return response(apply(ctx, RequestRecognition(json_body(), target=identifier(item_id))))
         return jsonify(public(enqueue(item_id, retry=True))), 202
 
     @app.get('/api/items/<item_id>/recognition')
