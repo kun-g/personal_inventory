@@ -13,6 +13,7 @@ class Context:
     photo_origin: Callable | None = None
     require_user_photo: Callable | None = None
     enqueue_recognition: Callable | None = None
+    jobs: object = None
     notifications: dict = field(default_factory=dict)
     showcase_view: Callable | None = None
     showcase_candidate_view: Callable | None = None

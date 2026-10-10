@@ -30,3 +30,30 @@ test('feedback form discloses sending opinions and selected suggestions to the c
  const form=script.match(/<form id="feedback-form">[\s\S]*?<\/form>/)[0];
  assert.match(form,/修改意见和所选建议会发送到云端模型/);
 });
+
+test('missing model metadata leaves recognition polling active with cloud fallback', async()=>{
+ const vm=require('node:vm');
+ const elements={};
+ const element=id=>elements[id]??={textContent:'',classList:{add(){},toggle(){}},addEventListener(){},open:true};
+ let polls=0;
+ const context=vm.createContext({$:element,editItem:{id:'item',photos:['photo']},editPhotosDirty:false,
+  InventoryModel:{name(){throw new Error('metadata unavailable');}},clearTimeout(){},setTimeout(){polls++;},
+  api:async()=>({status:'queued'}),});
+ vm.runInContext(fs.readFileSync('static/recognition.js','utf8'),context);
+ await vm.runInContext("loadRecognition('item')",context);
+ assert.equal(element('recognition-result').textContent,'等待云端识别…');
+ assert.equal(polls,1);
+ assert.equal(element('recognize').disabled,true);
+});
+
+test('meta HTTP failure does not reject the inventory refresh', async()=>{
+ const vm=require('node:vm');
+ const refresh=fs.readFileSync('static/app.js','utf8').split('\n').find(line=>line.startsWith('async function refresh()'));
+ let configured=false,rendered=false;
+ const context=vm.createContext({api:async path=>{if(path==='/api/meta')throw new Error('offline');return [];},
+  InventoryModel:{configure(){configured=true;}},locationSelectors(){},enhanceLocationSelect(){},
+  renderItems(){rendered=true;},renderLocations(){},db:null,refreshShowcases(){}});
+ vm.runInContext(refresh,context);
+ await vm.runInContext('refresh()',context);
+ assert.ok(configured&&rendered);
+});

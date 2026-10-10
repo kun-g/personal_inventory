@@ -36,7 +36,11 @@ class DomainError(Exception):
 | `busy` | 409 | `wait` | 相关任务进行中，`details.job` 指出任务 |
 | `not_ready` | 409 | `wait` | 前置状态未满足（批次未整理完） |
 | `rate_limited` | 429 | `wait` | `details.after` 秒后再试 |
-| `model_unavailable` | 503 | `wait` | 模型配置缺失、超时或服务错误，`details.reason` 细分 |
+| `model_unavailable` | 503 | `wait` | 模型超时或临时服务错误，`details.reason` 细分 |
+| `model_rejected` | 503 | `never` | 配置缺失、非法 URL、截断、图片超限及不可重试的提供方错误 |
+| `transport_unavailable` | 503 | `wait` | MCP HTTP 连接、临时下载或无法区分永久/临时原因的 DNS 失败 |
+| `storage_unavailable` | 503 | `wait` | 反馈结果保存失败，原候选已回滚，可重新提交 |
+| `photo_download_rejected` | 400 | `never` | 图片下载的不可重试 HTTP 4xx（不含 408/429） |
 | `internal` | 500 | `same` | 未预期错误；同一请求可原样重试一次 |
 
 `retry` 的取值：`never` 不要重试；`refresh` 重新读取后再决定；`wait` 等待后原样重试；`same` 可以立即原样重试（依赖幂等编号）。
@@ -49,7 +53,7 @@ HTTP 响应格式保持向后兼容：
 
 `error` 仍是给人看的中文，前端不用改；新字段只增不减。未预期异常也返回这个格式（`internal`），服务端日志记录异常类型，不把异常文本返回给客户端。
 
-后台任务的失败也用同一套错误码存入任务记录（`error_code` 列），前端按错误码选择文案；「本机模型」「云端」这类与提供方相关的说法只出现在错误码对应的文案表里。
+后台任务的失败也用同一套错误码存入任务记录（当前复用 `error` 列的 JSON 信封，对外投影 `error_code`），前端按错误码选择文案；「本机模型」「云端」这类与提供方相关的说法只出现在错误码对应的文案表里。
 
 ## 备选方案
 

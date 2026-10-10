@@ -15,8 +15,10 @@ def message_for(reason):
 
 class ModelError(DomainError):
     def __init__(self, reason, *, retryable=True):
-        super().__init__('model_unavailable', message_for(reason), details={'reason': reason})
-        # Preserve the existing batch auto-retry policy; retry is the public hint.
+        super().__init__('model_unavailable' if retryable else 'model_rejected',
+                         message_for(reason), details={'reason': reason})
+        # Both public guidance and the runner honor this provider decision; batch
+        # attempt limits remain a separate policy, so single recognition still stops.
         self.retryable = retryable
 
 

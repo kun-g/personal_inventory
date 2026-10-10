@@ -6,13 +6,16 @@ import re
 import shutil
 import subprocess
 import tempfile
-import threading
-import time
 
 from flask import request
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 from categories import TAXONOMY
+from inventory.jobs import JobKind, JobResult
+from inventory.db import immediate
+from inventory.errors import DomainError
+from inventory.models.errors import encode_failure
+from web.errors import log_exception
 
 PHOTO_ID = re.compile(r'[0-9a-f]{64}\.preview\.jpg\Z')
 VARIANT_ID = re.compile(r'([0-9a-f]{64})\.(cutout\.webp|showcase\.jpg)\Z')
@@ -115,7 +118,6 @@ def produce(preview, folder, background, cutter=vision_mask):
 
 def install(app):
     folder = app.config['DATA_DIR'] / 'photos'
-    wake = threading.Event()
     first_scan = True
 
     def discover(conn):
@@ -134,96 +136,70 @@ def install(app):
                 status='queued', error=NULL WHERE showcase_jobs.background!=excluded.background
                 AND showcase_jobs.status!='running' ''', (photo_id, background))
 
-    def pending(conn):
-        # Legacy previews need not have a photo_jobs row. An absent/failed preview
-        # stays queued and is eligible once the preview is repaired.
-        return next((dict(row) for row in conn.execute(
-            """SELECT s.* FROM showcase_jobs s LEFT JOIN photo_jobs p ON p.id=s.photo_id
-               WHERE s.status='queued' AND (p.id IS NULL OR p.status='ready') ORDER BY s.rowid""")
-            if (folder / row['photo_id']).is_file()), None)
-
     @app.after_request
     def notify_showcase_inputs(response):
-        if request.endpoint in {'create_item', 'update_item', 'agent_create_item', 'commit',
+        if (request.endpoint or '').removeprefix('agent.') in {'create_item', 'update_item', 'agent_create_item', 'commit',
                                 'agent_commit_candidates', 'revert_item'} and response.status_code < 400:
-            wake.set()  # Transactions have finished; the durable dirty flag survives lost wakes.
+            app.jobs.notify('showcase')  # Transactions have finished; the durable dirty flag survives lost wakes.
         return response
 
-    def run_one():
+    def prepare(conn):
         nonlocal first_scan
-        with app.app_context():
-            conn = app.db()
-            cutoff = time.time() - JOB_LEASE_SECONDS
-            dirty = conn.execute('SELECT 1 FROM showcase_inputs_changed').fetchone()
-            expired = conn.execute("""SELECT 1 FROM showcase_jobs WHERE status='running'
-                AND (started_at IS NULL OR started_at<=?) LIMIT 1""", (cutoff,)).fetchone()
-            cutter = app.config.get('CUTOUT_PROCESSOR', vision_mask)
-            installed = cutter is vision_mask and tool_available() and conn.execute("""SELECT 1 FROM showcase_jobs
-                WHERE status='failed' AND json_extract(result,'$.error_code')='tool_missing'
-                AND NOT coalesce(json_extract(result,'$.auto_retry'),0) LIMIT 1""").fetchone()
-            if not (first_scan or dirty or expired or installed or pending(conn)):
-                return False  # Idle ticks do not take a write lock or scan the inventory.
-            with conn:
-                conn.execute('BEGIN IMMEDIATE')
-                if first_scan or conn.execute('SELECT 1 FROM showcase_inputs_changed').fetchone():
-                    discover(conn)
-                    conn.execute('DELETE FROM showcase_inputs_changed')
-                conn.execute("""UPDATE showcase_jobs SET status='queued',started_at=NULL WHERE status='running'
-                    AND (started_at IS NULL OR started_at<=?)""", (cutoff,))
-                if installed:
-                    conn.execute("""UPDATE showcase_jobs SET status='queued',error=NULL,
-                        result=json_set(result,'$.auto_retry',json('true')) WHERE status='failed'
-                        AND json_extract(result,'$.error_code')='tool_missing'
-                        AND NOT coalesce(json_extract(result,'$.auto_retry'),0)""")
-                job = pending(conn)
-                if job:
-                    job['attempts'] += 1
-                    conn.execute("UPDATE showcase_jobs SET status='running',attempts=?,started_at=? WHERE photo_id=?",
-                                 (job['attempts'], time.time(), job['photo_id']))
-            first_scan = False
-            if job is None:
-                return False
-            # Each attempt publishes only while still owning its claim. A late completion
-            # after lease recovery cannot overwrite a newer attempt's files or status.
-            with tempfile.TemporaryDirectory(prefix='.showcase-job-', dir=folder) as directory:
-                output = Path(directory)
+        dirty = conn.execute('SELECT 1 FROM showcase_inputs_changed').fetchone()
+        cutter = app.config.get('CUTOUT_PROCESSOR', vision_mask)
+        installed = cutter is vision_mask and tool_available() and conn.execute("""SELECT 1 FROM showcase_jobs
+            WHERE status='failed' AND json_extract(result,'$.error_code')='tool_missing'
+            AND NOT coalesce(json_extract(result,'$.auto_retry'),0) LIMIT 1""").fetchone()
+        if not (first_scan or dirty or installed):
+            return
+        with immediate(conn):
+            if first_scan or conn.execute('SELECT 1 FROM showcase_inputs_changed').fetchone():
+                discover(conn)
+                conn.execute('DELETE FROM showcase_inputs_changed')
+            if installed:
+                conn.execute("""UPDATE showcase_jobs SET status='queued',error=NULL,
+                    result=json_set(result,'$.auto_retry',json('true')) WHERE status='failed'
+                    AND json_extract(result,'$.error_code')='tool_missing'
+                    AND NOT coalesce(json_extract(result,'$.auto_retry'),0)""")
+        first_scan = False
+
+    def process(job):
+        temporary = tempfile.TemporaryDirectory(prefix='.showcase-job-', dir=folder)
+        output = Path(temporary.name)
+        cutter = app.config.get('CUTOUT_PROCESSOR', vision_mask)
+        try:
+            status, result = produce(folder / job['photo_id'], output, job['background'], cutter)
+            error = None
+        except ToolUnavailableError:
+            status, result, error = 'failed', {'error_code': 'tool_missing'}, 'Swift Vision 工具缺失；请按 README 编译，工具就绪后自动重试。'
+            if json.loads(job['result']).get('auto_retry'):
+                result['auto_retry'] = True
+                error = 'Swift Vision 工具仍无法启动；请检查编译和执行权限后手动重试。'
+        except FileNotFoundError:
+            status, result, error = 'failed', {'error_code': 'file_missing'}, '展示图输入或遮罩产物缺失；请检查预览和抠图工具后重试。'
+        except Exception as exc:
+            log_exception(app.logger, f"Showcase processing failed job={job['photo_id']}", exc)
+            status, result, error = 'failed', {}, '展示图处理失败；实拍和库存已保留，可以重新抠图。'
+
+        def publish(conn, current):
+            state, metadata, message = status, result, error
+            if state == 'ready':
                 try:
-                    status, result = produce(folder / job['photo_id'], output, job['background'], cutter)
-                    error = None
-                except ToolUnavailableError:
-                    status, result, error = 'failed', {'error_code': 'tool_missing'}, 'Swift Vision 工具缺失；请按 README 编译，工具就绪后自动重试。'
-                    if json.loads(job['result']).get('auto_retry'):
-                        result['auto_retry'] = True
-                        error = 'Swift Vision 工具仍无法启动；请检查编译和执行权限后手动重试。'
-                except FileNotFoundError:
-                    status, result, error = 'failed', {'error_code': 'file_missing'}, '展示图输入或遮罩产物缺失；请检查预览和抠图工具后重试。'
-                except Exception:
-                    app.logger.exception('Showcase processing failed')
-                    status, result, error = 'failed', {}, '展示图处理失败；实拍和库存已保留，可以重新抠图。'
-                # If this transaction fails, leave the claim for periodic lease recovery;
-                # recovery must not depend on a second write during the same DB outage.
-                with conn:
-                    conn.execute('BEGIN IMMEDIATE')
-                    if not conn.execute("SELECT 1 FROM showcase_jobs WHERE photo_id=? AND status='running' AND attempts=?",
-                                        (job['photo_id'], job['attempts'])).fetchone():
-                        return True
-                    if status == 'ready':
-                        try:
-                            for kind in ('cutout', 'showcase'):
-                                name = variant_name(job['photo_id'], kind)
-                                (output / name).replace(folder / name)
-                        except OSError:
-                            app.logger.exception('Showcase publication failed')
-                            status, result, error = 'failed', {}, '展示图产物保存失败；实拍和库存已保留，可以重新抠图。'
-                    conn.execute('UPDATE showcase_jobs SET status=?,result=?,error=?,started_at=NULL WHERE photo_id=?',
-                                 (status, json.dumps(result), error, job['photo_id']))
-                    # Another worker may have consumed an edit's dirty flag while this
-                    # claim was running. Rediscover only if its winning category changed.
-                    owner = conn.execute('''SELECT i.category FROM items i, json_each(i.photos) p
-                        WHERE p.value=? ORDER BY i.created_at,i.id LIMIT 1''', (job['photo_id'],)).fetchone()
-                    if owner and background_for(owner['category']) != job['background']:
-                        conn.execute('INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1)')
-        return True
+                    for kind in ('cutout', 'showcase'):
+                        name = variant_name(job['photo_id'], kind)
+                        (output / name).replace(folder / name)
+                except OSError as exc:
+                    log_exception(app.logger, f"Showcase publication failed job={job['photo_id']}", exc)
+                    state, metadata, message = 'failed', {}, '展示图产物保存失败；实拍和库存已保留，可以重新抠图。'
+            owner = conn.execute("""SELECT i.category FROM items i, json_each(i.photos) p
+                WHERE p.value=? ORDER BY i.created_at,i.id LIMIT 1""", (job['photo_id'],)).fetchone()
+            if owner and background_for(owner['category']) != job['background']:
+                conn.execute('INSERT OR IGNORE INTO showcase_inputs_changed VALUES(1)')
+            failure = encode_failure(DomainError('showcase_failed', message,
+                details={'reason': metadata.get('error_code', 'processing')})) if message else None
+            return {'status': state, 'result': json.dumps(metadata), 'error': failure}
+
+        return JobResult(status=status, publish=publish, close=temporary.cleanup)
 
     def available(photo_id):
         row = app.db().execute('SELECT * FROM showcase_jobs WHERE photo_id=?', (photo_id,)).fetchone()
@@ -237,32 +213,17 @@ def install(app):
         preview = match[1] + '.preview.jpg'
         return name if available(preview) else preview
 
-    def worker():
-        while True:
-            try:
-                if run_one():
-                    continue
-            except Exception:
-                app.logger.exception('Showcase worker failed; retrying')
-            wake.wait(2)
-            wake.clear()
-
-    app.run_showcase_job = run_one
-    app.showcase_available = available
-    app.resolve_showcase_variant = resolve_variant
-    app.wake_showcases = wake.set
-
-    def start_jobs():
-        with app.app_context(), app.db():
-            app.db().execute("UPDATE showcase_jobs SET status='queued',started_at=NULL WHERE status='running'")
+    def recover():
         for path in folder.glob('.showcase-job-*'):
             if path.is_dir() and not path.is_symlink():
                 try:
                     shutil.rmtree(path)
-                except OSError:
-                    app.logger.exception('Cannot clean abandoned showcase directory')
-        if not app.testing:
-            threading.Thread(target=worker, daemon=True, name='inventory-showcases').start()
+                except OSError as exc:
+                    log_exception(app.logger, 'Cannot clean abandoned showcase directory', exc)
 
-    if app.config['START_WORKERS']:
-        start_jobs()
+    app.jobs.register(JobKind('showcase', 'showcase', process, photos=lambda job: [job['photo_id']],
+        require_preview=True, prepare=prepare, recover=recover, lease_seconds=JOB_LEASE_SECONDS, priority=10))
+    app.run_showcase_job = lambda: app.jobs.run_one('showcase')
+    app.showcase_available = available
+    app.resolve_showcase_variant = resolve_variant
+    app.wake_showcases = lambda: app.jobs.notify('showcase')

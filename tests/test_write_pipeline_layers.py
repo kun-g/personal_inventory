@@ -10,6 +10,8 @@ from inventory import operations
 ROOT = Path(__file__).resolve().parents[1]
 DOMAINS = {'items', 'locations', 'batches', 'showcase', 'audits'}
 OWNERS = {
+    'photo_jobs': 'photo_processing.py', 'recognition_jobs': 'inventory/recognition/',
+    'showcase_jobs': 'inventory/showcase/',
     'projects': 'inventory/migrations/remove_projects.py', 'stock_commitments': 'inventory/migrations/remove_projects.py',
     'stock_movements': 'inventory/migrations/remove_projects.py', 'stock_consumption': 'inventory/migrations/remove_projects.py',
     'project_schema': 'inventory/migrations/remove_projects.py', 'stock_item_events': 'inventory/items/',
@@ -31,7 +33,7 @@ WRITE = re.compile(r'\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|'
                    r'UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s*('
                    + IDENT + r'(?:\s*\.\s*' + IDENT + r')?)', re.I)
 DYNAMIC_ALLOW = re.compile(r'# inventory-sql: allow-dynamic ([\w,]+) -- (.+)')
-LEGACY_BATCH_WORKERS = {('batches.py', 'run_one'), ('batches.py', 'run_feedback'), ('batches.py', 'start_jobs')}
+JOB_TABLES = {'photo_jobs', 'recognition_jobs', 'showcase_jobs', 'batches', 'batch_feedback'}
 
 
 def production_files():
@@ -122,8 +124,10 @@ def write_allowed(path, owner, table):
     boundary = OWNERS[table]
     if path == boundary or boundary.endswith('/') and path.startswith(boundary):
         return True
-    if (path, owner) in LEGACY_BATCH_WORKERS and table in {'batches', 'batch_feedback'}:
-        return True  # Deferred runner, never an adapter or another domain's table.
+    if path == 'inventory/jobs/runner.py' and owner in {'_update', '_get', '_pending', '_recover'} and table in JOB_TABLES:
+        return True  # Fixed table and column allowlists; lifecycle belongs to runner.
+    if path == 'showcase_processing.py' and owner in {'discover', 'prepare'} and table == 'showcase_jobs':
+        return True  # Domain discovery/tool-install hooks; no claiming or finishing.
     return False
 
 

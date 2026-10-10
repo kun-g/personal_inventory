@@ -333,10 +333,9 @@ def test_candidates_reject_any_inventory_photo(app, client, entry, location, kin
 
 def test_expired_claim_recovers_after_repeated_database_failures(app, client, entry, monkeypatch):
     import sqlite3
-    from types import SimpleNamespace
     import showcase_processing
     clock = [1000.0]
-    monkeypatch.setattr(showcase_processing, 'time', SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr(app.jobs, 'clock', lambda: clock[0])
     real_db = app.db
     failing = [True]
     failures = []
@@ -351,8 +350,8 @@ def test_expired_claim_recovers_after_repeated_database_failures(app, client, en
         def __getattr__(self, name):
             return getattr(self.conn, name)
         def execute(self, sql, *args):
-            if failing[0] and (sql.startswith('UPDATE showcase_jobs SET status=?,') or
-                               ("SET status='queued'" in sql and clock[0] > 1000)):
+            if (failing[0] and sql.startswith('UPDATE showcase_jobs SET status=?')
+                    and args[0][0] != 'running'):
                 failures.append(sql)
                 raise sqlite3.OperationalError('database is locked')
             return self.conn.execute(sql, *args)
@@ -560,3 +559,36 @@ def test_http_candidate_cannot_replay_forbidden_stdio_source(app, client, entry,
     finally:
         local.close()
         remote.close()
+
+
+@pytest.mark.parametrize('phase', ['processing', 'publication'])
+def test_showcase_failure_logs_exclude_exception_messages(app, client, entry, monkeypatch, caplog, phase):
+    if phase == 'processing':
+        def broken(*_):
+            raise RuntimeError('PRIVATE exception message')
+        app.config['CUTOUT_PROCESSOR'] = broken
+    else:
+        original = Path.replace
+        def broken(path, target):
+            if path.parent.name.startswith('.showcase-job-'):
+                raise OSError('PRIVATE exception message')
+            return original(path, target)
+        monkeypatch.setattr(Path, 'replace', broken)
+    assert app.jobs.run_one('showcase')
+    assert state(client, entry)['candidates'][1]['job']['status'] == 'failed'
+    assert 'PRIVATE' not in caplog.text
+    record = next(record for record in caplog.records if 'frames=' in record.msg)
+    assert record.exc_info is None and entry['photos'][0] in caplog.text
+
+
+def test_showcase_retry_exposes_public_failure_for_existing_running_job(app, client, entry):
+    from inventory.models.errors import ModelError, encode_failure
+    error = ModelError('network')
+    with app.app_context(), app.db() as conn:
+        conn.execute("INSERT INTO showcase_jobs(photo_id,status,background,error) VALUES(?,'running','studio',?)",
+                     (entry['photos'][0], encode_failure(error)))
+    result = client.post(f'/api/items/{entry["id"]}/showcase/retry', headers=H,
+                        json=mutation(photo_id=entry['photos'][0])).json
+    assert result['status'] == 'running'
+    assert result['error'] == error.message and result['error_code'] == error.code
+    assert result['retry'] == error.retry

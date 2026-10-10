@@ -1,6 +1,6 @@
 # inventory/ 领域内核
 
-改写操作前读 [target.md §2.5–2.6](../docs/architecture/target.md)、[ADR 0002](../docs/architecture/adr/0002-write-operation-pipeline.md)。当前完成内核骨架、统一写管线和版本化迁移；统一任务 runner、全量路由拆分仍是后续步骤。
+改写操作前读 [target.md §2.5–2.6](../docs/architecture/target.md)、[ADR 0002](../docs/architecture/adr/0002-write-operation-pipeline.md)。当前完成内核骨架、统一写管线、版本化迁移和统一任务 runner；全量路由拆分仍是后续步骤。
 
 ## 写入口
 
@@ -35,7 +35,7 @@ result = apply(ctx, UpdateItem(payload))
 
 - 旧 history 的 actor 回填集中在 `migrations/legacy.py`，只在显式 legacy 升级时执行。撤销按 actor 判断；新记录保留可见 `[agent]` 前缀以兼容现有客户端。
 - `operations`、history 的写入格式只有私有管线模块一份。不依赖 Flask/werkzeug，不导入入口模块。`test_layers.py` 与 `test_write_pipeline_layers.py` 自动检查。
-- locations/showcase 的启动数据初始化保留，建表统一归迁移；后台领取/运行仍在根目录 worker，running→queued 恢复只在显式启动 jobs 时执行。依赖测试只对 `batches.start_jobs/run_one/run_feedback` 的旧任务状态 SQL 保留例外，HTTP 批次写操作均已迁入 apply。依赖测试覆盖 REPLACE、引号、schema 前缀和动态 SQL；迁移以外的动态 SQL 必须在调用前加 `# inventory-sql: allow-dynamic 表名列表 -- 固定输入说明`，注释不豁免表归属检查。命令不得读取 `ctx.notifications`，只能登记 `_notify`。
+- locations/showcase 的启动数据初始化保留，建表统一归迁移；任务领取、运行状态和恢复归 `jobs/runner.py`，running→queued 只在 `START_WORKERS` 打开时执行。根目录模块注册处理函数，批次候选写入归批次 service；依赖测试对 runner 的固定任务表/列白名单以及展示图发现、工具就绪钩子保留窄例外。依赖测试覆盖 REPLACE、引号、schema 前缀和动态 SQL；迁移以外的动态 SQL 必须在调用前加 `# inventory-sql: allow-dynamic 表名列表 -- 固定输入说明`，注释不豁免表归属检查。命令不得读取 `ctx.notifications`，只能登记 `_notify`。
 - Obsidian 导入经过 apply 的锁与回滚，领域 SQL 已迁入内核；它保持原先按 source 去重、不增加逐件 history/回执的行为。新增导入审计属于后续行为变更。本次指定的 normalize 使用 `NormalizeCategory`，有版本、history、回执及 cli actor。
 - 测试只用临时数据；worktree 不连接 127.0.0.1:8765。
 
@@ -48,10 +48,14 @@ result = apply(ctx, UpdateItem(payload))
 | `app.item_dict/identifier/text/now/require_location`、`items.__init__` | 旧导入方迁到 inventory 后删除 |
 | `manage.transaction_item` | normalize 的旧拦截点迁完后删除；内部固定调用 NormalizeCategory，actor 为 cli |
 | 根 `quantities.py`、`batches` 候选归一函数导入 | 下游导入全部迁到 inventory 后删除；实现只有内核一份 |
-| `recognition.enqueue_in_transaction` 和 app 挂载依赖 | 统一 jobs runner 后删除；新入口用 RequestRecognition/QueueRecognition，提交与唤醒由 apply 完成 |
+| `app.enqueue_recognition_in_transaction`、`app.run_*_job` 和 `app.wake_*` | 现有测试/在途分支迁完后删除；实现分别转发 `recognition.service` 和 `app.jobs`，新测试用 `app.jobs.run_one(kind)` |
 | `operation_http.py` 与展示图只读 projection 回调 | 第 9 步拆路由/查询层时迁入正式 web adapter；本步只迁写管线 |
 
 `operation_receipts.py` 与项目域已删除。`MoveStock`、`stock_item_events`、`stock_transfers` 归物品域；快照撤销不能跨过移动或只撤销半次候选合并。
+
+## 后台任务
+
+新增或修改任务时读 [后台任务契约](../docs/features/jobs.md)。`JobKind` 注册处理函数、通道、依赖和重试策略；`Runner` 负责事务领取、完成守卫、恢复和唤醒。处理函数在事务外调用模型，返回 `JobResult`；跨表结果由 `publish` 在完成事务内调用领域 service，临时产物用 `close` 清理。写命令只登记 `ctx._notify(kind)`，apply 提交后走 `ctx.jobs.notify(kind)`；测试的 `notifications` 覆盖只用于观察通知时点。表结构不变；动态任务 SQL 的表名和更新列仅来自 runner 内固定白名单。
 
 ## 结构迁移
 

@@ -243,6 +243,15 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     def history(item_id):
         return jsonify([dict(row) for row in db().execute('SELECT * FROM history WHERE item_id=? ORDER BY id DESC', (item_id,))])
 
+    from inventory.jobs import Runner
+    from web.errors import log_exception
+    app.jobs = Runner(connection=lambda: app.db(), scope=app.app_context, folder=data / 'photos',
+                      log_error=lambda message, exc: log_exception(app.logger, message, exc))
+
+    @app.get('/api/jobs/<kind>/<job_id>')
+    def job_status(kind, job_id):
+        return jsonify(app.jobs.get(kind, job_id))
+
     from photo_processing import install as install_photos
     install_photos(app)
     from recognition import install
@@ -277,6 +286,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_completion(app)
     from operation_http import install_agent_routes
     install_agent_routes(app)
+    app.jobs.start(enabled=app.config['START_WORKERS'], threads=not app.testing)
     return app
 
 

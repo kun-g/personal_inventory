@@ -5,6 +5,7 @@ from flask import jsonify
 
 from app import identifier, text
 from inventory.errors import DomainError
+from inventory.models.errors import public_failure
 from inventory.operations import apply
 from inventory.showcase import service
 from operation_http import context, response
@@ -70,7 +71,7 @@ def install(app, body, now):
         options = []
         for photo_id in record['photos']:
             row = app.db().execute('SELECT * FROM showcase_jobs WHERE photo_id=?', (photo_id,)).fetchone()
-            job = dict(row) if row else {'photo_id': photo_id, 'status': 'queued', 'attempts': 0, 'error': None, 'result': '{}'}
+            job = public_failure(row) if row else {'photo_id': photo_id, 'status': 'queued', 'attempts': 0, 'error': None, 'result': '{}'}
             job['result'] = json.loads(job['result'])
             options.extend([
                 {'kind': 'original', 'photo_id': photo_id, 'label': '实拍', 'status': photo_state(photo_id),

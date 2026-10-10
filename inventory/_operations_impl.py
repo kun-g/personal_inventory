@@ -115,6 +115,8 @@ def apply(ctx, command):
             notify = ctx.notifications.get(kind)
             if notify is not None:
                 notify()
+            elif ctx.jobs is not None:
+                ctx.jobs.notify(kind)
         return result
     finally:
         ctx._pending.clear()

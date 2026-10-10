@@ -11,15 +11,16 @@ REPLAY_HEADER = 'X-Inventory-Replayed'
 def context():
     app = current_app
     from inventory.batches.service import merge_attribute_history
+    from inventory.recognition.service import enqueue_in_transaction
     # API routes run after app.protect has verified the session (or explicit NO_AUTH mode).
     actor = ('worker' if not has_request_context() else
              'mcp' if request.path.startswith('/api/agent/') else 'web')
     return Context(app.db(), actor=actor, model=app.model_context.model,
                    data_dir=app.model_context.data_dir, photo_exists=app.photo_exists,
                    photo_origin=app.photo_origin, require_user_photo=app.require_user_photo,
-                   enqueue_recognition=app.enqueue_recognition_in_transaction,
-                   notifications={'recognition': app.wake_recognition,
-                                  'batches': app.wake_batches, 'showcase': app.wake_showcases},
+                   enqueue_recognition=lambda conn, item_id, retry=False: enqueue_in_transaction(
+                       conn, item_id, retry, model=app.model_context.model.name),
+                   jobs=app.jobs,
                    showcase_view=getattr(app, 'current_showcase', None),
                    showcase_candidate_view=getattr(app, 'showcase_candidate_view', None),
                    showcase_background=getattr(app, 'showcase_background', None),
