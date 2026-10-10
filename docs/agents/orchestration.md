@@ -12,6 +12,7 @@
 - 派发前检查文件重叠。`batches.py`、`recognition.py`、`static/` 是热点文件，改到同一处的任务排先后，或者在任务说明里划清各自修改的范围。
 - 每个 worktree 由 `orca.yaml` 的 setup 钩子复制一份 `data/` 快照，并分配固定端口（`.inventory.env`）。agent 只能连自己 worktree 的端口或临时数据目录，不得连接 `127.0.0.1:8765`。
 - 依赖其他 PR 的任务，等被依赖的 PR 合并后再从新的 main 开工。
+- 改表任务遵守 [内核迁移约定](../../inventory/AGENTS.md#结构迁移)：新增表或列只写编号迁移文件，每个 PR 最多新增一个；后合并的 PR 处理编号冲突，唯一且连续检查必须通过。`legacy.py` 是冻结的旧备份升级桥接，不承接新功能。首次 baseline 先核对 worktree 快照的 sqlite_master、逐表行数和内容哈希，再由协调者操作主库；完整已有库仅登记版本，不在 baseline 改表。
 - 依赖关系在 GitHub issue 的 Relationships 中标注为 blocked by（`gh api -X POST repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by -F issue_id=<被依赖 issue 的数据库 id>`）。被依赖的 PR 合并、issue 关闭后，依赖关系自动解除，再开工（2026-10-09 用户要求）。
 
 ## 评审

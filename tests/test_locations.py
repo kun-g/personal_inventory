@@ -206,12 +206,17 @@ def test_concurrent_cycle_edits_are_serialized(app, client):
 
 
 def test_migrates_old_schema_and_keeps_system_identity(tmp_path):
+    from inventory.db import migrate
+    from test_migrations import assert_rejected_unchanged, assert_baseline
     data = tmp_path / 'legacy'
     data.mkdir()
     loc_id = CARRY
     with sqlite3.connect(data / 'inventory.sqlite3') as conn:
         conn.execute('CREATE TABLE locations(id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, parent_id TEXT REFERENCES locations(id), created_at TEXT NOT NULL)')
         conn.execute('INSERT INTO locations VALUES(?,?,?,?,?)', (loc_id, 'CARRY', '随身 / 在用', None, 'old'))
+    assert_rejected_unchanged(data)
+    migrate(data / 'inventory.sqlite3', legacy=True)
+    assert_baseline(data / 'inventory.sqlite3')
     app = create_app(data, password='test-password', testing=True)
     with app.app_context():
         row = dict(app.db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())
@@ -312,12 +317,17 @@ def test_name_code_and_old_history_flags_do_not_create_system_identity(app, clie
 
 @pytest.mark.parametrize('code', ['CARRY', 'UNLOCATED'])
 def test_existing_ordinary_system_code_is_not_merged_or_promoted(tmp_path, caplog, code):
+    from inventory.db import migrate
+    from test_migrations import assert_rejected_unchanged, assert_baseline
     data = tmp_path / 'legacy'
     data.mkdir()
     loc_id = uid()
     with sqlite3.connect(data / 'inventory.sqlite3') as conn:
         conn.execute('CREATE TABLE locations(id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, parent_id TEXT REFERENCES locations(id), created_at TEXT NOT NULL)')
         conn.execute('INSERT INTO locations VALUES(?,?,?,?,?)', (loc_id, code, '旧位置', None, 'old'))
+    assert_rejected_unchanged(data)
+    migrate(data / 'inventory.sqlite3', legacy=True)
+    assert_baseline(data / 'inventory.sqlite3')
     app = create_app(data, password='test-password', testing=True)
     with app.app_context():
         row = dict(app.db().execute('SELECT * FROM locations WHERE id=?', (loc_id,)).fetchone())

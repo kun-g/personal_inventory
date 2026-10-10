@@ -16,7 +16,7 @@
 
 ## 数据迁移
 
-现有 `inventory/migrations` 是逐模块、幂等执行的迁移机制；ADR-0005 中完整的版本迁移 runner 尚未实现。本次迁移是 `inventory/migrations/remove_projects.py`，按表是否存在判断是否需要执行。
+Issue #64 已集中为版本化迁移。仍含项目表的旧库在正常启动时零改动报错，使用 `manage.py migrate --legacy --data <目录>` 显式补齐旧结构并删除项目表。原 `inventory/migrations/remove_projects.py` 维护入口保留，按表是否存在判断是否需要执行：
 
 ```sh
 .venv/bin/python manage.py remove-projects --data /绝对路径/库存快照 --dry-run
@@ -31,11 +31,11 @@
 4. `project_schema`
 5. `projects`
 
-启动应用时在其他 schema 初始化之前自动运行同一迁移。备份写入当前数据目录的 `backups/before-remove-projects-<UTC时间>-<随机编号>.sqlite3`，文件权限 0600。备份失败则终止启动且不删表；删表或外键检查失败则回滚所有删表，备份保留。再次运行没有待删除表时不会重复备份。
+独立 remove-projects 的备份写入当前数据目录的 `backups/before-remove-projects-<UTC时间>-<随机编号>.sqlite3`，文件权限 0600。备份失败不删表；删表或外键检查失败则回滚所有删表，备份保留。再次运行没有待删除表时不会重复备份。版本化 legacy 入口使用 `pre-migration-<目标版本>-...sqlite3`，把补列、回填、建表、删表与版本登记放在同一事务里。
 
 保留全部物品、照片、history、operations、stock_item_events、stock_transfers、属性、候选合并与巡检记录。旧项目回执和数量变动 history 保留为历史审计，不再升级或提供项目操作入口。删除的项目数据只在迁移备份中保留；非空旧项目也会随表删除，dry-run 可以提前核对。
 
-这是数据库迁移备份，照片文件没有变化；完整库存备份继续使用 `manage.py backup`。需要回退时，先停服务并保留当前数据库及 WAL 文件，再将备份恢复到一个全新数据目录的 `inventory.sqlite3`，复制对应照片目录，并使用下线前的代码打开。不要用新版本启动回退副本，否则会再次执行下线迁移。
+这是数据库迁移备份，照片文件没有变化；完整库存备份继续使用 `manage.py backup`。需要回退时，先停服务并保留当前数据库及 WAL 文件，再将备份恢复到一个全新数据目录的 `inventory.sqlite3`，复制对应照片目录，并使用下线前的代码打开。新版本对仍含项目表的 v0 副本会提示显式 legacy 升级，不会自动删表。
 
 ## 前端配合
 

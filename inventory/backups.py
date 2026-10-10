@@ -1,0 +1,30 @@
+"""Private, consistent database snapshots made before schema changes."""
+from contextlib import closing
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import sqlite3
+import uuid
+
+
+def snapshot(database, *, prefix):
+    """Caller holds BEGIN IMMEDIATE; a separate reader backs up committed pages."""
+    database = Path(database).resolve()
+    directory = database.parent / 'backups'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    target = directory / f'{prefix}-{stamp}-{uuid.uuid4().hex}.sqlite3'
+    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    try:
+        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as source:
+            with closing(sqlite3.connect(target)) as saved:
+                source.backup(saved)
+                if saved.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                    raise sqlite3.DatabaseError('迁移前备份完整性检查失败')
+        with target.open('rb') as saved:
+            os.fsync(saved.fileno())
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return str(target)

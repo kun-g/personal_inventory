@@ -60,6 +60,26 @@ uv pip install --python .venv/bin/python -r requirements.lock.txt
 
 数据目录默认权限为仅当前系统用户访问，且被 Git 忽略。上传照片保留原文件，预览图自动缩小并校正方向。照片识别默认经代理 `https://api.concertcalendar.cloud`（可由 `INVENTORY_ANTHROPIC_BASE_URL` 更改）发给云端 Claude；图片使用预览图，不发送原图。重新整理还会发送修改意见与所选候选信息，详见下方“云端 AI 识别”。
 
+## 数据库升级
+
+服务启动和写库维护命令显式执行版本化迁移；普通数据库连接、导入预览和分类预览不迁移，也不恢复后台任务。可独立检查或升级：
+
+```sh
+.venv/bin/python manage.py migrate --data /绝对路径/库存副本 --dry-run
+.venv/bin/python manage.py migrate --data /绝对路径/库存副本
+```
+
+完整的旧库存首次升级只把 `PRAGMA user_version` 从 0 设为 1，表结构和内容保持原样。非空数据库升级前自动生成 `backups/pre-migration-<目标版本>-<时间>-<随机编号>.sqlite3`（权限 0600）；任一步失败，整次升级的表结构、数据和版本一起回滚，备份保留。此备份仅含数据库，照片未改动；完整库存备份仍用上面的 `backup` 命令。`backup.json` 记录 `schema_version`，恢复时拒绝超出程序支持范围或与数据库不一致的版本，旧版无该字段的备份仍可读取。
+
+缺表、缺列或仍含已下线项目表的旧备份，正常启动会报错且不改库。确认使用恢复副本后，可显式执行冻结的历史升级逻辑：
+
+```sh
+.venv/bin/python manage.py migrate --data /绝对路径/恢复副本 --legacy --dry-run
+.venv/bin/python manage.py migrate --data /绝对路径/恢复副本 --legacy
+```
+
+该入口先备份，再统一补齐历史表列、回填审计主体与默认展示图、删除旧项目专用表，核对结构后登记版本；所有操作同事务。预览和执行结果均在 `retired_tables` 列出待删 / 已删项目表及原行数；`--legacy --dry-run` 会在一致的内存副本上试跑，`rehearsal.success` 表示能否成功，失败时显示原因并返回非零码，源库不变。额外的表、列、索引或视图会列在 `extra_objects` 并提示人工清理，legacy 不会自动删除这些未知对象。`GET /api/meta` 在登录后返回 `schema_version`。开发迁移约定见 [inventory/AGENTS.md](inventory/AGENTS.md#结构迁移)。
+
 ## 分类与存量归一
 
 分类和旧值映射以 [taxonomy.json](taxonomy.json) 为准，人读说明见 [分类体系](.agents/skills/inventory-intake-classification/references/taxonomy.md)。`GET /api/categories` 返回 `[{"name":"一级","children":["二级"]}]`，沿用访问认证。核对页和编辑页提供完整分类候选，仍允许手填。模型表外分类会归一为表内建议，原分类写入不确定点或备注并标记需确认；库存写入 API 保留自由文本。

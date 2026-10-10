@@ -31,7 +31,7 @@ WRITE = re.compile(r'\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|'
                    r'UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s*('
                    + IDENT + r'(?:\s*\.\s*' + IDENT + r')?)', re.I)
 DYNAMIC_ALLOW = re.compile(r'# inventory-sql: allow-dynamic ([\w,]+) -- (.+)')
-LEGACY_BATCH_WORKERS = {('batches.py', 'run_one'), ('batches.py', 'run_feedback'), ('batches.py', 'install')}
+LEGACY_BATCH_WORKERS = {('batches.py', 'run_one'), ('batches.py', 'run_feedback'), ('batches.py', 'start_jobs')}
 
 
 def production_files():
@@ -63,15 +63,12 @@ def owned_nodes(tree):
 SQL_TOKENS = re.compile(r'''(?P<quoted>'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\])|(?P<comment>--[^\n]*|/\*.*?\*/)''', re.S)
 DDL = re.compile(r'\b(?P<kind>DROP\s+TABLE(?:\s+IF\s+EXISTS)?|ALTER\s+TABLE)\s*'
                  r'(?P<table>' + IDENT + r'(?:\s*\.\s*' + IDENT + r')?)', re.I)
-# Existing additive migrations plus the fixed #58 project-table retirement.
-# All other DROP/RENAME/ALTER operations on protected tables remain forbidden.
-SCHEMA_ADDITIONS = {
-    ('batches.py', 'install'): {'batches'},
-    ('inventory/locations/service.py', 'initialize'): {'locations'},
-    ('inventory/migrations/audit.py', 'migrate'): {'history', 'location_history', 'showcase_history', 'operations'},
-    ('inventory/items/service.py', 'ensure_usage_frequency'): {'items'},
-    ('inventory/audits/service.py', 'ensure_schema'): {'location_audit_lines'},
-}
+# Numbered migrations own schema changes; legacy is the frozen pre-version bridge.
+def migration_sql(path, owner):
+    return (bool(re.fullmatch(r'inventory/migrations/[0-9]{4}_[a-zA-Z0-9_]+\.py', path))
+            or (path == 'inventory/migrations/legacy.py' and owner == 'upgrade')
+            or (path == 'inventory/migrations/runner.py' and owner in {'_execute', '_upgrade'})
+            or (path == 'inventory/migrations/schema.py' and owner == 'compare_baseline'))
 
 
 def masked_sql(sql):
@@ -112,19 +109,22 @@ def ddl_tables(sql):
 
 
 def schema_addition_allowed(path, owner, table, addition, drop=False):
+    if migration_sql(path, owner):
+        return True
     if path == 'inventory/migrations/remove_projects.py' and owner == 'migrate':
         return drop and table in {'projects', 'stock_commitments', 'stock_consumption',
                                           'stock_movements', 'project_schema'}
-    return addition and table in SCHEMA_ADDITIONS.get((path, owner), set())
+    return False
 
 def write_allowed(path, owner, table):
+    if migration_sql(path, owner):
+        return True
     boundary = OWNERS[table]
     if path == boundary or boundary.endswith('/') and path.startswith(boundary):
         return True
     if (path, owner) in LEGACY_BATCH_WORKERS and table in {'batches', 'batch_feedback'}:
         return True  # Deferred runner, never an adapter or another domain's table.
-    return path == 'inventory/migrations/audit.py' and owner == 'migrate' and table in {
-        'history', 'location_history', 'showcase_history', 'operations'}
+    return False
 
 
 def violations(source, path):
@@ -200,7 +200,7 @@ def violations(source, path):
                 and qualified(node.func).rsplit('.', 1)[-1] in {'execute', 'executemany', 'executescript'}
                 and (node.args or node.keywords)):
             sql = node.args[0] if node.args else node.keywords[0].value
-            if not isinstance(sql, ast.Constant) or not isinstance(sql.value, str):
+            if (not isinstance(sql, ast.Constant) or not isinstance(sql.value, str)) and not migration_sql(path, owner):
                 # Only the call's own or immediately preceding line can authorize
                 # dynamic SQL; declarations name tables and explain bounded input.
                 annotation = DYNAMIC_ALLOW.search('\n'.join(lines[max(0, node.lineno - 2):node.lineno]))

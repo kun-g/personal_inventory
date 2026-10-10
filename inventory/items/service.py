@@ -35,12 +35,6 @@ def usage_label(code):
     return USAGE_LABELS.get(code)
 
 
-def ensure_usage_frequency(conn):
-    columns = {row['name'] for row in conn.execute('PRAGMA table_info(items)')}
-    if columns and 'usage_frequency' not in columns:
-        conn.execute('ALTER TABLE items ADD COLUMN usage_frequency TEXT')
-
-
 def item_dict(row):
     value = dict(row)
     value['photos'] = json.loads(value['photos'])
@@ -402,12 +396,6 @@ class MoveStock(Command):
                         VALUES(?,?,?,?,?,?,?,?)''',
                      (ctx._operation_id, source['id'], target_id, quantity, source['unit'], ctx.actor, ctx._audit_reason, now()))
         return dict(source=item_dict(fresh), target=item_dict(target))
-
-
-def initialize_stock(conn):
-    """Install shared movement/merge event tables through their idempotent migration."""
-    from inventory.migrations.item_stock import migrate
-    migrate(conn)
 
 
 def candidate_duplicates(conn, candidate, photo_directory=None):

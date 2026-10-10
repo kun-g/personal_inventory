@@ -1,6 +1,6 @@
 # ADR-0005 版本化迁移
 
-> 2026-10-10 #58：项目域已下线；通用 MoveStock、stock_item_events 和 stock_transfers 保留在物品域。`inventory/migrations/remove_projects.py` 沿用现有幂等迁移模块，在启动改 schema 前自动备份并事务删表，提供独立 dry-run；完整版本迁移 runner 仍未实现。见 [迁移说明](../../features/stock-moves.md)。
+> 2026-10-10 #64：版本迁移已实现。完整 v0 库只登记版本；不完整旧库正常启动零改动报错，显式 `manage.py migrate --legacy` 先备份再补齐。项目域下线并入冻结的 legacy 升级，原 remove-projects 维护命令保留。见 [内核迁移约定](../../../inventory/AGENTS.md#结构迁移)。
 
 - 状态：已接受（2026-10-09，用户在 #13 批复）
 - 相关：[assessment.md](../assessment.md) 第 7 节；[target.md](../target.md) 迁移第 5 步
@@ -20,8 +20,8 @@
 
 1. **迁移文件**：`inventory/migrations/NNNN_描述.sql`（必要时 `.py`，接收连接）。编号连续。
 2. **版本记录**：使用 SQLite 内置的 `PRAGMA user_version`，不额外建表。
-3. **执行时机**：`inventory.db.migrate(path)` 在服务启动时、`manage.py` 需要写库时显式调用。每个迁移在一个事务内执行并更新 `user_version`。
-4. **迁移前备份**：`user_version` 小于目标版本且数据库非空时，先调用现有 `manage.backup` 逻辑写到 `data/backups/pre-migration-<版本>-<时间>.zip`。
+3. **执行时机**：`inventory.db.migrate(path)` 在服务启动时、`manage.py` 需要写库时显式调用。每个迁移在 savepoint 内执行并更新 `user_version`，外层事务覆盖本次所有待执行迁移，任一步失败整体回滚。
+4. **迁移前备份**：`user_version` 小于目标版本且数据库非空时，先沿用 remove_projects 的锁内一致快照做法，写到 `data/backups/pre-migration-<版本>-<时间>-<随机编号>.sqlite3`，权限 0600；照片不改动，完整带照片 zip 仍由 `manage.py backup` 提供。
 5. **baseline**：`0001_baseline.sql` 等价于当前全部建表语句（含 `ALTER` 追加的列）。对已有数据库：检测到表已存在且列齐全时只把 `user_version` 设为 1，不改表。
 6. **启动副作用分离**：任务恢复（running→queued）移到 jobs runner 启动；`create_app` 不再建表。`manage.py` 的只读命令以只读方式打开，不迁移。
 7. **检查命令**：`manage.py migrate --dry-run` 列出待执行的迁移；`manage.py migrate` 执行。
