@@ -4,9 +4,26 @@ const escapeHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','
 const uid = () => { const b = crypto.getRandomValues(new Uint8Array(16)); b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;const h=[...b].map(x=>x.toString(16).padStart(2,'0')).join('');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`; };
 let locations=[], items=[], draftPhotos=[], objectURLs=[], editItem=null, draftID=uid(), db, working=false, draftChain=Promise.resolve(), toastTimer, locationCreateID=uid();
 let serverReachable=true;
+const suspendedDialogs=[];
+function suspendDialogsForLogin(){
+ for(const dialog of document.querySelectorAll('dialog[open]')){
+  if(!suspendedDialogs.includes(dialog))suspendedDialogs.push(dialog);
+  // Leave the browser's modal layer without running user-close discard handlers.
+  // This listener belongs to this queued close event, even if login finishes first.
+  dialog.addEventListener('close',event=>event.stopImmediatePropagation(),{capture:true,once:true});
+  dialog.close();
+ }
+}
+function resumeDialogsAfterLogin(){
+ if(!suspendedDialogs.length)return false;
+ $('login').classList.add('hidden');$('shell').classList.remove('hidden');
+ // Keep the original DOM and editor objects; start/openItem would reset drafts.
+ for(const dialog of suspendedDialogs.splice(0))if(!dialog.open)dialog.showModal();
+ return true;
+}
 function toast(message){const dialog=document.querySelector('dialog[open]');(dialog||document.body).appendChild($('toast'));$('toast').textContent=message;$('toast').classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.add('hidden'),6500);}
 api.configure({onUnauthorized:() => {
- for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
+ suspendDialogsForLogin();
  showLogin();
 }, onConnection:reachable => {serverReachable=reachable;network();}});
 function network(){const offline=!navigator.onLine||!serverReachable;$('network').textContent=offline?'等待连接':'已连接';$('network').classList.toggle('offline',offline);}
@@ -115,7 +132,7 @@ async function processQueue(){if(working)return;working=true;try{
 }finally{working=false;await renderQueue();}}
 function showLogin(){$('login').classList.remove('hidden');$('shell').classList.add('hidden');}
 async function start(){await refresh();$('login').classList.add('hidden');$('shell').classList.remove('hidden');const saved=await store('draft','readonly',s=>s.get('active'));applyDraft(saved);const queryLoc=new URLSearchParams(location.search).get('location');if(queryLoc&&locations.some(l=>l.id===queryLoc)){$('filter-location').value=queryLoc;if(!saved?.photos?.length&&!saved?.data?.name)$('capture-location').value=queryLoc;switchView('find');renderItems();}await renderQueue();await initBatchView();if(!queryLoc){const view=new URLSearchParams(location.search).get('view');switchView(['collect','batch','find','locations','consumables'].includes(view)?view:'batch');}processQueue().catch(e=>toast(e.message));}
-$('login-form').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await api('/api/login',{method:'POST',body:{password:$('password').value}});$('password').value='';await start();}catch(err){toast(err.message);}finally{b.disabled=false;}};
+$('login-form').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await api('/api/login',{method:'POST',body:{password:$('password').value}});$('password').value='';if(!resumeDialogsAfterLogin())await start();}catch(err){toast(err.message);}finally{b.disabled=false;}};
 $('logout').onclick=async()=>{try{await draftChain;await api('/api/logout',{method:'POST'});showLogin();}catch(e){toast(e.message);}};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>switchView(b.dataset.view));
 $('new-location-shortcut').onclick=()=>openNewLocation({onCreated:id=>{$('capture-location').value=id;persistDraft();}});$('show-all').onclick=()=>switchView('find');

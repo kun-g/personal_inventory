@@ -62,12 +62,27 @@ test('all 401s return to login before parsing, including background requests; lo
  assert.equal(s.logins(), 1);
 });
 
-test('app closes every open dialog before showing login on 401, including repeated expiry', async () => {
+test('app suspends every open dialog before login without discard handlers, then restores it', async () => {
  const s = setup(async () => new Response('not json', {status:401}));
- const events = [], dialogs = [0, 1].map(id => ({open:true, close() {this.open=false; events.push(id);}}));
+ const events = [], pendingCloses = [];
+ const dialogs = [0, 1].map(id => ({open:true,
+  addEventListener(type,listener,options) {
+   assert.equal(type,'close');assert.ok(options.capture && options.once);
+   this.suspendClose=listener;
+  },
+  close() {
+   this.open=false;events.push(id);
+   const listener=this.suspendClose;delete this.suspendClose;
+   pendingCloses.push(()=>{
+    let stopped=false;listener?.({stopImmediatePropagation:()=>stopped=true});
+    if(!stopped)events.push('discard');
+   });
+  },
+  showModal(){this.open=true;events.push('resume '+id);},
+ }));
  Object.assign(s.context, {crypto:webcrypto, document:{querySelectorAll:selector => {
   assert.equal(selector, 'dialog[open]'); return dialogs.filter(dialog => dialog.open);
- }}, showLogin:() => {
+ },getElementById:()=>({classList:{add(){},remove(){}}})}, showLogin:() => {
   assert.ok(dialogs.every(dialog => !dialog.open)); events.push('login');
  }});
  // Execute the real app hook without its startup or DOM event wiring.
@@ -78,6 +93,14 @@ test('app closes every open dialog before showing login on 401, including repeat
  assert.deepEqual(events, [0, 1, 'login', 'login']);
  await assert.rejects(s.api('/api/login', {method:'POST', background:true, body:{password:'wrong'}}));
  assert.deepEqual(events, [0, 1, 'login', 'login']);
+ assert.equal(s.context.resumeDialogsAfterLogin(),true);
+ assert.deepEqual(events.slice(-2),['resume 0','resume 1']);
+ // A delayed suspension close must not discard state after successful login.
+ pendingCloses.splice(0).forEach(close=>close());
+ assert.ok(!events.includes('discard'));
+ assert.equal(s.context.resumeDialogsAfterLogin(),false);
+ dialogs[0].close();pendingCloses.splice(0).forEach(close=>close());
+ assert.equal(events.at(-1),'discard');
 });
 
 test('background failures do not change connection state; network failures never replay writes', async () => {
