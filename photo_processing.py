@@ -2,11 +2,11 @@
 import hashlib
 import io
 import secrets
-import threading
 from flask import jsonify, request, Response
 from PIL import Image, ImageOps
 
 from inventory.errors import DomainError, NOT_FOUND_MESSAGE
+from inventory.jobs import JobKind, JobResult, job_ref
 
 
 def render_preview(raw):
@@ -23,7 +23,6 @@ def render_preview(raw):
 
 def install(app):
     folder = app.config['DATA_DIR'] / 'photos'
-    wake = threading.Event()
 
     def exists(photo_id):
         if (folder / photo_id).is_file():
@@ -107,19 +106,22 @@ def install(app):
             atomic_write(original, raw)
             app.db().execute('INSERT OR IGNORE INTO photo_jobs(id,original,status,origin) VALUES(?,?,?,?)',
                 (photo_id, original, 'ready' if (folder / photo_id).is_file() else 'queued', photo_origin))
-        wake.set()
-        return jsonify(id=photo_id, original=original)
+        app.jobs.notify('preview')
+        row = app.db().execute('SELECT * FROM photo_jobs WHERE id=?', (photo_id,)).fetchone()
+        return jsonify(id=photo_id, original=original, job=job_ref('preview', row))
 
     @app.get('/api/photos/status')
     def statuses():
-        return jsonify([dict(r) for r in app.db().execute('SELECT id,status,error FROM photo_jobs')])
+        from inventory.models.errors import public_failure
+        return jsonify([public_failure(r) for r in app.db().execute('SELECT id,status,error FROM photo_jobs')])
 
     @app.post('/api/photos/<photo_id>/retry')
     def retry(photo_id):
         with app.db():
             app.db().execute("UPDATE photo_jobs SET status='queued',error=NULL WHERE id=? AND status='failed'", (photo_id,))
-        wake.set()
-        return jsonify(ok=True)
+        app.jobs.notify('preview')
+        row = app.db().execute('SELECT * FROM photo_jobs WHERE id=?', (photo_id,)).fetchone()
+        return jsonify(ok=True, job=job_ref('preview', row) if row else None)
 
     def placeholder(photo_id):
         row = app.db().execute('SELECT status FROM photo_jobs WHERE id=?', (photo_id,)).fetchone()
@@ -131,40 +133,13 @@ def install(app):
 
     app.photo_placeholder = placeholder
 
-    def run_one():
-        with app.app_context():
-            conn = app.db()
-            with conn:
-                conn.execute('BEGIN IMMEDIATE')
-                job = conn.execute("SELECT * FROM photo_jobs WHERE status='queued' ORDER BY rowid LIMIT 1").fetchone()
-                if not job:
-                    return False
-                conn.execute("UPDATE photo_jobs SET status='running',attempts=attempts+1 WHERE id=?", (job['id'],))
-            try:
-                output = app.config.get('PREVIEW_PROCESSOR', render_preview)((folder / job['original']).read_bytes())
-                atomic_write(job['id'], output)
-                state, error = 'ready', None
-            except Exception:
-                state, error = 'failed', '原照片已保存，但无法生成预览；可重试或补选照片。'
-            with conn:
-                conn.execute('UPDATE photo_jobs SET status=?,error=? WHERE id=?', (state,error,job['id']))
-            if hasattr(app, 'wake_showcases'):
-                app.wake_showcases()
-        return True
+    def process(job):
+        try:
+            output = app.config.get('PREVIEW_PROCESSOR', render_preview)((folder / job['original']).read_bytes())
+            atomic_write(job['id'], output)
+        except Exception:
+            raise DomainError('preview_failed', '原照片已保存，但无法生成预览；可重试或补选照片。') from None
+        return JobResult()
 
-    def worker():
-        while True:
-            if not run_one():
-                wake.wait(2)
-                wake.clear()
-
-    app.run_photo_job = run_one
-
-    def start_jobs():
-        with app.app_context(), app.db():
-            app.db().execute("UPDATE photo_jobs SET status='queued' WHERE status='running'")
-        if not app.testing:
-            threading.Thread(target=worker, daemon=True, name='inventory-previews').start()
-
-    if app.config['START_WORKERS']:
-        start_jobs()
+    app.jobs.register(JobKind('preview', 'preview', process, priority=0))
+    app.run_photo_job = lambda: app.jobs.run_one('preview')

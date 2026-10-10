@@ -333,10 +333,9 @@ def test_candidates_reject_any_inventory_photo(app, client, entry, location, kin
 
 def test_expired_claim_recovers_after_repeated_database_failures(app, client, entry, monkeypatch):
     import sqlite3
-    from types import SimpleNamespace
     import showcase_processing
     clock = [1000.0]
-    monkeypatch.setattr(showcase_processing, 'time', SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr(app.jobs, 'clock', lambda: clock[0])
     real_db = app.db
     failing = [True]
     failures = []
@@ -351,8 +350,8 @@ def test_expired_claim_recovers_after_repeated_database_failures(app, client, en
         def __getattr__(self, name):
             return getattr(self.conn, name)
         def execute(self, sql, *args):
-            if failing[0] and (sql.startswith('UPDATE showcase_jobs SET status=?,') or
-                               ("SET status='queued'" in sql and clock[0] > 1000)):
+            if (failing[0] and sql.startswith('UPDATE showcase_jobs SET status=?')
+                    and args[0][0] != 'running'):
                 failures.append(sql)
                 raise sqlite3.OperationalError('database is locked')
             return self.conn.execute(sql, *args)

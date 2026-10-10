@@ -44,14 +44,17 @@ def test_model_calls_serialize_across_contexts():
     assert second_started.is_set()
 
 
-@pytest.mark.parametrize('reason', ['not_configured', 'invalid_url', 'http_401', 'http_429',
-    'timeout', 'network', 'certificate', 'truncated', 'invalid_response', 'empty_response', 'unparseable'])
-def test_model_failures_have_stable_machine_fields(reason):
-    error = ModelError(reason)
-    assert error.code == 'model_unavailable' and error.status == 503 and error.retry == 'wait'
+@pytest.mark.parametrize('reason,retryable', [(reason, False) for reason in
+    ('not_configured', 'invalid_url', 'http_401', 'certificate', 'truncated', 'image_limit', 'redirect')] +
+    [(reason, True) for reason in ('http_429', 'http_408', 'http_503', 'timeout', 'network', 'invalid_response', 'empty_response', 'unparseable')])
+def test_model_failures_have_stable_machine_fields(reason, retryable):
+    error = ModelError(reason, retryable=retryable)
+    assert error.code == ('model_unavailable' if retryable else 'model_rejected')
+    assert error.status == 503 and error.retry == ('wait' if retryable else 'never')
+    assert error.retryable is retryable
     assert error.details == {'reason': reason}
     recovered = public_failure({'error': encode_failure(error), 'status': 'failed'})
-    assert recovered == {'error': error.message, 'error_code': error.code, 'retry': 'wait',
+    assert recovered == {'error': error.message, 'error_code': error.code, 'retry': error.retry,
                          'details': error.details, 'status': 'failed'}
 
 
@@ -88,8 +91,8 @@ def test_worker_failure_survives_restart_and_meta_describes_injected_model(app, 
     record = client.post('/api/items', json=payload(client, location), headers=H).json
     assert app.run_recognition_job()
     expected = client.get(f'/api/items/{record["id"]}/recognition').json
-    assert expected['error_code'] == 'model_unavailable'
-    assert expected['details']['reason'] == 'truncated' and expected['retry'] == 'wait'
+    assert expected['error_code'] == 'model_rejected'
+    assert expected['details']['reason'] == 'truncated' and expected['retry'] == 'never'
     assert client.get('/api/meta').json['model']['name'] == 'fixture-model'
     restarted = create_app(app.config['DATA_DIR'], password='test-password', testing=True)
     other = restarted.test_client()
@@ -106,7 +109,7 @@ def test_batch_and_feedback_publish_codes_and_keep_legacy_messages(app, client, 
     assert app.run_batch_job()
     failed = client.get('/api/batches/' + result['id']).json
     assert failed['status'] == 'failed' and failed['attempts'] == 1
-    assert failed['error_code'] == 'model_unavailable' and failed['retry'] == 'wait'
+    assert failed['error_code'] == 'model_rejected' and failed['retry'] == 'never'
     assert failed['error'] == ModelError('not_configured').message
     batch = client.post('/api/batches/' + result['id'] + '/manual', headers=H).json
     client.post('/api/batches/' + result['id'] + '/feedback', headers=H, json={

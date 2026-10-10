@@ -279,3 +279,26 @@ def test_changed_file_during_photo_preparation_does_not_write(photo_http, tmp_pa
             await client.write_photos('create_item', [PhotoSource(path=str(path))], {'location_id': 'test-location'}, '', '/api/agent/items')
     anyio.run(run)
     assert not submitted
+
+
+@pytest.mark.parametrize('failure,code,retry', [
+    ('dns', 'photo_download_rejected', 'never'),
+    (400, 'photo_download_rejected', 'never'),
+    (404, 'photo_download_rejected', 'never'),
+    (408, 'transport_unavailable', 'wait'),
+    (429, 'transport_unavailable', 'wait'),
+    (503, 'transport_unavailable', 'wait'),
+])
+def test_photo_download_errors_have_actionable_retry_hints(photo_http, monkeypatch, failure, code, retry):
+    client, requests, responses = photo_http
+    if failure == 'dns':
+        def missing(*a, **kw):
+            raise socket.gaierror('PRIVATE url')
+        monkeypatch.setattr(socket, 'getaddrinfo', missing)
+    else:
+        responses.append(httpx.Response(failure))
+    with pytest.raises(InventoryError) as caught:
+        upload(client, url='https://photos.example.test/photo.jpg')
+    assert caught.value.payload['code'] == code
+    assert caught.value.payload['retry'] == retry
+    assert 'PRIVATE' not in str(caught.value.payload)

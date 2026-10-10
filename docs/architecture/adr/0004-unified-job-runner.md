@@ -58,3 +58,7 @@
 
 - 任何长任务都可以用 `GET /api/jobs/<kind>/<id>` 查询，状态词表一致；`retrying` 和 `retry_at` 告诉 agent 系统会自己重试，不需要介入。
 - 失败带错误码：`model_unavailable` 意味着检查配置或等待，`invalid` 意味着输入有问题，agent 可以据此决定下一步。
+
+## 第 8 步实现说明（2026-10-10，#69）
+
+本步按 Issue 保留全部表结构，未新增迁移：既有计数/重试列继续使用，recognition 与 feedback 的单次 attempts 从状态推导为 0/1，错误码复用第 7 步的 error JSON 信封。展示图纳入 preview 通道并保留原租约与工具就绪行为；修改意见是独立的 feedback kind，与 batch 共用 model 通道且优先领取。模型调用锁仍保护同步书籍补全等非后台入口。取消、旧状态映射、任务引用、计数精度和注册契约见 [后台任务](../../features/jobs.md)。`model_rejected` / never 与 `model_unavailable` / wait 分别表示必须修正的错误与临时失败。

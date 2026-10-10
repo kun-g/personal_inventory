@@ -57,6 +57,11 @@ ERRORS = {
     'range_not_satisfiable': (416, 'never'),
     'rate_limited': (429, 'wait'),
     'model_unavailable': (503, 'wait'),
+    'model_rejected': (503, 'never'),
+    'transport_unavailable': (503, 'wait'),
+    'photo_download_rejected': (400, 'never'),
+    'preview_failed': (422, 'never'),
+    'showcase_failed': (422, 'never'),
     'internal': (500, 'same'),
 }
 

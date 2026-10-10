@@ -6,6 +6,7 @@ from inventory import _operations_impl as operations
 from inventory.commands import Command
 from inventory.errors import DomainError, NOT_FOUND_MESSAGE
 from inventory.models.errors import public_failure
+from inventory.jobs import job_ref
 from inventory.items.service import ITEM_FIELDS, validate_candidate, create_candidate
 from inventory.values import now, photo_id as validate_photo_id
 from inventory.quantities import quantity_locked
@@ -15,6 +16,7 @@ NOTES_TOTAL_LIMIT = 3000
 
 def public(conn, row):
     value=public_failure(row)
+    value['job'] = job_ref('batch', row)
     for k in ['photos','candidates','photo_notes','dismissed_links']:value[k]=json.loads(value[k])
     # Derive links from authoritative inventory instead of rewriting old batches.
     links={}
@@ -26,6 +28,7 @@ def public(conn, row):
     value['existing_links']=links
     value['feedback']=[public_failure(j) for j in conn.execute('SELECT id,candidate_ids,opinion,status,result,error,created_at FROM batch_feedback WHERE batch_id=? ORDER BY created_at',(value['id'],))]
     for j in value['feedback']:
+        j['job'] = job_ref('feedback', j)
         j['candidate_ids']=json.loads(j['candidate_ids'])
         j['result']=json.loads(j['result']) if j['result'] else None
     return value
@@ -267,7 +270,10 @@ class ManualBatch(Command):
             row = dict(name='待确认物品', notes='手动整理：请核对照片，可拆分或合并候选。')
             row.update(normalize_quantity(row, batch, [photo], [], set()))
             rows.append(recognized_candidate(row, batch, [photo], batch['location_id']))
-        conn.execute("UPDATE batches SET status='ready',candidates=?,progress=?,version=version+1,updated_at=? WHERE id=?", (json.dumps(rows), len(batch['photos']), now(), bid))
+        # Keep the legacy workspace 'ready' state while recording that AI was cancelled.
+        from inventory.jobs.runner import cancelled_error
+        conn.execute("UPDATE batches SET status='ready',candidates=?,progress=?,error=?,retry_at=NULL,version=version+1,updated_at=? WHERE id=?",
+                     (json.dumps(rows), len(batch['photos']), cancelled_error(get(conn, bid)['error']), now(), bid))
         return public(conn, get(conn, bid))
 
 
@@ -287,7 +293,9 @@ class GiveFeedback(Command):
         if old:
             if old['batch_id'] != bid or json.loads(old['candidate_ids']) != ids or old['opinion'] != opinion.strip():
                 raise DomainError('operation_reused', '操作编号已使用')
-            return public(conn, get(conn, bid))
+            result = public(conn, get(conn, bid))
+            result['job'] = job_ref('feedback', old)
+            return result
         batch = public(conn, get(conn, bid))
         if batch['status'] != 'ready':
             raise DomainError('busy' if batch['status'] in ('queued', 'running') else 'invalid_state', '整理结果已更新，请关闭后重新打开')
@@ -303,7 +311,9 @@ class GiveFeedback(Command):
         conn.execute('INSERT INTO batch_feedback VALUES(?,?,?,?,?,?,?,?,?,?)', (jid, bid, json.dumps(ids), opinion.strip(), 'queued', json.dumps(rows), None, None, now(), now()))
         conn.execute('UPDATE batches SET version=version+1,updated_at=? WHERE id=?', (now(), bid))
         ctx._notify('batches')
-        return operations.Result(public(conn, get(conn, bid)), status=202)
+        result = public(conn, get(conn, bid))
+        result['job'] = {'kind': 'feedback', 'id': jid, 'status': 'queued'}
+        return operations.Result(result, status=202)
 
 
 def review_candidate(conn, batch_id, candidate_id):
@@ -477,3 +487,21 @@ def merge_attribute_history(conn, item_id):
     """Read-only merge boundaries for the item domain's snapshot-undo guard."""
     rows = conn.execute('SELECT attribute_history_id,undo_attribute_history_id FROM candidate_merges WHERE item_id=?', (item_id,))
     return [value for row in rows for value in row if value is not None]
+
+
+def finish_feedback(ctx, job, new):
+    """Publish validated feedback suggestions inside the runner completion transaction."""
+    from inventory.items.service import bound_assessments
+    conn = ctx.conn
+    batch = public(conn, get(conn, job['batch_id']))
+    ids = json.loads(job['candidate_ids'])
+    checked, _ = validate_candidates(ctx, batch, [r for r in batch['candidates'] if r['id'] not in ids] + new)
+    for row in checked:
+        match = next((n for n in new if n['id'] == row['id']), None)
+        if match:
+            row['photo_assessments'] = bound_assessments(match.get('photo_assessments'), row['photos'])
+            for key in ('feedback_history', 'quantity_locked', 'quantity_evidence', 'attributes', 'source_candidate_ids'):
+                if key in match:
+                    row[key] = match[key]
+    conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
+                 (json.dumps(checked), now(), job['batch_id']))

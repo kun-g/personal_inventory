@@ -134,7 +134,7 @@ def test_streamable_http_end_to_end(inventory, tmp_path, host):
             assert (await http.get(endpoint, headers={'Origin': 'http://127.0.0.1:80.evil.test'})).status_code == 403
             async with session_at(endpoint, http) as (session, get_id):
                 catalog = {tool.name: tool for tool in (await session.list_tools()).tools}
-                assert len(catalog) == 38
+                assert len(catalog) == 39
                 assert catalog['search_items'].annotations.readOnlyHint
                 assert catalog['update_item'].annotations.idempotentHint
                 assert '32 MiB' in catalog['create_item'].description

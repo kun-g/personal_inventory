@@ -9,7 +9,7 @@ const InventoryModel = (() => {
   const reason = job.details?.reason;
   const messages = metadata.errors || {};
   let message;
-  if (code === 'model_unavailable') {
+  if (['model_unavailable', 'model_rejected'].includes(code)) {
    message = /^http_\d+$/.test(reason || '') ? messages.http?.replace('{status}', reason.slice(5)) : messages[reason];
    if (job.details?.context === 'book' && ['unparseable', 'invalid_output'].includes(reason)) message = messages.book_invalid_output;
   } else if (code === 'not_ready' && reason === 'preview') message = messages.preview;

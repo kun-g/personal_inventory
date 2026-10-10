@@ -129,5 +129,7 @@ class RetryShowcase(Command):
             WHERE showcase_jobs.status NOT IN ('queued','running')''', (photo_id, ctx.showcase_background(record['category'])))
         row = dict(conn.execute('SELECT * FROM showcase_jobs WHERE photo_id=?', (photo_id,)).fetchone())
         row['result'] = json.loads(row['result'])
+        from inventory.jobs import job_ref
+        row['job'] = job_ref('showcase', row)
         ctx._notify('showcase')
         return operations.Result(row, status=202)

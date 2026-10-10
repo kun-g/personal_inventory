@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from attributes import public_schemas
 from inventory.actors import reason_for_actor
+from inventory.errors import DomainError
 from inventory_mcp_http import (HTTP_MAX_BODY_BYTES, HTTP_PHOTO_RULES, HTTPListenError, MCP_HOSTS, MCP_PORT,
                                 run_http, validate_http_listener)
 
@@ -235,6 +236,15 @@ async def download_photo(source):
         raise transport_error('图片 URL 下载超过总时限', timeout=True) from None
     except httpx.InvalidURL:
         raise InventoryError('图片 URL 下载失败') from None
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if 400 <= status < 500 and status not in (408, 429):
+            error = DomainError('photo_download_rejected', '图片 URL 下载失败', details={'reason': f'http_{status}'})
+            raise InventoryError(error.message, payload=error.to_dict()) from None
+        raise transport_error('图片 URL 下载失败') from None
+    except socket.gaierror:
+        error = DomainError('photo_download_rejected', '图片 URL 下载失败', details={'reason': 'dns'})
+        raise InventoryError(error.message, payload=error.to_dict()) from None
     except (httpx.HTTPError, OSError) as exc:
         raise transport_error('图片 URL 下载失败', timeout=isinstance(exc, (httpx.TimeoutException, TimeoutError))) from None
 
@@ -742,6 +752,12 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 **fields, 'operation_id': op, 'version': current['version']}
 
         return client.write('update_consumable', [item_id, fields], request_key, prepare)
+
+    @tool(annotations=READ)
+    def get_job(kind: Literal['preview', 'recognition', 'showcase', 'batch', 'feedback'], job_id: str) -> dict:
+        """查询提交结果 job 中的任务编号，返回状态、进度、错误和重试时间；只读，不触发处理。"""
+        from urllib.parse import quote
+        return client.json('GET', '/api/jobs/' + kind + '/' + quote(job_id, safe=''))
 
     @tool(annotations=READ)
     def get_photo(photo_id: str) -> Image:

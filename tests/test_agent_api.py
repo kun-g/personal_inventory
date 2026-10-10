@@ -193,7 +193,7 @@ def test_recognition_shared_enqueue_wakes_and_keeps_transaction(monkeypatch, tmp
         value.set = Mock(wraps=value.set)
         events.append(value)
         return value
-    monkeypatch.setattr('recognition.threading.Event', event)
+    monkeypatch.setattr('inventory.jobs.runner.threading.Event', event)
     application = create_app(tmp_path / 'data', testing=True)
     browser = application.test_client()
     with browser.session_transaction() as session:

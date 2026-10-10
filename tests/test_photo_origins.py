@@ -92,7 +92,9 @@ def test_non_user_photo_cannot_enter_inventory_or_batches(app, client, entry, lo
         assert rejected.status_code == 400 and '实拍' in rejected.json['error']
     assert upload(client, 'user').status_code == 400
     assert upload(client, 'generated' if kind == 'reference' else 'reference').status_code == 400
-    assert upload(client, kind).json == response.json  # Same-origin retries still deduplicate.
+    repeated = upload(client, kind).json
+    assert {k: repeated[k] for k in ('id', 'original')} == {k: response.json[k] for k in ('id', 'original')}
+    assert repeated['job']['id'] == response.json['job']['id']  # Same durable job, current status.
     assert client.get('/api/items').json == before
     assert client.get('/api/batches').json == []
     with app.app_context():

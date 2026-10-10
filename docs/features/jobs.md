@@ -1,0 +1,43 @@
+# 后台任务
+
+`inventory/jobs/runner.py` 统一领取、状态转换、依赖、重试、启动恢复与唤醒。现有任务表与数据库版本不变，错误码继续保存在原 `error` 列的 JSON 信封中；旧纯文本错误仍可读取。
+
+| kind | 编号 / 原表 | 通道 | 失败处理 |
+| --- | --- | --- | --- |
+| `preview` | photo_id / photo_jobs | preview | 停住，可手动重试 |
+| `showcase` | photo_id / showcase_jobs | preview | 保留租约、工具安装后一次重试和手动重抠 |
+| `recognition` | job id / recognition_jobs | model | 一次失败后停住 |
+| `batch` | batch id / batches | model | 最多 3 次，退避 5 / 15 秒 |
+| `feedback` | feedback id / batch_feedback | model，优先于 batch | 一次失败后停住，保留意见与候选 |
+
+每个通道一个线程。`feedback`、`batch`、`recognition` 按此顺序领取；预览优先于展示图。模型抽象中的调用锁继续保护同步书籍补全等非后台入口，避免它们与 model 通道并行调用模型。文件不存在或不可重试的模型错误不自动重试。展示图继续等待预览修复；识别和批次遇到已失败的预览则开始一次尝试，沿用缺图错误处理。
+
+服务在 `START_WORKERS=True` 时才恢复 running→queued；测试模式仍可以执行恢复，但不创建线程。普通连接、CLI 工厂和状态查询均不恢复任务。测试使用 `app.jobs.run_one(kind=None)`；可指定 kind，也可指定 `lane='preview'` 或 `lane='model'`。旧 `app.run_*_job()` 暂作转发，`run_batch_job()` 仍优先处理反馈。生产 worker 的异常日志包含任务 kind/id，不包含模型异常原文。
+
+## 查询
+
+登录后 `GET /api/jobs/<kind>/<id>`（MCP `get_job(kind, job_id)`）只读返回：
+
+```json
+{
+  "kind": "batch", "id": "批次编号", "status": "retrying", "attempts": 1,
+  "progress": {"completed": 0, "total": 3},
+  "error_code": "model_unavailable", "error": "已保存的错误文案",
+  "retry": "wait", "details": {"reason": "network"},
+  "retry_at": 1791600005.0, "result_ref": "/api/batches/批次编号"
+}
+```
+
+状态为 queued / waiting / running / retrying / ready / failed / cancelled。waiting 由照片依赖推导，不写库；展示图 fallback 对应 ready，结果仍为实拍；反馈 superseded 对应 cancelled。批次转手动整理时，在现有错误信封记录取消标识，旧批次接口仍返回 ready，迟到的模型结果不能覆盖人工候选。升级前已转手动的旧记录没有取消标识，仍返回 ready。
+
+批次 progress 按照片计数，其余任务按一个完整工作单元计数。recognition、feedback 原表没有 attempts 列，单次尝试策略下以 queued=0、已开始/完成=1 推导；这不是跨崩溃的执行审计。其余任务返回持久计数。无错误时 error_code / error / retry 为 null；旧纯文本错误无法补出可靠错误码，仍保留文案。retry_at 为 Unix 秒，无预约重试时为 null。`model_rejected` / never 表示需要修正输入或配置；`model_unavailable` / wait 表示临时失败；批次尝试上限独立于这个提示。
+
+照片上传、显式识别、批次收集/重试/修改意见和展示图重抠响应增加 `job: {kind,id,status}`。回执中的 job 是提交时快照，查询最新状态使用 GET /api/jobs。旧状态查询端点继续保留。
+
+新增 MCP 工具的理由：`get_item` 和 `list_review_queue` 都需要先知道业务主体，也无法查询尚未关联物品的预览任务。独立只读 `get_job` 可直接消费写响应的 job 引用，避免给已有工具加入互斥的实体参数。
+
+## 注册与事务
+
+处理函数只执行一次业务工作，返回 `JobResult`；runner 在事务外调用处理函数，在事务中验证仍持有 running 状态/attempt 后发布结果。`JobResult.publish(conn, current)` 用于原子写入其他业务表或发布展示图，`close` 总会清理本次临时产物，包括失去租约的迟到结果。批次反馈候选校验和写入由 `inventory.batches.service.finish_feedback` 持有。
+
+`JobKind.prepare` 只用于展示图的脏标记发现及工具就绪检查；空闲轮询无写锁、无库存全表扫描。租约恢复归 runner，仍以 attempts 隔离迟到展示图。写操作通过 apply 提交后统一通知；预览完成或失败后唤醒依赖通道。查询不会调用 prepare、领取任务或运行模型。
