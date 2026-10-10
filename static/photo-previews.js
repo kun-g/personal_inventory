@@ -4,8 +4,7 @@ async function updatePhotoPreviews(){
  if(previewPollBusy||document.hidden||$('shell').classList.contains('hidden'))return;
  previewPollBusy=true;
  try{
-  const response=await fetch('/api/photos/status');if(!response.ok)return;
-  const jobs=await response.json();
+  const jobs=await api('/api/photos/status',{background:true,timeout:null});
   refreshShowcases();
   for(const img of document.querySelectorAll('img[src^="/photos/"]')){
    const id=img.getAttribute('src').split('/').pop().split('?')[0],job=jobs.find(j=>j.id===id);

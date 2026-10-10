@@ -8,9 +8,11 @@ const {webcrypto}=require('node:crypto');
 const source=fs.readFileSync('static/app.js','utf8').split('async function refresh()')[0];
 function setup(fetch){
  const elements={};
- const context=vm.createContext({fetch,AbortSignal,crypto:webcrypto,
+ const context=vm.createContext({fetch,AbortSignal,Headers,FormData,crypto:webcrypto,
   document:{getElementById:id=>elements[id],createElement:()=>({})}});
+ vm.runInContext(fs.readFileSync('static/api.js','utf8'),context);
  vm.runInContext(source,context);
+ vm.runInContext('showLogin=()=>{}',context);
  const mount=id=>elements[id]={options:[],fills:0,replaceChildren(...options){this.options=options;this.fills++;}};
  return {context,elements,mount};
 }

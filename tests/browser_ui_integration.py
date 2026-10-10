@@ -16,7 +16,7 @@ from app import create_app
 from test_app import H, uid
 
 ROOT = Path(__file__).resolve().parents[1]
-ARTIFACTS = ROOT / 'artifacts' / 'issue-52'
+ARTIFACTS = ROOT / os.environ.get('INVENTORY_BROWSER_ARTIFACTS', 'artifacts/issue-52')
 CHROME = '/Users/kun/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
 logging.getLogger('werkzeug').setLevel(logging.ERROR)
 
@@ -34,6 +34,8 @@ def picture(seed):
 
 with tempfile.TemporaryDirectory(prefix='issue52-') as temp:
     app = create_app(Path(temp) / 'data', password='ui-test', testing=True)
+    if os.environ.get('INVENTORY_BROWSER_STATIC'):
+        app.static_folder = os.environ['INVENTORY_BROWSER_STATIC']
     client = app.test_client(); client.post('/api/login', headers=H, json={'password': 'ui-test'})
     def location(name, code, parent=None):
         return client.post('/api/locations', headers=H, json=dict(id=uid(),name=name,code=code,parent_id=parent)).json
@@ -91,7 +93,12 @@ with tempfile.TemporaryDirectory(prefix='issue52-') as temp:
                 for width in [390,1280]:
                     page.set_viewport_size({'width':width,'height':900 if width==1280 else 844})
                     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), name
-                    page.screenshot(path=str(ARTIFACTS/f'{name}-{width}.png'),full_page=not page.locator('dialog[open]').count())
+                    # A screenshot must not race lazy image loading or modal animation.
+                    page.evaluate('''async () => {await Promise.all([...document.images]
+                      .filter(img=>img.getClientRects().length).map(img=>{
+                        img.loading='eager'; return img.decode().catch(()=>{});
+                      }));}''')
+                    page.screenshot(path=str(ARTIFACTS/f'{name}-{width}.png'),full_page=not page.locator('dialog[open]').count(),animations='disabled')
                 page.set_viewport_size({'width':390,'height':844})
             assert page.locator('nav button').count()==4
             assert page.locator('#view-projects,#item-stock').count()==0
@@ -178,7 +185,8 @@ with tempfile.TemporaryDirectory(prefix='issue52-') as temp:
             rootpadding=rootrow.evaluate('(el)=>parseFloat(getComputedStyle(el).paddingLeft)')
             childpadding=page.locator(f'[data-browse="{drawer["id"]}"]').evaluate('(el)=>parseFloat(getComputedStyle(el).paddingLeft)')
             assert childpadding > rootpadding, (rootpadding,childpadding)
-            page.locator(f'[data-manage-location="{drawer["id"]}"]').click();shot('location-detail')
+            page.locator(f'[data-manage-location="{drawer["id"]}"]').click()
+            expect(page.locator('#location-edit-dialog')).to_be_visible();shot('location-detail')
             page.locator('#location-detail-print').click();shot('labels')
             page.locator('#close-label').click();page.locator('#location-edit-close').click()
             rootrow.click();expect(page.locator('.item-card')).to_have_count(4)
