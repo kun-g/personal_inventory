@@ -19,7 +19,7 @@ class RenameLocation(WireModel):
 
 
 class LocationVersionRequest(ReasonRequest):
-    version: StrictInt = Field(ge=1, description='Positive JSON integer; booleans, strings and floating-point tokens such as 1.0 are rejected.')
+    version: StrictInt = Field(ge=1, description='Positive JSON integer token; booleans, strings and floating-point tokens such as 1.0 are rejected by the server. JSON Schema treats 1.0 as an integer and cannot enforce this lexical distinction; clients must send 1, not 1.0.')
 
 
 class RevertLocation(LocationVersionRequest):

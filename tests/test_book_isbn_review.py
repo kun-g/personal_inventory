@@ -22,6 +22,19 @@ from test_book_isbn import ISBN, acceptance, book, fact, gb_data, lookup, ol_dat
 REAL_CATALOG_CLIENT = book_lookup.catalog_client
 
 
+def distinct_catalog_results(monkeypatch):
+    """Keep retention/rollback tests about different still-reviewable candidates."""
+    original = book_lookup.BookCatalog.lookup
+    sequence = iter(range(1000))
+    def varied(self, isbn):
+        candidates, attempts = original(self, isbn)
+        title = candidates[0]['document']['parameters']['title']
+        title['value'] += f'（书目修订 {next(sequence)}）'
+        title['evidence'] = title['value']
+        return candidates, attempts
+    monkeypatch.setattr(book_lookup.BookCatalog, 'lookup', varied)
+
+
 def set_facts(client, item, parameters):
     response = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
         'operation_id': uid(), 'version': 0, 'reason': '用户核对',
@@ -324,6 +337,7 @@ def test_ready_candidate_survives_failed_retries_and_can_still_be_confirmed(app,
 @pytest.mark.parametrize('edit', ['item', 'attributes'])
 def test_stale_ready_retention_preserves_all_current_candidates_and_other_books(
         app, client, location, monkeypatch, edit):
+    distinct_catalog_results(monkeypatch)
     monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: ol_data())
     # Equal timestamps must retain the newest inserted inactive rows deterministically.
     monkeypatch.setattr('inventory.items.books.now', lambda: '2026-10-10T00:00:00+00:00')
@@ -388,6 +402,7 @@ def test_applied_ready_lookups_are_bounded_and_pruned_receipts_still_replay(app,
 
 def test_ready_cleanup_rolls_back_with_failed_confirmation(app, client, location, monkeypatch):
     import inventory.items.books as books
+    distinct_catalog_results(monkeypatch)
     monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: ol_data())
     item = book(client, location)
     candidates = [lookup(client, item).json for _ in range(INACTIVE_LOOKUPS_PER_BOOK + 3)]
@@ -404,6 +419,20 @@ def test_ready_cleanup_rolls_back_with_failed_confirmation(app, client, location
         assert app.db().execute('SELECT COUNT(*) FROM item_attributes').fetchone()[0] == 0
         assert app.db().execute('SELECT COUNT(*) FROM attribute_history').fetchone()[0] == 0
         assert app.db().execute('SELECT 1 FROM operations WHERE id=?', (request['operation_id'],)).fetchone() is None
+
+
+def test_repeated_ready_lookup_reuses_result_and_remains_applicable(app, client, location, monkeypatch):
+    monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: ol_data())
+    item = book(client, location)
+    first = lookup(client, item).json
+    for _ in range(3):
+        assert lookup(client, item).json == first
+    with app.app_context():
+        assert app.db().execute('SELECT COUNT(*) FROM book_lookups').fetchone()[0] == 1
+    result = client.post(f'/api/items/{item["id"]}/book-lookup/apply', headers=H, json=acceptance(first))
+    assert result.status_code == 200
+    next_version = lookup(client, item).json
+    assert next_version['id'] != first['id'] and next_version['attribute_version'] == 1
 
 
 @pytest.mark.parametrize('level', [logging.INFO, logging.DEBUG])

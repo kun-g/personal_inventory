@@ -87,6 +87,9 @@ def compare_shape(source, target, source_root, target_root, label):
     The unchanged MCP schemas leave lengths/ranges to HTTP domain validation.
     None defaults are omitted/defaulted by adapters (except actual nullable
     quantities); compare the non-null forwarded value in that case.
+    This is one-way shape compatibility, not a reverse HTTP-required-fields
+    check: adapters supply/omit fields. The autouse API contract hook validates
+    actual forwarded requests (including HTTP required fields) in MCP tests.
     """
     targets = branches(target, target_root)
     for branch in branches(source, source_root):

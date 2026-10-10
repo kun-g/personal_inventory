@@ -62,7 +62,7 @@ def validate_exchange(request, response, *, injected_errors=False, validate_erro
     assert response.status_code in op.statuses, f'{label}: undocumented success status'
     if response.status_code == 304:
         return ('success', op.name)  # Conditional file responses have no body or MIME type.
-    assert response.mimetype in op.response_media or '*/*' in op.response_media, label
+    assert response.mimetype in op.response_media, label
     if 'application/json' in op.response_media and response.mimetype == 'application/json' and not response.direct_passthrough:
         payload = response.get_json()
         op.result.model_validate(payload)

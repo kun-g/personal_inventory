@@ -33,3 +33,15 @@ test('contract check rejects deprecated agent aliases even when present in OpenA
   assert.throws(() => validate(endpoints(source), contract), /Deprecated frontend alias/);
  }
 });
+
+test('API aliases fail closed and native src/href assignments are checked', () => {
+ for (const source of ["const call=api;call('/api/missing')", "let call=api.raw;call('/api/missing')",
+  "const {upload}=api; upload('/api/missing',form)"]) {
+  assert.throws(()=>endpoints(source),/aliases need explicit contract coverage/);
+ }
+ for (const source of ["img.src='/api/missing/'+id;", 'img.src=`/api/items/${id}/typo`;',
+  "link.href='/api/agent/items/'+id;"]) {
+  assert.throws(()=>validate(endpoints(source),contract),/missing from OpenAPI|Deprecated frontend alias/);
+ }
+ assert.deepEqual(endpoints("img.src='/api/locations/'+id+'/qr';"),[['GET','/api/locations/{}/qr']]);
+});

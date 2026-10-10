@@ -1,5 +1,6 @@
 """Model boundary behavior without provider network or real inventory."""
 import json
+import io
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import threading
@@ -11,6 +12,19 @@ from inventory.models.fake import FakeVisionModel
 from inventory.models.errors import ModelError, encode_failure, public_failure
 from inventory.models.vision import complete_json
 from test_app import H, app, client, location, payload, photo, uid
+
+
+@pytest.mark.parametrize('budget,timeout', [(5000, 240), (12000, 460), (24000, 860)])
+def test_nonstreaming_timeout_scales_with_output_budget(monkeypatch, budget, timeout):
+    from inventory.models import anthropic
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'fake-only')
+    observed = []
+    def wire(request, timeout):
+        observed.append((json.loads(request.data)['max_tokens'], timeout))
+        return io.BytesIO(b'{"content":[{"type":"text","text":"{}"}]}')
+    monkeypatch.setattr(anthropic, '_open', wire)
+    assert anthropic.AnthropicVisionModel().complete([], 'test', max_tokens=budget) == '{}'
+    assert observed == [(budget, timeout)]
 
 
 def test_fake_supports_order_photo_names_calls_and_json_text():

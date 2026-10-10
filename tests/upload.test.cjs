@@ -58,3 +58,10 @@ test('non-JSON 401 also returns to login; a late response cannot resolve a cance
  cancelled.xhr.responseText='{"id":"late-photo"}';cancelled.xhr.onload();
  await assert.rejects(cancelled.handle.promise,/已停止上传/);
 });
+
+test('a cancelled upload ignores a late 401 and non-JSON 5xx gives a server hint',async()=>{
+ const s=setup();s.handle.cancel();s.xhr.status=401;s.xhr.responseText='expired';s.xhr.onload();
+ await assert.rejects(s.handle.promise,/已停止上传/);assert.equal(s.logins(),0);
+ const failed=setup();failed.xhr.status=503;failed.xhr.responseText='<html>unavailable</html>';failed.xhr.onload();
+ await assert.rejects(failed.handle.promise,error=>error.status===503&&error.message==='服务器暂时不可用，请稍后重试');
+});

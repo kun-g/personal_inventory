@@ -105,9 +105,10 @@ def validate_candidates(ctx, b, rows):
         photos=json.loads(fields['photos'])
         trusted={k:original[rid][k] for k in ('quantity_locked','quantity_evidence','source_candidate_ids') if rid in original and k in original[rid]}
         if rid not in original:
-            # A client-side replacement must retain locks tied to the same photos.
+            # Unsaved replacements retain photo-bound locks. Saved rows are immutable
+            # inventory history, not contributors to a newly discovered item in that photo.
             sources=[source for source in b['candidates']
-                     if set(source['photos']) & set(photos) and quantity_locked(source,b)]
+                     if not source['saved'] and set(source['photos']) & set(photos) and quantity_locked(source,b)]
             if sources:
                 trusted['quantity_locked']=True
                 trusted['source_candidate_ids']=list(dict.fromkeys(

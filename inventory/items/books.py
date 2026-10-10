@@ -102,6 +102,15 @@ class SaveBookLookup(Command):
             except (AttributesInvalid, ValueError, KeyError, TypeError):
                 raise DomainError('invalid', '书籍候选属性或 ISBN 无效，不能标成已确认') from None
         operations._reason(ctx, None, default='书籍 ISBN 查询：' + isbn)
+        if result['status'] == 'ready':
+            # Reuse identical candidates only: changed provider facts remain independently
+            # reviewable, and another client's still-open lookup must never be overwritten.
+            rows = ctx.conn.execute('''SELECT id,result FROM book_lookups WHERE item_id=?
+                AND isbn=? AND item_version=? AND attribute_version=? ORDER BY rowid DESC''',
+                (self.target, isbn, snapshot['version'], snapshot['attribute_version']))
+            for row in rows:
+                if json.loads(row['result']) == result:
+                    return get_book_lookup(ctx.conn, self.target, row['id'])
         ctx.conn.execute('''INSERT INTO book_lookups
             (id,item_id,isbn,item_version,attribute_version,result,created_at) VALUES(?,?,?,?,?,?,?)''',
             (ctx._operation_id, self.target, isbn, self.payload['item_version'],

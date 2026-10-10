@@ -65,7 +65,7 @@ def test_photo_file_contract_covers_auth_media_placeholders_ranges_and_cache(tmp
     client = app.test_client()
     definition = generate()['paths']['/photos/{name}']['get']
     assert definition['security'] == [{'sessionCookie': []}]
-    assert {'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/svg+xml'} <= set(
+    assert {'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/svg+xml'} == set(
         definition['responses']['200']['content'])
     assert 'not_found' in definition['x-error-codes']
     assert 'content' not in definition['responses']['304']

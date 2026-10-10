@@ -63,7 +63,7 @@ AUDIT = WRITE + codes('audit_invalid audit_not_auditable')
 OPERATIONS = (
     Operation('/photos/<name>', 'GET', 'photo_file', photos.PhotoFile,
               errors=codes('not_found range_not_satisfiable'), statuses=(200, 206, 304),
-              response_media=('image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/svg+xml', '*/*')),
+              response_media=('image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/svg+xml')),
     Operation('/api/openapi.json', 'GET', 'openapi', web.OpenAPIResult),
     Operation('/api/operations/<operation_id>', 'GET', 'operation', common.OperationReceipt,
               errors=codes('invalid not_found')),

@@ -92,6 +92,7 @@ class Runner:
         self.events = {lane: threading.Event() for lane in ('preview', 'model', 'showcase')}
         self._claim_sequence = 0
         self._last_claim = {}
+        self._claim_lock = threading.Lock()
         self.started = False
 
     def register(self, kind):
@@ -190,9 +191,10 @@ class Runner:
 
     def run_one(self, kind=None, *, lane=None):
         names = (kind,) if isinstance(kind, str) else kind
-        kinds = sorted((k for k in self.kinds.values()
-                        if (names is None or k.name in names) and (lane is None or k.lane == lane)),
-                       key=lambda k: (k.priority, self._last_claim.get(k.name, 0)))
+        with self._claim_lock:
+            kinds = sorted((k for k in self.kinds.values()
+                            if (names is None or k.name in names) and (lane is None or k.lane == lane)),
+                           key=lambda k: (k.priority, self._last_claim.get(k.name, 0)))
         with self.scope():
             conn = self.connection()
             for spec in kinds:
@@ -221,8 +223,9 @@ class Runner:
                     job.update(changes)
                 # Equal-priority kinds take turns; an idle/dependency-blocked kind
                 # keeps its place. Feedback retains its explicit higher priority.
-                self._claim_sequence += 1
-                self._last_claim[spec.name] = self._claim_sequence
+                with self._claim_lock:
+                    self._claim_sequence += 1
+                    self._last_claim[spec.name] = self._claim_sequence
                 self._execute(conn, spec, job)
                 return True
         return False

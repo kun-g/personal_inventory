@@ -93,6 +93,8 @@ test('app suspends every open dialog before login without discard handlers, then
  assert.deepEqual(events, [0, 1, 'login', 'login']);
  await assert.rejects(s.api('/api/login', {method:'POST', background:true, body:{password:'wrong'}}));
  assert.deepEqual(events, [0, 1, 'login', 'login']);
+ s.context.fetch=async()=>json([]);
+ vm.runInContext('network=()=>{};renderItems=()=>{}',s.context);
  assert.equal(s.context.resumeDialogsAfterLogin(),true);
  assert.deepEqual(events.slice(-2),['resume 0','resume 1']);
  // A delayed suspension close must not discard state after successful login.
@@ -101,6 +103,7 @@ test('app suspends every open dialog before login without discard handlers, then
  assert.equal(s.context.resumeDialogsAfterLogin(),false);
  dialogs[0].close();pendingCloses.splice(0).forEach(close=>close());
  assert.equal(events.at(-1),'discard');
+ await new Promise(resolve=>setImmediate(resolve));
 });
 
 test('background failures do not change connection state; network failures never replay writes', async () => {
@@ -128,6 +131,36 @@ test('raw requests preserve Range, binary bytes, conditional 304 and caller canc
 test('non-JSON failure and malformed success have recoverable messages and HTTP status', async () => {
  for (const status of [502, 200]) {
   const {api} = setup(async () => new Response('<html>proxy</html>', {status}));
-  await assert.rejects(api('/api/items'), error => error.status === status && /请求失败|服务器返回异常/.test(error.message));
+  await assert.rejects(api('/api/items'), error => error.status === status &&
+   error.message === (status === 502 ? '服务器暂时不可用，请稍后重试' : '服务器返回异常，请重试'));
  }
+});
+
+test('a delayed 401 from before successful login cannot expire the new session', async () => {
+ let reply;
+ const s = setup(path => path === '/api/items' ? new Promise(resolve => reply=resolve) :
+  Promise.resolve(json({ok:true})));
+ const old = s.api('/api/items', {background:true});
+ const rejected = assert.rejects(old, error => error.status === 401);
+ await s.api('/api/login', {method:'POST', body:{password:'test'}});
+ reply(new Response('expired', {status:401}));
+ await rejected;
+ assert.equal(s.logins(), 0);
+});
+
+test('restoring item dialogs restarts both readers and refreshes only the inventory list', async () => {
+ const requests=[], events=[];
+ const s=setup(async path=>{requests.push(path);return json([{id:'fresh'}]);});
+ const detail={open:false,showModal(){this.open=true;}}, shell={classList:{add(){},remove(){}}};
+ Object.assign(s.context,{crypto:webcrypto,editPhotosDirty:false,document:{getElementById:id=>id==='detail-dialog'?detail:shell},
+  loadRecognition:id=>events.push('recognition '+id),loadCompletion:id=>events.push('completion '+id),
+  rendered:()=>events.push('render')});
+ vm.runInContext(fs.readFileSync('static/app.js','utf8').split('async function refresh()')[0],s.context);
+ vm.runInContext("editItem={id:'draft',name:'unsaved'}; suspendedDialogs.push($('detail-dialog')); renderItems=rendered; network=()=>{}",s.context);
+ assert.equal(s.context.resumeDialogsAfterLogin(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(events,['recognition draft','completion draft','render']);
+ assert.deepEqual(requests,['/api/items']);
+ assert.equal(vm.runInContext('editItem.name',s.context),'unsaved');
+ assert.equal(vm.runInContext('items[0].id',s.context),'fresh');
 });

@@ -19,6 +19,12 @@ function resumeDialogsAfterLogin(){
  $('login').classList.add('hidden');$('shell').classList.remove('hidden');
  // Keep the original DOM and editor objects; start/openItem would reset drafts.
  for(const dialog of suspendedDialogs.splice(0))if(!dialog.open)dialog.showModal();
+ if($('detail-dialog').open && editItem){
+  if(!editPhotosDirty)loadRecognition(editItem.id);
+  loadCompletion(editItem.id);
+ }
+ // Refresh the list without reinitializing selectors or any unsaved editor state.
+ api('/api/items').then(value=>{items=value;renderItems();}).catch(error=>toast(error.message));
  return true;
 }
 function toast(message){const dialog=document.querySelector('dialog[open]');(dialog||document.body).appendChild($('toast'));$('toast').textContent=message;$('toast').classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.add('hidden'),6500);}

@@ -51,7 +51,7 @@ def pytest_terminal_summary(terminalreporter):
 
 
 @pytest.fixture(autouse=True)
-def isolated_vision_http(monkeypatch):
+def isolated_vision_http(monkeypatch, httpx_allowed_hosts):
     # Ignore every inherited proxy spelling; proxy tests supply only fake values.
     for name in tuple(os.environ):
         if name.lower().endswith('_proxy'):
@@ -70,8 +70,33 @@ def isolated_vision_http(monkeypatch):
     monkeypatch.setattr(book_lookup, 'catalog_client', blocked)
     monkeypatch.setattr(http.client.HTTPConnection, 'connect', blocked)
     monkeypatch.setattr(http.client.HTTPSConnection, 'connect', blocked)
+    # Mock/WSGI transports and explicitly mocked socket backends stay usable.
+    # Intercept HTTPX's actual network boundary, including environment proxies.
+    from httpcore._backends.sync import SyncBackend
+    from httpcore._backends.auto import AutoBackend
+    sync_connect, async_connect = SyncBackend.connect_tcp, AutoBackend.connect_tcp
+
+    def checked_connect(self, host, port, **kwargs):
+        if host not in httpx_allowed_hosts or port == 8765:
+            return blocked()
+        return sync_connect(self, host, port, **kwargs)
+
+    async def checked_async_connect(self, host, port, **kwargs):
+        if host not in httpx_allowed_hosts or port == 8765:
+            return blocked()
+        return await async_connect(self, host, port, **kwargs)
+
+    monkeypatch.setattr(SyncBackend, 'connect_tcp', checked_connect)
+    monkeypatch.setattr(AutoBackend, 'connect_tcp', checked_async_connect)
+    monkeypatch.setattr(SyncBackend, 'connect_unix_socket', blocked)
+    monkeypatch.setattr(AutoBackend, 'connect_unix_socket', blocked)
     yield original_open
     assert not unexpected, 'A test attempted an unmocked HTTP request'
+
+
+@pytest.fixture
+def httpx_allowed_hosts():
+    return set()
 
 
 @pytest.fixture
