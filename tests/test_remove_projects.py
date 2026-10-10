@@ -106,7 +106,18 @@ def test_late_drop_failure_rolls_back_all_tables_and_preserves_backup(legacy):
 
 def test_startup_migrates_once_and_never_recreates_projects(legacy):
     assert_rejected_unchanged(legacy)
-    migrate(legacy / 'inventory.sqlite3', legacy=True)
+    database = legacy / 'inventory.sqlite3'
+    with sqlite3.connect(database) as conn:
+        before = rows(conn)
+    preview = migrate(database, legacy=True, dry_run=True)
+    assert preview['retired_tables'] == {table: 1 for table in remove_projects.TABLES}
+    assert preview['rehearsal']['success'] is True
+    assert preview['applied'] == [] and preview['backup'] is None
+    with sqlite3.connect(database) as conn:
+        assert rows(conn) == before
+    assert not (legacy / 'backups').exists()
+    result = migrate(database, legacy=True)
+    assert result['retired_tables'] == preview['retired_tables']
     assert_baseline(legacy / 'inventory.sqlite3')
     create_app(legacy, password='test-password', testing=True)
     create_app(legacy, password='test-password', testing=True)

@@ -94,7 +94,8 @@ def test_dry_run_and_readonly_connections_have_no_side_effects(old_store, tmp_pa
 
 
 @pytest.mark.parametrize('names', [[], ['0002_gap.sql'], ['0001_a.sql', '0001_b.py'],
-                                  ['0001_a.sql', '0003_gap.py'], ['1_bad.sql']])
+                                  ['0001_a.sql', '0003_gap.py'], ['1_bad.sql'],
+                                  ['0001_baseline.sql', '0001_baseline.sql.orig']])
 def test_migration_numbers_are_unique_contiguous_and_valid(tmp_path, monkeypatch, names):
     for name in names:
         (tmp_path / name).write_text('SELECT 1;')
@@ -205,7 +206,8 @@ def test_legacy_backfills_audits_and_missing_showcases_without_resetting_jobs(ol
 
 def test_legacy_failure_rolls_back_column_additions_backfills_and_table_creation(old_store):
     with sqlite3.connect(old_store) as conn:
-        conn.execute('ALTER TABLE items ADD COLUMN unknown_feature TEXT')
+        # A missing historical core column cannot be repaired by the frozen bridge.
+        conn.execute('ALTER TABLE items DROP COLUMN model')
         conn.execute('ALTER TABLE history DROP COLUMN actor')
         conn.execute('DROP TABLE book_lookups')
     before = state(old_store)
@@ -213,6 +215,111 @@ def test_legacy_failure_rolls_back_column_additions_backfills_and_table_creation
         migrate(old_store, legacy=True)
     assert state(old_store) == before
     assert state(next(old_store.parent.glob('backups/*'))) == before
+
+
+@pytest.mark.parametrize('original,replacement', [
+    ('usage_frequency TEXT', 'usage_frequencyTEXT'),
+    ('name TEXT NOT NULL', 'name TEXTNOT NULL'),
+    ("identity TEXT NOT NULL DEFAULT 'pending'", "identity TEXT NOT NULL DEFAULT 'confirmed'"),
+    ('source TEXT UNIQUE', 'source TEXT'),
+    ('location_id TEXT NOT NULL REFERENCES locations(id)', 'location_id TEXT NOT NULL'),
+])
+def test_baseline_rejects_missing_columns_constraints_and_changed_defaults(tmp_path, original, replacement):
+    database = tmp_path / 'inventory.sqlite3'
+    with sqlite3.connect(database) as conn:
+        conn.executescript(OLD_SCHEMA.read_text().replace(original, replacement, 1))
+        conn.execute("INSERT INTO locations(id,code,name,created_at) VALUES('loc','BOX','测试盒','old')")
+        conn.execute("""INSERT INTO items(id,name,location_id,precision,unit,created_at,updated_at)
+                        VALUES('item','测试物品','loc','unknown','件','old','old')""")
+        assert runner.baseline_problems(conn, runner.migration_files()[0])
+    before = state(database)
+    for action in (lambda: migrate(database),
+                   lambda: create_app(tmp_path, password='test', testing=True)):
+        with pytest.raises(ValueError):
+            action()
+        assert state(database) == before
+    preview = migrate(database, legacy=True, dry_run=True)
+    assert preview['rehearsal']['success'] is False
+    assert state(database) == before
+    assert not (tmp_path / 'backups').exists()
+    with pytest.raises(ValueError):
+        migrate(database, legacy=True)
+    assert state(database) == before
+
+
+@pytest.mark.parametrize('original,replacement', [
+    ('usage_frequency TEXT', 'usage_frequencyTEXT'),
+    ('name TEXT NOT NULL', 'name TEXTNOT NULL'),
+    ("identity TEXT NOT NULL DEFAULT 'pending'", "identity TEXT NOT NULL DEFAULT 'confirmed'"),
+    ('source TEXT UNIQUE', 'source TEXT'),
+    ('location_id TEXT NOT NULL REFERENCES locations(id)', 'location_id TEXT NOT NULL'),
+    ('ON location_history(location_id,id)', 'ON location_history(id,location_id)'),
+])
+def test_parsed_metadata_detects_mismatches_independently_of_sql_text(tmp_path, monkeypatch, original, replacement):
+    from inventory.migrations import schema
+    with sqlite3.connect(tmp_path / 'inventory.sqlite3') as conn:
+        conn.executescript(OLD_SCHEMA.read_text().replace(original, replacement, 1))
+        monkeypatch.setattr(schema, '_definition', lambda sql: ())
+        assert runner.baseline_problems(conn, runner.migration_files()[0])
+
+
+@pytest.mark.parametrize('sql,extra', [
+    ('CREATE TABLE extra(id); INSERT INTO extra VALUES(7)', '表 extra'),
+    ('ALTER TABLE items ADD COLUMN extra TEXT', '列 items.extra'),
+    ('CREATE INDEX extra ON items(name)', '索引 extra'),
+    ('CREATE VIEW extra AS SELECT id FROM items', '视图 extra'),
+    ('CREATE VIEW projects AS SELECT id FROM items', '视图 projects'),
+])
+def test_unsupported_additions_require_manual_cleanup_before_any_upgrade(old_store, sql, extra):
+    with sqlite3.connect(old_store) as conn:
+        conn.executescript(sql)
+    before = state(old_store)
+    for legacy in (False, True):
+        with pytest.raises(ValueError, match='人工清理') as error:
+            migrate(old_store, legacy=legacy)
+        assert extra in str(error.value) and '--legacy' not in str(error.value)
+        assert state(old_store) == before
+    preview = migrate(old_store, legacy=True, dry_run=True)
+    assert preview['extra_objects'] == [extra]
+    assert not preview['rehearsal']['success'] and '人工清理' in preview['rehearsal']['error']
+    assert state(old_store) == before and not (old_store.parent / 'backups').exists()
+
+
+def test_legacy_preview_rehearses_data_constraints_and_reports_failure(old_store, monkeypatch):
+    from inventory.migrations import legacy
+    with sqlite3.connect(old_store) as conn:
+        conn.execute('ALTER TABLE history DROP COLUMN actor')
+    before = state(old_store)
+    original = legacy.upgrade
+    def fail_after_backfill(conn, baseline):
+        original(conn, baseline)
+        conn.execute("INSERT INTO locations(id,code,name,created_at) VALUES('new','BOX','冲突','now')")
+    monkeypatch.setattr(legacy, 'upgrade', fail_after_backfill)
+    preview = migrate(old_store, legacy=True, dry_run=True)
+    assert preview['rehearsal']['success'] is False
+    assert 'UNIQUE constraint failed' in preview['rehearsal']['error']
+    assert state(old_store) == before
+    assert not (old_store.parent / 'backups').exists()
+
+
+def test_legacy_preview_cli_reports_failed_rehearsal_and_returns_nonzero(old_store):
+    with sqlite3.connect(old_store) as conn:
+        conn.execute('ALTER TABLE items DROP COLUMN model')
+    before = state(old_store)
+    result = subprocess.run([sys.executable, 'manage.py', 'migrate', '--data', str(old_store.parent),
+                             '--legacy', '--dry-run'], capture_output=True, text=True)
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    assert report['rehearsal']['success'] is False and '仍不兼容' in report['rehearsal']['error']
+    assert report['applied'] == [] and report['backup'] is None
+    assert state(old_store) == before and not (old_store.parent / 'backups').exists()
+
+
+def test_legacy_preview_of_absent_database_does_not_create_directory(tmp_path):
+    database = tmp_path / 'absent' / 'inventory.sqlite3'
+    result = migrate(database, legacy=True, dry_run=True)
+    assert result['rehearsal'] == dict(success=True, applied=['0001_baseline.sql'], error=None)
+    assert not database.parent.exists()
 
 
 def test_legacy_accepts_actual_snapshot_schema_with_historical_column_order(tmp_path):
@@ -344,6 +451,18 @@ def test_restore_partial_legacy_backup_can_be_explicitly_upgraded(tmp_path):
     assert state(restored / 'inventory.sqlite3') == state(database)
     migrate(restored / 'inventory.sqlite3', legacy=True)
     assert_baseline(restored / 'inventory.sqlite3')
+
+
+def test_restore_partial_backup_with_extra_objects_explains_manual_cleanup(tmp_path):
+    database = tmp_path / 'inventory.sqlite3'
+    with sqlite3.connect(database) as conn:
+        conn.execute('CREATE TABLE extra(id)')
+        conn.execute('INSERT INTO extra VALUES(7)')
+    archive_path = backup(tmp_path, tmp_path / 'extra.zip')
+    with pytest.warns(UserWarning, match='人工清理：表 extra') as warning:
+        restored = restore(archive_path, tmp_path / 'restored')
+    assert all('--legacy' not in str(entry.message) for entry in warning)
+    assert state(restored / 'inventory.sqlite3') == state(database)
 
 
 @pytest.mark.parametrize('sql', ['DROP INDEX candidate_merges_item', 'DROP TRIGGER new_item_showcase'])

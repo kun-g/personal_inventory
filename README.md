@@ -78,7 +78,7 @@ uv pip install --python .venv/bin/python -r requirements.lock.txt
 .venv/bin/python manage.py migrate --data /绝对路径/恢复副本 --legacy
 ```
 
-该入口先备份，再统一补齐历史表列、回填审计主体与默认展示图、删除旧项目专用表，核对结构后登记版本；所有操作同事务，未知结构仍会报错并整体回滚。`GET /api/meta` 在登录后返回 `schema_version`。开发迁移约定见 [inventory/AGENTS.md](inventory/AGENTS.md#结构迁移)。
+该入口先备份，再统一补齐历史表列、回填审计主体与默认展示图、删除旧项目专用表，核对结构后登记版本；所有操作同事务。预览和执行结果均在 `retired_tables` 列出待删 / 已删项目表及原行数；`--legacy --dry-run` 会在一致的内存副本上试跑，`rehearsal.success` 表示能否成功，失败时显示原因并返回非零码，源库不变。额外的表、列、索引或视图会列在 `extra_objects` 并提示人工清理，legacy 不会自动删除这些未知对象。`GET /api/meta` 在登录后返回 `schema_version`。开发迁移约定见 [inventory/AGENTS.md](inventory/AGENTS.md#结构迁移)。
 
 ## 分类与存量归一
 

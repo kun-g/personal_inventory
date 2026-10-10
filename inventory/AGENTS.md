@@ -56,8 +56,11 @@ result = apply(ctx, UpdateItem(payload))
 ## 结构迁移
 
 - 新增表、列、索引或触发器只写 `migrations/NNNN_描述.sql`，必要时用 `.py` 的 `migrate(conn)`；编号从 0001 起唯一且连续，每个 PR 最多新增一个编号迁移。已合并文件冻结；编号冲突由后合并的 PR 改号。
+- 迁移目录中只保留正式的编号文件；任何以数字开头的杂文件（包括 `.orig`、临时副本）都会被当作迁移检查，名称或编号不合法会阻止启动。
 - `db.migrate(database_path, dry_run=False, legacy=False)` 隐藏版本检查、写锁、迁移前备份、执行顺序和回滚。调用方只传数据库文件路径；迁移函数只执行 SQL，不提交或打开事务、不改 user_version。SQL 文件按 SQLite 完整语句执行（支持 trigger），Python 迁移也受事务守卫约束。
+- 重建被外键引用的父表时，在迁移事务内用 `PRAGMA defer_foreign_keys=ON` 延后外键检查；不要给旧父表改名，因为 SQLite 会把子表外键一并改为指向该旧表。用新临时表承接数据，保留最终父表名，并验证子表外键目标和数据；runner 在提交前检查外键。
 - 整次升级用一个外层事务，每个编号迁移有 savepoint，全部成功才提交；任一步失败，schema、数据和版本一并回滚。非空库升级前保存 0600 的一致数据库快照到 `backups/pre-migration-<目标版本>-<时间>-<随机编号>.sqlite3`；照片不变，完整备份仍用 `manage.py backup`。
-- baseline 对完整的已有 v0 库只写 user_version；结构检查忽略空白与历史 ALTER 导致的列顺序差异，保留约束、索引和触发器检查。缺列、缺表或仍含项目表的旧库零改动报错，使用 `manage.py migrate --legacy --data <目录>` 显式升级；`legacy.py` 仅保留本次归档的历史补齐逻辑，以后不扩充。
+- baseline 对完整的已有 v0 库只写 user_version；结构检查以 SQLite 的 table_xinfo、index_list / index_xinfo、foreign_key_list 核对列、约束、索引和外键，另比较保留 token 边界的 SQL 定义和触发器，容忍空白及历史 ALTER 列顺序差异。缺列、缺表或仍含项目表的旧库零改动报错，使用 `manage.py migrate --legacy --data <目录>` 显式升级；额外表、列、索引、视图等列入 extra_objects 并提示人工清理，不自动删除。`legacy.py` 仅保留本次归档的历史补齐逻辑，以后不扩充。
 - 启动和写库维护命令显式迁移；普通 `db.connect` 不迁移、不恢复任务。只读维护用 `db.connect(..., readonly=True)`；`manage.py migrate --dry-run` 不创建库、不备份、不启动应用。旧 `remove-projects` 命令保留为独立维护兼容入口，正常启动不再自动删除项目表。
+- `--legacy --dry-run` 在源库的一致内存副本上实际执行同一升级事务，输出 rehearsal.success / error，失败时 CLI 返回非零码；源库和其备份目录不变。预览和执行都在 retired_tables 列出待删 / 已删项目表及原行数，执行结果仍以写锁内重新读取的当前状态为准。
 - 改迁移时跑 `tests/test_migrations.py`，再跑全量测试；实际库存先在 worktree 快照比对 sqlite_master、逐表行数与内容哈希，结果写入该 issue 的验证记录。真实库存升级交协调者核对后执行。

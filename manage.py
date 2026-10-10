@@ -198,10 +198,12 @@ def restore(archive_path, target):
         if ('schema_version' in metadata
                 and (type(metadata['schema_version']) is not int or metadata['schema_version'] != schema_version)):
             raise ValueError('备份声明的结构版本与数据库不一致')
-        if status['legacy_objects']:
+        if status['extra_objects']:
+            warnings.warn('旧备份已恢复；多出的结构对象需要人工清理：' + ', '.join(status['extra_objects']), stacklevel=2)
+        elif status['legacy_objects']:
             warnings.warn(f'旧备份已恢复；启动前请运行 manage.py migrate --legacy --data {target}', stacklevel=2)
-            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='items'").fetchone():
-                return target
+        if status['legacy_objects'] and not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='items'").fetchone():
+            return target
         for (photo_json,) in conn.execute('SELECT photos FROM items'):
             for photo in json.loads(photo_json):
                 if not (target / 'photos' / photo).is_file():
@@ -245,6 +247,8 @@ def main(argv=None):
         except (OSError, ValueError, sqlite3.Error) as exc:
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=False, indent=2))
+        if result['rehearsal'] is not None and not result['rehearsal']['success']:
+            return 1
     elif args.command == 'remove-projects':
         from inventory.migrations.remove_projects import migrate as remove_projects
         print(json.dumps(remove_projects(args.data, dry_run=args.dry_run), ensure_ascii=False, indent=2))

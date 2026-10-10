@@ -12,7 +12,7 @@ from inventory.backups import snapshot
 TABLES = ('stock_commitments', 'stock_consumption', 'stock_movements', 'project_schema', 'projects')
 
 
-def _plan(conn):
+def retirement_plan(conn):
     existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     counts = {}
     for table in TABLES:
@@ -46,7 +46,7 @@ def migrate(data, *, dry_run=False):
                 conn.execute('BEGIN')
             else:
                 conn.execute('BEGIN IMMEDIATE')
-            result['tables'] = _plan(conn)
+            result['tables'] = retirement_plan(conn)
             if dry_run or not result['tables']:
                 return result
             result['backup'] = _backup(database)

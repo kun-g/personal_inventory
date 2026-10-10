@@ -67,7 +67,8 @@ DDL = re.compile(r'\b(?P<kind>DROP\s+TABLE(?:\s+IF\s+EXISTS)?|ALTER\s+TABLE)\s*'
 def migration_sql(path, owner):
     return (bool(re.fullmatch(r'inventory/migrations/[0-9]{4}_[a-zA-Z0-9_]+\.py', path))
             or (path == 'inventory/migrations/legacy.py' and owner == 'upgrade')
-            or (path == 'inventory/migrations/runner.py' and owner in {'_execute', 'baseline_problems', 'migrate'}))
+            or (path == 'inventory/migrations/runner.py' and owner in {'_execute', '_upgrade'})
+            or (path == 'inventory/migrations/schema.py' and owner == 'compare_baseline'))
 
 
 def masked_sql(sql):
