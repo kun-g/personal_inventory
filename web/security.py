@@ -4,6 +4,7 @@ import os
 from urllib.parse import urlsplit
 
 from werkzeug.middleware.proxy_fix import ProxyFix
+from web.cf_access import AccessJWT
 
 
 def _allowed_origins(value):
@@ -62,13 +63,18 @@ class _LocalProxyFix:
 
 def configure_access(app):
     """Validate access settings before data initialization, then install proxy trust."""
+    team = os.environ.get('INVENTORY_CF_ACCESS_TEAM_DOMAIN', '').strip()
+    audience = os.environ.get('INVENTORY_CF_ACCESS_AUD', '').strip()
+    if bool(team) != bool(audience):
+        raise ValueError('INVENTORY_CF_ACCESS_TEAM_DOMAIN 和 INVENTORY_CF_ACCESS_AUD 必须同时设置')
+    app.extensions['cf_access'] = AccessJWT(team, audience) if team else None
     app.config.update(
         TRUSTED_PROXY=os.environ.get('INVENTORY_TRUSTED_PROXY') == '1',
         ALLOWED_ORIGINS=_allowed_origins(os.environ.get('INVENTORY_ALLOWED_ORIGINS', '')),
         SESSION_COOKIE_SECURE=os.environ.get('INVENTORY_HTTPS') == '1',
         NO_AUTH=os.environ.get('INVENTORY_NO_AUTH') == '1',
     )
-    external = (app.config['TRUSTED_PROXY'] or app.config['ALLOWED_ORIGINS']
+    external = (team or app.config['TRUSTED_PROXY'] or app.config['ALLOWED_ORIGINS']
                 or app.config['SESSION_COOKIE_SECURE']
                 or _external_public_url(os.environ.get('INVENTORY_PUBLIC_URL', '')))
     if app.config['NO_AUTH'] and external:

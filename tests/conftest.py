@@ -52,6 +52,8 @@ def pytest_terminal_summary(terminalreporter):
 
 @pytest.fixture(autouse=True)
 def isolated_vision_http(monkeypatch, httpx_allowed_hosts):
+    for name in ('INVENTORY_CF_ACCESS_TEAM_DOMAIN', 'INVENTORY_CF_ACCESS_AUD'):
+        monkeypatch.delenv(name, raising=False)
     # Ignore every inherited proxy spelling; proxy tests supply only fake values.
     for name in tuple(os.environ):
         if name.lower().endswith('_proxy'):

@@ -87,7 +87,7 @@ def generate():
             'operationId': op.name,
             'summary': op.name.replace('_', ' '),
             'tags': [op.path.removeprefix('/api/agent').removeprefix('/api').split('/')[1]],
-            'security': [{'sessionCookie': []}] if op.authenticated else [],
+            'security': [{'sessionCookie': []}, {'cloudflareAccess': []}] if op.authenticated else [],
             'parameters': parameters,
             'responses': responses,
             'x-error-codes': list(op.error_codes),
@@ -125,16 +125,24 @@ def generate():
                             'Unknown request fields remain compatible except in audit request bodies, which reject extra fields, including nested lines and extras. '
                             'Historical response extensions remain compatible. '
                             'Domain validation, resource state and receipt replay determine acceptance. '
-                            'Mutations require X-Inventory-Client: web; an Origin header, when supplied, must match the host. '
+                            'Mutations require X-Inventory-Client: web; an Origin header, when supplied, must match the host or an explicitly allowed origin. '
                             'MCP additionally sends X-Inventory-Actor: mcp on every request. Actor is a caller-declared '
                             'audit label, not a permission boundary. Deprecated agent aliases pin mcp for old clients. '
-                            'Session cookie authentication may be disabled explicitly by the local NO_AUTH configuration. '
+                            'Authentication accepts a password session cookie or, when configured, a verified Cloudflare Access JWT on each request. '
+                            'Invalid or missing assertions fall back to password authentication; Access does not establish a local session. '
+                            'Authentication may be disabled explicitly by the local NO_AUTH configuration. '
                             'HEAD and OPTIONS are Flask-generated protocol operations.'),
         },
         'paths': paths,
         'components': {
             'schemas': schemas,
-            'securitySchemes': {'sessionCookie': {'type': 'apiKey', 'in': 'cookie', 'name': 'session'}},
+            'securitySchemes': {
+                'sessionCookie': {'type': 'apiKey', 'in': 'cookie', 'name': 'session'},
+                'cloudflareAccess': {
+                    'type': 'apiKey', 'in': 'header', 'name': 'Cf-Access-Jwt-Assertion',
+                    'description': 'Optional configured Access team/AUD. RS256 signature, issuer, audience, exp and nbf are verified; 30-second clock tolerance. Does not bypass mutation guards.',
+                },
+            },
         },
         'x-inventory-error-codes': {code: {'status': status, 'retry': retry}
                                   for code, (status, retry) in sorted(ERRORS.items())},

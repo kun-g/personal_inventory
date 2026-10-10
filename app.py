@@ -87,6 +87,12 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     with app.app_context():
         db().execute('PRAGMA journal_mode=WAL')
 
+    def authenticated():
+        if app.config['NO_AUTH'] or session.get('authenticated'):
+            return True
+        access = app.extensions['cf_access']
+        return bool(access and access.authenticates(request.headers.get('Cf-Access-Jwt-Assertion')))
+
     @app.before_request
     def protect():
         # Reject foreign mutations, including login, unless explicitly allowed.
@@ -97,7 +103,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
             if request.headers.get('X-Inventory-Client') != 'web':
                 raise DomainError('forbidden', '缺少请求校验标记')
         if request.path.startswith(('/api/', '/photos/')) and request.path not in ('/api/login', '/api/session'):
-            if not app.config['NO_AUTH'] and not session.get('authenticated'):
+            if not authenticated():
                 raise DomainError('auth_required', '请先输入访问口令')
 
     @app.after_request
@@ -128,7 +134,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
 
     @app.get('/api/session')
     def get_session():
-        return jsonify(authenticated=app.config['NO_AUTH'] or bool(session.get('authenticated')), no_auth=app.config['NO_AUTH'])
+        return jsonify(authenticated=authenticated(), no_auth=app.config['NO_AUTH'])
 
     @app.post('/api/login')
     def login():
