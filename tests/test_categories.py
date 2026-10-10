@@ -1,3 +1,5 @@
+from inventory.models.errors import ModelError
+from inventory.models.fake import FakeVisionModel
 import json
 import os
 from pathlib import Path
@@ -173,17 +175,17 @@ def test_apply_rolls_back_when_history_fails(inventory):
     assert database_dump(inventory) == before
 
 
-def test_prompt_output_contracts_without_live_model(monkeypatch):
+def test_prompt_output_contracts_without_live_model(monkeypatch, fake_model, model_context):
     single = dict(name='模块', category='开发板与模块/功能模块', model='', evidence='丝印', uses='推测用途', uncertainty='补拍背面', confidence='medium')
-    monkeypatch.setattr(recognition, 'vision_json', lambda *args: single)
-    assert recognition.recognize([]) == single
+    fake_model.response = lambda *args: single
+    assert recognition.recognize([], ctx=model_context) == single
     single['category'] = '长' * 81
-    assert recognition.recognize([])['category'] == '其他'
+    assert recognition.recognize([], ctx=model_context)['category'] == '其他'
     batch = dict(items=[dict(name='模块', model='', category='开发板与模块/功能模块', notes='补拍', photo_indices=[1, 2])])
-    monkeypatch.setattr(batches, 'vision_json', lambda *args: batch)
-    assert batches.recognize_groups(['front', 'back']) == [{**batch['items'][0], 'quantity': 1, 'precision': 'exact', 'unit': '件', 'quantity_locked': False}]
+    fake_model.response = lambda *args: batch
+    assert batches.recognize_groups(['front', 'back'], ctx=model_context) == [{**batch['items'][0], 'quantity': 1, 'precision': 'exact', 'unit': '件', 'quantity_locked': False}]
     batch['items'][0]['category'] = '长' * 81
-    assert batches.recognize_groups(['front', 'back'])[0]['category'] == '其他'
+    assert batches.recognize_groups(['front', 'back'], ctx=model_context)[0]['category'] == '其他'
 
 
 @pytest.mark.parametrize('name,model,label,target', [
@@ -199,14 +201,13 @@ def test_prompt_output_contracts_without_live_model(monkeypatch):
     ('物品', '', '电子元器件/连接器', '电子元器件/连接器'),
     ('物品', '', '配饰', '配饰'),
 ])
-def test_unknown_model_categories_are_normalized_not_rejected(monkeypatch, name, model, label, target):
+def test_unknown_model_categories_are_normalized_not_rejected(monkeypatch, name, model, label, target, fake_model, model_context):
     single = dict(name=name, model=model, category=label, evidence='证据', uses='用途',
                   uncertainty='请补拍背面', confidence='low')
     batch = dict(items=[dict(name=name, model=model, category=label, notes='请补拍背面', photo_indices=[1])])
-    monkeypatch.setattr(recognition, 'vision_json', lambda *args: single)
-    monkeypatch.setattr(batches, 'vision_json', lambda *args: batch)
-    for result, field in [(recognition.recognize([]), 'uncertainty'),
-                          (batches.recognize_groups(['photo'])[0], 'notes')]:
+    fake_model.response = lambda paths, *args: single if not paths else batch
+    for result, field in [(recognition.recognize([], ctx=model_context), 'uncertainty'),
+                          (batches.recognize_groups(['photo'], ctx=model_context)[0], 'notes')]:
         assert result['category'] == target
         assert '请补拍背面' in result[field]
         if label != target:
@@ -217,77 +218,78 @@ def test_unknown_model_categories_are_normalized_not_rejected(monkeypatch, name,
     assert single['category'] == batch['items'][0]['category'] == label
 
 
-def test_model_category_audit_respects_existing_note_limits(monkeypatch):
+def test_model_category_audit_respects_existing_note_limits(monkeypatch, fake_model, model_context):
     single = dict(name='物品', model='', category='未收录', evidence='', uses='',
                   uncertainty='字' * 1500, confidence='low')
     batch = dict(items=[dict(name='物品', model='', category='未收录', notes='字' * 1000, photo_indices=[1])])
-    monkeypatch.setattr(recognition, 'vision_json', lambda *args: single)
-    monkeypatch.setattr(batches, 'vision_json', lambda *args: batch)
-    for result, field, limit in [(recognition.recognize([]), 'uncertainty', 1500),
-                                 (batches.recognize_groups(['photo'])[0], 'notes', 1000)]:
+    fake_model.response = lambda paths, *args: single if not paths else batch
+    for result, field, limit in [(recognition.recognize([], ctx=model_context), 'uncertainty', 1500),
+                                 (batches.recognize_groups(['photo'], ctx=model_context)[0], 'notes', 1000)]:
         assert result['category'] == '其他'
         assert '模型原分类："未收录"' in result[field]
         assert '需确认' in result[field]
         assert len(result[field]) == limit
 
 
-def test_long_model_text_is_truncated_without_losing_batch(monkeypatch):
+def test_long_model_text_is_truncated_without_losing_batch(monkeypatch, fake_model, model_context):
     single = dict(name='名' * 151, model='型' * 151, category='数码设备/可穿戴',
                   evidence='证' * 1501, uses='用' * 1501, uncertainty='疑' * 1501, confidence='medium')
-    monkeypatch.setattr(recognition, 'vision_json', lambda *args: single)
-    result = recognition.recognize([])
+    fake_model.response = lambda *args: single
+    result = recognition.recognize([], ctx=model_context)
     for field, limit in [('name', 150), ('model', 150), ('evidence', 1500), ('uses', 1500), ('uncertainty', 1500)]:
         assert result[field] == single[field][:limit]
     original_category = '类' * 81 + '原值尾部'
     rows = [dict(name='名' * 151, model='型' * 151, category=original_category, notes='注' * 1001, photo_indices=[1]),
             dict(name='鞋', model='', category='衣物/鞋袜', notes='保留', photo_indices=[2])]
-    monkeypatch.setattr(batches, 'vision_json', lambda *args: {'items': rows})
-    result = batches.recognize_groups(['one', 'two'])
+    fake_model.response = lambda *args: {'items': rows}
+    result = batches.recognize_groups(['one', 'two'], ctx=model_context)
     assert len(result) == 2 and result[1] == {**rows[1], 'quantity': 1, 'precision': 'exact', 'unit': '件', 'quantity_locked': False}
     assert len(result[0]['name']) == len(result[0]['model']) == 150
     assert len(result[0]['notes']) == 1000
     assert result[0]['category'] == '其他'
     assert json.dumps(original_category, ensure_ascii=False) in result[0]['notes']
     single['category'] = original_category
-    result = recognition.recognize([])
+    fake_model.response = lambda *args: single
+    result = recognition.recognize([], ctx=model_context)
     assert result['category'] == '其他'
     assert json.dumps(original_category, ensure_ascii=False) in result['uncertainty']
     assert len(rows[0]['name']) == 151 and single['category'] == original_category  # Inputs stay untouched.
 
 
 @pytest.mark.parametrize('invalid', [[], {}, {'name': None}, {'confidence': 'low' * 100}])
-def test_invalid_single_structure_and_confidence_still_fail(monkeypatch, invalid):
+def test_invalid_single_structure_and_confidence_still_fail(monkeypatch, invalid, fake_model, model_context):
     valid = dict(name='名称', category='配饰', model='', evidence='', uses='', uncertainty='', confidence='low')
     value = {**valid, **invalid} if isinstance(invalid, dict) and invalid else invalid
-    monkeypatch.setattr(recognition, 'vision_json', lambda *args: value)
-    with pytest.raises(ValueError):
-        recognition.recognize([])
+    fake_model.response = lambda *args: value
+    with pytest.raises(ModelError):
+        recognition.recognize([], ctx=model_context)
 
 
 @pytest.mark.parametrize('invalid', [None, [], {'items': []}, {'items': [{}]}, {'items': ['text']}])
-def test_invalid_batch_structure_still_fails(monkeypatch, invalid):
-    monkeypatch.setattr(batches, 'vision_json', lambda *args: invalid)
-    with pytest.raises(ValueError):
-        batches.recognize_groups(['photo'])
+def test_invalid_batch_structure_still_fails(monkeypatch, invalid, fake_model, model_context):
+    fake_model.response = lambda *args: invalid
+    with pytest.raises(ModelError):
+        batches.recognize_groups(['photo'], ctx=model_context)
 
 
 @pytest.mark.parametrize('indices', [[0], [3], [True], [], '1'])
-def test_batch_with_no_usable_photo_indices_still_fails(monkeypatch, indices):
+def test_batch_with_no_usable_photo_indices_still_fails(monkeypatch, indices, fake_model, model_context):
     row = dict(name='名' * 151, model='', category='配饰', notes='注' * 1001, photo_indices=indices)
-    monkeypatch.setattr(batches, 'vision_json', lambda *args: {'items': [row]})
-    with pytest.raises(ValueError):
-        batches.recognize_groups(['one', 'two'])
+    fake_model.response = lambda *args: {'items': [row]}
+    with pytest.raises(ModelError):
+        batches.recognize_groups(['one', 'two'], ctx=model_context)
 
 
 @pytest.mark.parametrize('indices', [[1] * 9, [1], [True, 0, 1, 3]])
-def test_lenient_batch_normalizes_only_model_rows_and_logs_original(tmp_path, monkeypatch, indices):
+def test_lenient_batch_normalizes_only_model_rows_and_logs_original(tmp_path, monkeypatch, indices, fake_model, model_context):
     row = dict(name='名' * 151, model='', category='旧' * 81 + '完整尾部',
                notes='注' * 1001, photo_indices=indices)
     raw = [row, None, {'photo_indices': '2'}]
-    monkeypatch.setattr(batches, 'vision_json', lambda *args: raw)
+    fake_model.response = lambda *args: raw
     app = create_app(tmp_path / 'data', password='test', testing=True)
+    model_context.data_dir = app.config['DATA_DIR']
     with app.app_context():
-        result = batches.recognize_groups(['one.jpg', 'two.jpg'])
+        result = batches.recognize_groups(['one.jpg', 'two.jpg'], ctx=model_context)
     assert len(result) == 2
     assert result[0]['photo_indices'] == [1]
     assert len(result[0]['name']) == 150 and len(result[0]['notes']) == 1000

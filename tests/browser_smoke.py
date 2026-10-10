@@ -1,6 +1,7 @@
 """Legacy capture/editor compatibility regression against isolated data.
 The hidden legacy form is entered explicitly; new collection flow is in browser_batch.py.
 """
+from inventory.models.fake import FakeVisionModel
 import io
 import os
 from pathlib import Path
@@ -81,7 +82,7 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#search').fill('测试开发板')
         expect(page.locator('.item-card')).to_have_count(1)
         page.locator('.item-card').click()
-        app.config['RECOGNIZER']=lambda paths:dict(name='AI 测试候选',category='模块',model='AI-TEST',evidence='<script>仅为文字</script>',uses='实验',uncertainty='需核对丝印',confidence='low')
+        app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: dict(name='AI 测试候选',category='模块',model='AI-TEST',evidence='<script>仅为文字</script>',uses='实验',uncertainty='需核对丝印',confidence='low'))
         while app.run_photo_job():
             pass
         while app.run_recognition_job():

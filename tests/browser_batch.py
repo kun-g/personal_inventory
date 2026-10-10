@@ -1,6 +1,7 @@
 """Optional isolated browser regression for collection and the compact review queue.
 Run manually with a local Chromium; never points at personal inventory.
 """
+from inventory.models.fake import FakeVisionModel
 import os
 from pathlib import Path
 import sys
@@ -16,7 +17,7 @@ ROOT=Path(__file__).resolve().parents[1]
 CHROME='/Users/kun/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
 with tempfile.TemporaryDirectory() as temp:
     app=create_app(Path(temp)/'data',password='batch-test',testing=True)
-    app.config['GROUP_RECOGNIZER']=lambda paths,*args,**kwargs:[dict(name='新建议' if args else '读写器',model='',category='工具',notes='需核对',photo_indices=list(range(1,len(paths)+1)))]
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [dict(name='新建议' if '修改意见' in prompt else '读写器',model='',category='工具',notes='需核对',photo_indices=list(range(1,len(paths)+1)))])
     server=make_server('127.0.0.1',0,app,threaded=True)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     with sync_playwright() as pw:

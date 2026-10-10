@@ -1,4 +1,5 @@
 """F11: isolated catalogs, vision fallback, candidate consent and apply invariants."""
+from inventory.models.fake import FakeVisionModel
 import copy
 import json
 
@@ -90,7 +91,7 @@ def test_open_library_candidates_cache_and_confirmation(app, client, location, m
         calls.append(url)
         return ol_data()
     monkeypatch.setattr(book_lookup, 'fetch_json', fetch)
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: pytest.fail('OL success must stop fallback')
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: pytest.fail('OL success must stop fallback'))
     item = book(client, location)
     result = lookup(client, item).json
     assert result['status'] == 'ready'
@@ -134,7 +135,7 @@ def test_google_key_and_exact_edition_filter(app, client, location, monkeypatch)
         data['items'] += gb_data('9780306406157')['items']
         return data
     monkeypatch.setattr(book_lookup, 'fetch_json', fetch)
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: pytest.fail('Google success must stop fallback')
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: pytest.fail('Google success must stop fallback'))
     result = lookup(client, book(client, location)).json
     assert len(calls) == 2 and len(result['candidates']) == 1
     assert result['candidates'][0]['provider'] == 'Google Books'
@@ -142,7 +143,7 @@ def test_google_key_and_exact_edition_filter(app, client, location, monkeypatch)
     assert result['candidates'][0]['document']['parameters']['published_year']['value'] == '2019'
 
 
-def test_network_and_missing_key_fall_back_to_existing_cloud_vision(app, client, location, monkeypatch):
+def test_network_and_missing_key_fall_back_to_existing_cloud_vision(app, client, location, monkeypatch, fake_model):
     calls = []
     def fetch(url, *, headers=None):
         calls.append(url)
@@ -153,7 +154,7 @@ def test_network_and_missing_key_fall_back_to_existing_cloud_vision(app, client,
         assert 'title' in prompt and 'edition' in prompt and 'photo' in prompt
         assert '指令' in prompt
         return photo_doc()
-    monkeypatch.setattr('recognition.vision_json', vision)
+    fake_model.response = vision
     item = book(client, location)
     result = lookup(client, item, agent=True).json
     assert [a['status'] for a in result['attempts']] == ['network_error', 'missing_key', 'found']
@@ -182,7 +183,7 @@ def test_no_usable_result_is_explicit_and_never_writes_attributes(app, client, l
         if mode == 'invalid':
             return photo_doc(isbn=fact('9787111636152'))
         return {'capabilities': [], 'parameters': {}}
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = extractor
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: extractor(paths))
     result = lookup(client, item).json
     assert result['status'] == status and not result['candidates']
     assert result['attempts'][-1]['status'] == last
@@ -197,7 +198,7 @@ def test_photo_extraction_drops_unconfirmed_inventions(app, client, location, mo
     monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: {})
     doc = photo_doc(publisher=fact('猜测', confidence='inferred'), author=fact('伪确认', source='user', confidence='confirmed'))
     del doc['parameters']['isbn']
-    app.config['BOOK_ATTRIBUTE_EXTRACTOR'] = lambda *args: doc
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: doc)
     result = lookup(client, book(client, location)).json
     facts = result['candidates'][0]['document']['parameters']
     assert 'author' not in facts and 'publisher' not in facts
@@ -336,14 +337,17 @@ def test_mcp_query_confirm_lost_response_and_undo(app, client, location, monkeyp
         server = create_server(inventory)
         async def call(name, **arguments):
             reply = await server.call_tool(name, arguments)
+            if getattr(reply, 'isError', False):
+                return reply.structuredContent
             if isinstance(reply, tuple):
                 return reply[1]
             return json.loads(reply[0].text)
         found = await call('lookup_book_isbn', item_id=item['id'], isbn=ISBN)
         args = dict(item_id=item['id'], lookup_id=found['id'], candidate_index=0,
                     fields=['isbn', 'author'], reason='用户选择作者和 ISBN', request_key='confirm-book')
-        with pytest.raises(Exception, match='ReadTimeout'):
-            await call('apply_book_candidate', **args)
+        failed = await call('apply_book_candidate', **args)
+        assert failed['code'] == 'transport_unavailable' and failed['retry'] == 'wait'
+        assert 'ReadTimeout' in failed['error']
         saved = await call('apply_book_candidate', **args)
         assert saved['replayed'] is True
         assert saved['result']['document']['parameters']['author']['confidence'] == 'unverified'

@@ -1,4 +1,5 @@
 """Trusted regrouping/dismissal preserve provenance without trusting draft metadata."""
+from inventory.models.fake import FakeVisionModel
 import io
 import json
 
@@ -52,7 +53,9 @@ def test_regroup_lock_lineage_and_all_feedback_histories_survive(app,client,loca
     assert len(result['candidates'])==2
     assert all(r['quantity_locked'] and r['quantity'] is None and r['source_candidate_ids']==ids and len(r['feedback_history'])==2 for r in result['candidates'])
     # Later feedback may try to restore exact 1 but the server's lock wins.
-    app.config['GROUP_RECOGNIZER']=lambda *args,**kw:[{'name':'重新整理','photo_indices':[1], 'quantity':1,'precision':'exact','unit':'件'}]
+    while app.run_photo_job():
+        pass
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [{'name':'重新整理','photo_indices':[1], 'quantity':1,'precision':'exact','unit':'件'}])
     picked=result['candidates'][1]
     feedback=client.post(f'/api/batches/{batch["id"]}/feedback',headers=H,json={
         'version':result['version'],'candidate_ids':[picked['id']],'opinion':'核对','operation_id':uid()})

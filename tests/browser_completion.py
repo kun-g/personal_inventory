@@ -1,4 +1,5 @@
 """Completion entry and saved-photo reevaluation, using synthetic temporary data."""
+from inventory.models.fake import FakeVisionModel
 import io
 import os
 from pathlib import Path
@@ -32,9 +33,9 @@ with tempfile.TemporaryDirectory() as temp:
         if outcome == 'failed':
             raise ValueError('synthetic recognition failure')
         return dict(name='测试卫衣', category='衣物/上装', model='', evidence='', uses='', uncertainty='', confidence='medium',
-            photo_assessments=normalize_assessments([{'index': n, 'angles': ['front', 'label'], 'issues': [], 'showcase_ok': True}
-                for n in range(1, len(paths) + 1)], [p.name for p in paths]))
-    app.config['RECOGNIZER'] = recognizer
+            photo_assessments=[{'index': n, 'angles': ['front', 'label'], 'issues': [], 'showcase_ok': True}
+                for n in range(1, len(paths) + 1)])
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: recognizer(paths) if tokens == 2600 else {})
     image = io.BytesIO()
     Image.new('RGB', (80, 80), 'blue').save(image, 'PNG')
     server = make_server('127.0.0.1', 0, app, threaded=True)

@@ -61,6 +61,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
                       SESSION_COOKIE_SAMESITE='Strict', SESSION_COOKIE_SECURE=os.environ.get('INVENTORY_HTTPS') == '1',
                       DATA_DIR=data, PASSWORD_HASH=generate_password_hash(password),
                       NO_AUTH=os.environ.get('INVENTORY_NO_AUTH') == '1')
+    from inventory.context import Context
+    app.model_context = Context(None, data_dir=data)
     lock = threading.Lock()
     attempts = {}
 
@@ -112,7 +114,9 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
 
     @app.get('/api/meta')
     def meta():
-        return jsonify(schema_version=db().execute('PRAGMA user_version').fetchone()[0])
+        from inventory.models.errors import MESSAGES
+        return jsonify(schema_version=db().execute('PRAGMA user_version').fetchone()[0],
+                       model={'name': app.model_context.model.name, 'errors': MESSAGES})
 
     @app.get('/api/session')
     def get_session():

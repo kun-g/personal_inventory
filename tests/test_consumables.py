@@ -327,14 +327,15 @@ def test_mcp_actions_lost_response_and_new_key(app, client, location):
 
         async def invoke(name, **arguments):
             result = await server.call_tool(name, arguments)
-            return json.loads(result[0].text)
+            return result.structuredContent if getattr(result, 'isError', False) else json.loads(result[0].text)
 
         fields = dict(item_id=item['id'], action='record_remaining', quantity=0.2,
                       precision='estimate', unit='卷', reason='用户口述余量')
         with pytest.raises(Exception, match='request_key'):
             await invoke('update_consumable', **fields, request_key='')
-        with pytest.raises(Exception, match='库存 HTTP 请求失败'):
-            await invoke('update_consumable', **fields, request_key='count-1')
+        failed = await invoke('update_consumable', **fields, request_key='count-1')
+        assert failed['code'] == 'transport_unavailable' and failed['retry'] == 'wait'
+        assert '库存 HTTP 请求失败' in failed['error']
         retry = await invoke('update_consumable', **fields, request_key='count-1')
         assert retry['replayed'] and retry['result']['version'] == 2
         assert retry['result']['document']['parameters']['remaining_quantity']['source'] == 'record'

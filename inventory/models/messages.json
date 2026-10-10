@@ -1,0 +1,18 @@
+{
+  "not_configured": "缺少 INVENTORY_ANTHROPIC_API_KEY，请通过 1Password 注入密钥后重试。",
+  "invalid_url": "INVENTORY_ANTHROPIC_BASE_URL 无效：必须使用 https（本机调试地址可使用 http），且端口有效，不含用户信息、查询参数或片段。",
+  "truncated": "识别结果超过单次输出上限，已被截断。原照片已保留，请减少一次识别的照片或物品数量后重试，也可手动填写。",
+  "image_limit": "这批照片总量超过云端单次上限，请手动整理，或分成较小批次重新收集。",
+  "network": "云端识别连接失败或超时，请检查网络和 INVENTORY_ANTHROPIC_BASE_URL 后重试。",
+  "invalid_response": "云端识别响应格式无效，请稍后重试。",
+  "empty_response": "云端识别响应缺少有效文本，请稍后重试。",
+  "redirect": "云端识别地址发生重定向，已拒绝发送，请检查 INVENTORY_ANTHROPIC_BASE_URL。",
+  "certificate": "云端识别证书校验失败，请检查服务证书和 INVENTORY_ANTHROPIC_BASE_URL 后重试。",
+  "http": "云端识别请求失败（HTTP {status}），请检查应用专用地址、密钥或稍后重试。",
+  "unparseable": "云端模型未完成有效识别，请重试或手动填写。",
+  "invalid_output": "云端模型未完成有效识别，请重试或手动填写。",
+  "unknown": "云端模型未完成有效识别，请重试或手动填写。",
+  "preview": "原照片已保存，但预览生成失败。请先重试生成预览或补选照片，再识别。",
+  "timeout": "云端识别连接失败或超时，请检查网络和 INVENTORY_ANTHROPIC_BASE_URL 后重试。",
+  "book_invalid_output": "照片识别返回的属性格式无效，请重新识别或手动核对"
+}

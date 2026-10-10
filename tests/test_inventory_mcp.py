@@ -1,4 +1,5 @@
 """No model or real inventory: HTTP mocks plus real stdio against a temporary Flask server."""
+from inventory.models.fake import FakeVisionModel
 import base64
 from contextlib import asynccontextmanager
 import io
@@ -153,7 +154,7 @@ def test_location_tools_lost_response_and_undo(tmp_path, http_mode):
         server = create_server(client)
         async def invoke(tool, **arguments):
             result = await server.call_tool(tool, arguments)
-            return json.loads(result[0].text)
+            return result.structuredContent if getattr(result, 'isError', False) else json.loads(result[0].text)
         created = await invoke('create_location', name='测试柜', code='BOX')
         loc_id = created['result']['id']
         edited = await invoke('update_location', location_id=loc_id, changes={'name': '改名', 'code': 'NEW'}, reason='核对位置', request_key='edit-1')
@@ -165,8 +166,9 @@ def test_location_tools_lost_response_and_undo(tmp_path, http_mode):
         assert archived['result']['archived'] == 1
         restored = await invoke('revert_change', **archived['undo']['arguments'], reason='撤销归档', request_key='undo-archive-1')
         assert restored['result']['archived'] == 0
-        with pytest.raises(Exception, match='库存 HTTP 请求失败'):
-            await invoke('delete_location', location_id=loc_id, reason='清理空位置', request_key='delete-1')
+        failed = await invoke('delete_location', location_id=loc_id, reason='清理空位置', request_key='delete-1')
+        assert failed['code'] == 'transport_unavailable' and failed['retry'] == 'wait'
+        assert '库存 HTTP 请求失败' in failed['error']
         deleted = await invoke('delete_location', location_id=loc_id, reason='清理空位置', request_key='delete-1')
         assert deleted['replayed'] and deleted['result']['deleted']
         assert len(client.json('GET', '/api/locations')) == 2
@@ -444,10 +446,12 @@ async def call(session, tool_name, **arguments):
 def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
     monkeypatch.setenv('INVENTORY_NO_AUTH', '1' if no_auth else '0')
     app = create_app(tmp_path / 'data', testing=True)
-    app.config['GROUP_RECOGNIZER'] = lambda paths, *args, **kwargs: [dict(
-        name='测试开发板', model='', category='开发板与模块/开发板', notes='固定测试候选',
-        photo_indices=list(range(1, len(paths) + 1)))]
-    app.config['RECOGNIZER'] = lambda paths: {'name': '固定单件识别', 'category': '工具'}
+    def respond(paths, prompt, tokens):
+        if tokens == 2600:
+            return dict(name='固定单件识别', category='工具', model='', evidence='', uses='', uncertainty='', confidence='low')
+        return [dict(name='测试开发板', model='', category='开发板与模块/开发板', notes='固定测试候选',
+                     photo_indices=list(range(1, len(paths) + 1)))]
+    app.model_context.model = FakeVisionModel(respond)
     server = make_server('127.0.0.1', 0, app, threaded=True)
     assert server.server_port != 8765
     thread = threading.Thread(target=server.serve_forever, daemon=True)

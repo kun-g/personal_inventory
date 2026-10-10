@@ -1,5 +1,6 @@
 """One JSON error boundary for routes, framework errors and unexpected failures."""
 import sqlite3
+import traceback
 
 from flask import jsonify
 from werkzeug.exceptions import HTTPException
@@ -15,6 +16,15 @@ _HTTP_CODES = {
     )
 }
 _INTERNAL_MESSAGE = '服务暂时出错，请重试'
+
+
+def log_exception(logger, label, error):
+    # Walk frames directly: format_exception/extract_tb can include exception
+    # messages, source lines and locals. Only these three fields are permitted.
+    frames = [{'file': frame.f_code.co_filename, 'line': line,
+               'function': frame.f_code.co_name}
+              for frame, line in traceback.walk_tb(error.__traceback__)]
+    logger.error('%s (%s) frames=%s', label, type(error).__name__, frames)
 
 
 def install(app):
@@ -37,7 +47,7 @@ def install(app):
         code = _HTTP_CODES.get(status)
         message = error.description
         if status >= 500:
-            app.logger.error('HTTP request failed (%s)', type(error).__name__)
+            log_exception(app.logger, 'HTTP request failed', error)
             message = _INTERNAL_MESSAGE
         if code is not None:
             payload = DomainError(code, message).to_dict()
@@ -59,6 +69,5 @@ def install(app):
 
     @app.errorhandler(Exception)
     def unexpected_error(error):
-        # Exception text, tracebacks and request data can contain paths or secrets.
-        app.logger.error('Unhandled request exception (%s)', type(error).__name__)
+        log_exception(app.logger, 'Unhandled request exception', error)
         return jsonify(DomainError('internal', _INTERNAL_MESSAGE).to_dict()), 500
