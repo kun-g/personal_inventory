@@ -38,7 +38,7 @@ function undoHarness(){
   store:async(_table,_mode,run)=>run({get:key=>drafts.get(key),put:(v,k)=>drafts.set(k,v),delete:key=>drafts.delete(key)}),
   api:async(url,options)=>{
    calls.push({url,body:options?.body});
-   if(url.includes('/api/agent/operations/')){if(receipt)return receipt;throw Object.assign(new Error('missing'),{status:404});}
+   if(url.startsWith('/api/operations/')){if(receipt)return receipt;throw Object.assign(new Error('missing'),{status:404});}
    if(options){if(fail)throw new Error('connection lost');receipt={ok:true};return receipt;}
    return {batch_id:'batch',version};
   },refresh:async()=>{},loadBatchList:async()=>{},batchMessage:m=>messages.push(m)});
@@ -58,6 +58,7 @@ test('undo network retry reads fresh version instead of persisted stale version'
 test('undo lost response uses persisted operation receipt without a second write',async()=>{
  const h=undoHarness();h.drafts.set('candidate-merge-undo:merge',{id:'committed',version:1});
  h.setReceipt({ok:true});h.setVersion(9);await h.context.undoCandidateMerge('merge');
+ assert.equal(h.calls[0].url,'/api/operations/committed');
  assert.equal(h.calls.filter(c=>c.body).length,0);assert.equal(h.drafts.size,0);
  assert.match(h.messages.at(-1),/已撤销/);
 });

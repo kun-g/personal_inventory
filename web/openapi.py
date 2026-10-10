@@ -55,7 +55,8 @@ def generate():
                                'description': 'Existing same-origin mutation guard (also sent by MCP).'})
         parameters.append({'name': 'X-Inventory-Actor', 'in': 'header', 'required': False,
                            'schema': {'type': 'string'},
-                           'description': 'mcp selects MCP audit and command semantics; absent or other values select web. '
+                           'description': 'After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; '
+                                          'absent or other values select web. '
                                           'Deprecated agent aliases always select mcp. This is not authentication.'})
         responses = {
             str(status): {
@@ -103,6 +104,7 @@ def generate():
                 'anyOf': [ref(op.request), ref(op.mcp_request)]}
             operation['x-inventory-request-by-actor'] = {'web': ref(op.request), 'mcp': ref(op.mcp_request)}
             operation['description'] = ('One handler with compatible command shapes: X-Inventory-Actor: mcp '
+                                        '(after trimming whitespace and lowercasing) '
                                         'selects the MCP request schema and historical receipt semantics; otherwise web. '
                                         'MCP requires operation_id and reason.')
             if op.name == 'request_recognition':

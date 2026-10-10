@@ -74,7 +74,8 @@ def validate_exchange(request, response, *, injected_errors=False, validate_erro
 
 def validate_request(op, request, label):
     definition = document()['paths'][openapi_path(op.path)][op.method.lower()]
-    model = op.mcp_request if op.mcp_request and request.headers.get('X-Inventory-Actor') == 'mcp' else op.request
+    actor = request.headers.get('X-Inventory-Actor', '').strip().lower()
+    model = op.mcp_request if op.mcp_request and actor == 'mcp' else op.request
     if model is not IgnoredBody:
         if op.request_media == 'multipart/form-data':
             payload = {**request.form.to_dict(), **{key: value.filename for key, value in request.files.items()}}

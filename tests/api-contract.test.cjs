@@ -23,3 +23,13 @@ test('contract check rejects missing endpoints, wrong methods and unsupported dy
   api('/api/locations/'+location.id+suffix,{method});
  } saveLocation(action,'');`), /Expected a literal/);
 });
+
+test('contract check rejects deprecated agent aliases even when present in OpenAPI', () => {
+ for (const source of ["api('/api/agent/operations/'+id)",
+  "api(`/api/agent/items/${id}`,{method:'PUT'})",
+  "api.raw('/api/'+'agent/operations/'+id+'?reveal=1')",
+  "api.upload('/api/agent/photos',form,onProgress)",
+  '<img src="/api/agent/locations/${id}/qr">']) {
+  assert.throws(() => validate(endpoints(source), contract), /Deprecated frontend alias/);
+ }
+});

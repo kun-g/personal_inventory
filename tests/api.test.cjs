@@ -2,6 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const {webcrypto} = require('node:crypto');
 
 function setup(fetch) {
  const context = vm.createContext({fetch, Headers, FormData, AbortSignal});
@@ -59,6 +60,47 @@ test('all 401s return to login before parsing, including background requests; lo
  assert.equal(s.logins(), 1); assert.deepEqual(s.connections, []);
  await assert.rejects(s.api('/api/login', {method:'POST', body:{password:'wrong'}}));
  assert.equal(s.logins(), 1);
+});
+
+test('app suspends every open dialog before login without discard handlers, then restores it', async () => {
+ const s = setup(async () => new Response('not json', {status:401}));
+ const events = [], pendingCloses = [];
+ const dialogs = [0, 1].map(id => ({open:true,
+  addEventListener(type,listener,options) {
+   assert.equal(type,'close');assert.ok(options.capture && options.once);
+   this.suspendClose=listener;
+  },
+  close() {
+   this.open=false;events.push(id);
+   const listener=this.suspendClose;delete this.suspendClose;
+   pendingCloses.push(()=>{
+    let stopped=false;listener?.({stopImmediatePropagation:()=>stopped=true});
+    if(!stopped)events.push('discard');
+   });
+  },
+  showModal(){this.open=true;events.push('resume '+id);},
+ }));
+ Object.assign(s.context, {crypto:webcrypto, document:{querySelectorAll:selector => {
+  assert.equal(selector, 'dialog[open]'); return dialogs.filter(dialog => dialog.open);
+ },getElementById:()=>({classList:{add(){},remove(){}}})}, showLogin:() => {
+  assert.ok(dialogs.every(dialog => !dialog.open)); events.push('login');
+ }});
+ // Execute the real app hook without its startup or DOM event wiring.
+ vm.runInContext(fs.readFileSync('static/app.js', 'utf8').split('async function refresh()')[0], s.context);
+ await assert.rejects(s.api('/api/items', {background:true}));
+ assert.deepEqual(events, [0, 1, 'login']);
+ await assert.rejects(s.api('/api/items', {background:true}));
+ assert.deepEqual(events, [0, 1, 'login', 'login']);
+ await assert.rejects(s.api('/api/login', {method:'POST', background:true, body:{password:'wrong'}}));
+ assert.deepEqual(events, [0, 1, 'login', 'login']);
+ assert.equal(s.context.resumeDialogsAfterLogin(),true);
+ assert.deepEqual(events.slice(-2),['resume 0','resume 1']);
+ // A delayed suspension close must not discard state after successful login.
+ pendingCloses.splice(0).forEach(close=>close());
+ assert.ok(!events.includes('discard'));
+ assert.equal(s.context.resumeDialogsAfterLogin(),false);
+ dialogs[0].close();pendingCloses.splice(0).forEach(close=>close());
+ assert.equal(events.at(-1),'discard');
 });
 
 test('background failures do not change connection state; network failures never replay writes', async () => {

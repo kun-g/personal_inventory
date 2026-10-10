@@ -14,6 +14,10 @@ from inventory.errors import DomainError
 from inventory_mcp import InventoryClient, InventoryError, create_server
 from test_app import H, app, client, location, payload, uid
 
+PRIVATE_PATH = '__inventory_error_path_79_a8d7e2__/inventory.sqlite3'
+PRIVATE_SECRET = '__inventory_error_secret_79_b9e8f3__'
+PRIVATE_MESSAGE = f'{PRIVATE_PATH} {PRIVATE_SECRET}'
+
 
 def assert_error(response, status, code, message, retry='never', details=None):
     assert response.status_code == status
@@ -113,18 +117,18 @@ def test_method_and_range_protocol_headers_survive(client):
 
 def test_integrity_conflict_is_structured_and_private(app, client, monkeypatch, caplog):
     def fail():
-        raise sqlite3.IntegrityError('/private/inventory.sqlite3 secret-key')
+        raise sqlite3.IntegrityError(PRIVATE_MESSAGE)
     monkeypatch.setitem(app.view_functions, 'categories', fail)
     assert_error(client.get('/api/categories'), 409, 'integrity_conflict', '记录冲突，请刷新后重试', 'refresh')
-    assert 'secret-key' not in caplog.text
+    assert PRIVATE_PATH not in caplog.text and PRIVATE_SECRET not in caplog.text
 
 
 @pytest.mark.parametrize('testing', [False, True])
 @pytest.mark.parametrize('error', [
-    RuntimeError('/private/inventory.sqlite3 secret-key'),
-    sqlite3.OperationalError('/private/inventory.sqlite3 secret-key'),
-    InternalServerError('/private/inventory.sqlite3 secret-key'),
-    DomainError('internal', '/private/inventory.sqlite3 secret-key', details={'secret': 'secret-key'}),
+    RuntimeError(PRIVATE_MESSAGE),
+    sqlite3.OperationalError(PRIVATE_MESSAGE),
+    InternalServerError(PRIVATE_MESSAGE),
+    DomainError('internal', PRIVATE_MESSAGE, details={'secret': PRIVATE_SECRET}),
 ])
 def test_500_is_json_and_does_not_disclose_exception(app, client, monkeypatch, caplog, testing, error):
     app.config['TESTING'] = testing
@@ -134,7 +138,7 @@ def test_500_is_json_and_does_not_disclose_exception(app, client, monkeypatch, c
     response = client.get('/api/categories')
     assert_error(response, 500, 'internal', '服务暂时出错，请重试', 'same')
     assert type(error).__name__ in caplog.text
-    assert '/private' not in caplog.text and 'secret-key' not in caplog.text
+    assert PRIVATE_PATH not in caplog.text and PRIVATE_SECRET not in caplog.text
     assert response.headers['X-Content-Type-Options'] == 'nosniff'
 
 
@@ -211,7 +215,7 @@ def test_mcp_still_handles_legacy_or_non_json_errors(body):
 def test_mcp_preserves_real_backend_500_without_private_data(app, tmp_path, monkeypatch):
     monkeypatch.setitem(app.config, 'NO_AUTH', True)
     def fail():
-        raise RuntimeError('/private/inventory.sqlite3 secret-key')
+        raise RuntimeError(PRIVATE_MESSAGE)
     monkeypatch.setitem(app.view_functions, 'locations', fail)
     client = InventoryClient('http://inventory.test', tmp_path, httpx.WSGITransport(app))
     async def workflow():

@@ -27,7 +27,7 @@ def actor():
     if not has_request_context():
         return 'worker'
     return getattr(g, 'inventory_actor', None) or (
-        'mcp' if request.headers.get(ACTOR_HEADER) == 'mcp' else 'web')
+        'mcp' if request.headers.get(ACTOR_HEADER, '').strip().lower() == 'mcp' else 'web')
 
 
 def context():

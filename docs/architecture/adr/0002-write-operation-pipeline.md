@@ -55,9 +55,11 @@ def update_item(ctx, cmd): ...
 
 ### actor 的审计语义（写管线迁移补充）
 
-actor 是**审计标签，不是安全边界**。当前是单用户应用，网页和 MCP 共用登录会话及同源校验；已登录的用户可以选择任一入口。第 11 步（#74）后，HTTP 通过 `X-Inventory-Actor: mcp` 声明 MCP；未提供或值不是 `mcp` 时为 `web`，不会接受 `cli` / `worker` 身份。本地维护命令和后台任务分别使用 `cli`、`worker`。浏览器保持既有的 `X-Inventory-Client: web` 同源写入标记，MCP 同时发送该标记和 actor 头。actor 不能证明请求来自独立的 agent 身份。
+actor 是**审计标签，不是安全边界**。当前是单用户应用，网页和 MCP 共用登录会话及同源校验；已登录的用户可以选择任一入口。第 11 步（#74）后，HTTP 通过 `X-Inventory-Actor: mcp` 声明 MCP；请求头值先去首尾空白并转小写（#79），未提供或归一化后不是 `mcp` 时为 `web`，不会接受 `cli` / `worker` 身份。本地维护命令和后台任务分别使用 `cli`、`worker`。浏览器保持既有的 `X-Inventory-Client: web` 同源写入标记，MCP 同时发送该标记和 actor 头。actor 不能证明请求来自独立的 agent 身份。
 
 MCP 与视频批次调用普通端点。四种历史命令（创建物品、收批次、选择候选入库、识别）在同一处理函数内按 actor 选择原请求与回执语义；kind、哈希和重放状态保持兼容。`/api/agent/*` 保留一个版本作为 deprecated 转发，固定 `mcp` actor，优先于客户端自报头；`operation_http.context()` 不再检查路径。操作回执可从 `/api/operations/<operation_id>` 查询，旧查询别名保留。迁移期的 `[agent] ` 原因前缀仍由 `actor=mcp` 添加。
+
+回执匹配不区分 actor，命中后在当前命令的领域校验前返回历史结果，因此回执只用于幂等恢复，不能当作授权依据。
 
 属性不能自标 user/confirmed 等规则仍仅针对 MCP actor；默认打码与显式 reveal 的既有语义保留。MCP 两种传输的共享 HTTP 客户端固定发送 mcp，工具输入或单次请求头不能改成 web，旧别名也不能用头降级。直接持有库存会话的 HTTP 调用者仍能对普通端点省略/改写 actor 头来自称浏览器：迁移前的同一调用者可以把 `/api/agent/*` 换成普通路径实现同样绕过，原本就没有身份隔离。根据 actor 判断某类记录能否撤销属于业务约定，并不提供网页与 MCP 之间的权限隔离。如果以后需要不同权限，应另外引入 agent 令牌及独立授权检查，不能把入口路径、actor 字段或原因前缀当作认证凭证。
 
