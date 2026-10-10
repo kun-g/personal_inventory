@@ -1,3 +1,4 @@
 -r requirements.in
 pytest>=8,<10
 playwright>=1.50,<2
+jsonschema>=4.26,<5

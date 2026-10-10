@@ -323,6 +323,11 @@ def test_domains_only_import_other_domain_public_service_api():
                 continue
             parts = module.split('.')
             if len(parts) > 1 and parts[0] == 'inventory' and parts[1] in DOMAINS and parts[1] != own:
+                # Declarative wire models may compose another domain's public
+                # schema; executable services still use only public service APIs.
+                if (path.name == 'schema.py' and parts[2:] == ['schema']
+                        and all(not name.name.startswith('_') for name in names)):
+                    continue
                 if parts[2:] != ['service'] or any(name.name.startswith('_') for name in names):
                     violations.append((str(path.relative_to(ROOT)), module))
     assert violations == []

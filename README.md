@@ -281,7 +281,7 @@ URL 下载使用独立 HTTP 会话，不携带库存 cookie。下载仅允许公
 
 本机输入只接受普通文件，拒绝设备、FIFO 与目录。`INVENTORY_PHOTO_DIRS` 可放在进程环境或 checkout 的 `.inventory.env`（环境优先），用系统路径分隔符分隔允许目录（macOS/Linux 为 `:`），例如 `/Users/me/Photos:/Users/me/Scans`；相对目录锚定注册 checkout，符号链接按最终目标判断。stdio 未设置时允许读取任意位置的普通文件，设置为空则禁用本机文件；HTTP 未设置或设为空均禁用，白名单检查发生在文件读取与摘要计算之前。base64 支持空白和 MIME 折行；是否带 data URL 前缀或换行不影响同一内容的重放。两个照片写工具从内容摘要、回执查询到全部上传和最终写入，共用 50 秒总时限；超时后可用相同参数重试。
 
-`create_item.fields`、`update_item.changes` 和 `commit_candidates.changes[候选id]` 支持[需求文档第 9 节](docs/requirements.md#9-api-速查)的物品字段。直接 `create_item` 时数量默认 `quantity=null, precision=unknown`；自动整理候选遵循下方说明数量规则，身份默认 `identity=pending`；明确核实后才可传 `identity_verified=true` 并将身份设为 `confirmed`。分类规则、分类表、领域术语分别以 `inventory://classification`、`inventory://taxonomy`、`inventory://context` 提供。用户可授权 agent 直接核对入库，是否逐次确认交给客户端。
+`create_item.fields`、`update_item.changes` 和 `commit_candidates.changes[候选id]` 支持[需求文档第 9 节](docs/requirements.md#9-api-契约)的物品字段。直接 `create_item` 时数量默认 `quantity=null, precision=unknown`；自动整理候选遵循下方说明数量规则，身份默认 `identity=pending`；明确核实后才可传 `identity_verified=true` 并将身份设为 `confirmed`。分类规则、分类表、领域术语分别以 `inventory://classification`、`inventory://taxonomy`、`inventory://context` 提供。用户可授权 agent 直接核对入库，是否逐次确认交给客户端。
 
 `collect_photos` 支持 `note`（整批说明）与 `photo_notes`。单张说明的键可以是 `photos` 输入数组从 1 开始的字符串序号，例如 `{"1":"正面","2":"包装标签"}`，也可以是本批已知的 photo_id。上传后按输入顺序映射为实际照片 id，再去重保存；同一照片的多个键给出不同说明时会报错，避免丢失原文。`submitted_notes` 保留调用方原始键和文字，`result.note` / `result.photo_notes` 是后端保存的说明。
 

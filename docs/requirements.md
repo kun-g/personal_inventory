@@ -188,69 +188,13 @@ AI 识别：可手动触发 `POST /api/items/<id>/recognition`，轮询 GET 获�
 
 错误信息优先使用后端返回的中文 message。所有提示不能被弹层遮挡。
 
-## 9. API 速查
+## 9. API 契约
 
-全部 JSON，写操作需同源。错误响应带中文描述。
+HTTP API 以 [OpenAPI 3.1 契约](api/openapi.json) 为可校验基线，覆盖当前全部 `/api/*` 操作及 `/photos/<name>` 文件服务的请求、响应、查询参数、认证、错误信封和错误码。登录后也可读取 `GET /api/openapi.json`；它提供仓库中的同一份文件。前端分支以该契约为准，不再维护另一张手写接口表。
 
-库存 HTTP 错误统一为 `{error, code, retry, details}`，`details` 无补充信息时为 `{}`。原有 `error` 文案、HTTP 状态码和兼容字段（如 `version`、`batch_id`）保留，前端继续读取 `error`。`retry` 为 `never`（停止）、`refresh`（重读后决定）、`wait`（等待后原样重试）或 `same`（同一幂等编号原样重试一次）；领域错误码见 `inventory/errors.py`，少见框架状态使用 `http_<状态码>`。未预期异常返回 HTTP 500、`code: internal` 和固定文案，不包含异常原文、堆栈、路径或密钥。MCP 工具失败保持 `isError: true`，在 JSON 文本及 `structuredContent` 中透传这些字段，并附 `status` 表示后端 HTTP 状态。
+契约由各领域 `inventory/*/schema.py`、应用级 `web/schema.py` 和 `web/contracts.py` 登记表生成。更新方式、兼容边界和测试说明见 [API 契约维护](api/README.md)。第一版只描述现有行为，不替换生产校验，不改变数据库。
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | /api/session | `{authenticated, no_auth}` |
-| POST | /api/login | `{password}` |
-| POST | /api/logout | |
-| GET | /api/categories | `[{name, children}]`，完整一级名称及其二级名称数组 |
-| GET | /api/locations | 位置列表，含 `count` 和 `parent_id` |
-| POST | /api/locations | `{id, name, code, parent_id?}`，id 由客户端生成 |
-| PATCH | /api/locations/:id | `{name}` |
-| GET | /api/locations/:id/qr | 二维码 PNG |
-| POST | /api/photos | multipart 字段 `photo`，返回 `{id, original}`；id 形如 `<sha256>.preview.jpg` |
-| GET | /api/photos/status | `[{id, status, error}]`，status 为 queued、running、ready、failed |
-| POST | /api/photos/:id/retry | 重试生成预览 |
-| GET | /photos/:id | 预览图；未就绪时返回占位 SVG |
-| GET | /api/items | 全部物品 |
-| POST | /api/items | 新建，需 `id`、`operation_id`、至少一张照片 |
-| PUT | /api/items/:id | 编辑，需 `version`、`operation_id`、`reason` |
-| GET | /api/items/:id/history | 变更历史 |
-| POST/GET | /api/items/:id/recognition | 触发 / 查询单件识别 |
-| GET | /api/batches | 全部批次，含 `candidates`、`existing_links`、`feedback` |
-| GET | /api/batches/:id | 单个批次 |
-| POST | /api/batches | `{id, photos[1..20], location_id, source_item_id?, note?, photo_notes?}`；`note` 为字符串，`photo_notes` 为 `{照片id: 说明}` |
-| POST | /api/batches/:id/manual | 停止 AI，转手动整理 |
-| PUT | /api/batches/:id | 保存草稿，`{version, candidates}` |
-| POST | /api/batches/:id/commit | 入库选中项，`{version, candidates, operation_id}` |
-| POST | /api/batches/:id/feedback | `{version, candidate_ids, opinion, operation_id}` |
-
-物品字段：`name`、`location_id`、`quantity`、`precision`（exact / estimate / unknown）、`unit`、`category`、`model`、`condition`（untested / usable / broken / disposed / incoming）、`identity`（pending / confirmed）、`notes`、`photos`（预览 id 数组，最多 8）。precision 为 unknown 时 quantity 必须为 null。
-
-候选字段在物品字段基础上增加 `id`、`selected`、`saved`、`feedback_history`。
-
-MCP M1 增量接口（沿用登录与同源校验，原接口行为不变）：
-
-POST/PUT 命中持久操作回执时附加响应头 `X-Inventory-Replayed: true`，JSON 和状态码保持原样；MCP 据此标记并发重叠的重放结果。
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | /api/agent/operations/:operation_id | 返回 `{kind, result}` 写入回执；不存在返回 404，供丢失响应后的幂等重试 |
-| POST | /api/agent/items | 与新建物品相同字段，额外必填 `reason`；history 原因加 `[agent]` |
-| POST | /api/agent/batches | `{id, photos[1..20], location_id, operation_id, reason, note?, photo_notes?}`；沿用原批次去重行为，批次与操作回执原子提交，即使复用其他批次 id 也可按 operation_id 恢复；不写物品 history |
-| POST | /api/agent/batches/:id/commit | `{version, candidate_ids, changes?, operation_id, reason}`；changes 按候选 id 提供字段修改，仅提交现有未入库候选，保留其他候选与反馈；原子入库并记录 `[agent]` history |
-| POST | /api/agent/items/:id/recognition | `{operation_id, reason}`；复用现有排队、运行或完成识别任务，保存操作回执；重放是原快照，当前任务用 GET recognition 查询，不写物品 history |
-| POST | /api/items/:id/revert | `{version, history_id, operation_id, reason}`；恢复同一物品目标历史的 before 字段快照，版本递增并新增 history；agent 新建记录的 before 为空时仅标记 disposed |
-
-按分类的物品属性（#32、#21）新增下列接口。无筛选的 `GET /api/items` 与 `PUT /api/items/:id` 的字段不变。语义见 [features/attributes.md](features/attributes.md)。
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | /api/attribute-schemas | 按分类展开后的属性模式 |
-| GET | /api/items/:id/attributes | 属性文档、独立 version、历史和缺口；标了 mask 的参数，值和证据默认只留末 4 位，`reveal=1` 才返回原文 |
-| GET | /api/attributes/search | `capability`、`category`、成对的 `parameter` 与 `value`；至少给一个条件 |
-| GET | /api/items | 可选 `capability`、成对的 `parameter` 与 `value`、精确 `category`；不带这些参数时仍是原来的数组 |
-| PUT | /api/items/:id/attributes | `{version, operation_id, reason, document}`；用户整份替换，原因不加 `[agent]` |
-| PUT | /api/agent/items/:id/attributes | 同上，原因带 `[agent]`；代理不能新增或改写 `user` / `confirmed`，未改的可以保留。回执里的打码字段是打码值 |
-| POST | /api/agent/items/:id/attributes/revert | `{version, history_id, operation_id, reason}`；恢复属性历史的 before，不修改物品字段，不按当前分类重验 |
-
-MCP `collect_photos` 支持可选 `note` 和 `photo_notes`，在 `submitted_notes` 保留原始键与文字。单张说明的键接受 `photos` 输入数组从 1 开始的字符串序号或本批已知 photo_id；上传后映射到实际照片 id，operation_id 仍使用调用方原始参数。重复照片的说明必须一致。两种建批入口共用说明校验、持久化和冲突规则，说明作为数据用于识别，数量遵循第 7.2 节的 #20 约定。
+`/api/agent/*` 自动别名用 `x-inventory-alias-of` 指向普通操作；少数请求或回放语义不同的既有 agent 入口用 `x-inventory-agent-variant-of` 标注。它们继续沿用现有认证、actor 与回执规则，第 11 步再合并。
 
 ## 10. 分支实验规则
 

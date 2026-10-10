@@ -118,6 +118,10 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
         return jsonify(schema_version=db().execute('PRAGMA user_version').fetchone()[0],
                        model={'name': app.model_context.model.name, 'errors': MESSAGES})
 
+    @app.get('/api/openapi.json')
+    def openapi():
+        return app.response_class((ROOT / 'docs/api/openapi.json').read_bytes(), mimetype='application/json')
+
     @app.get('/api/session')
     def get_session():
         return jsonify(authenticated=app.config['NO_AUTH'] or bool(session.get('authenticated')), no_auth=app.config['NO_AUTH'])
