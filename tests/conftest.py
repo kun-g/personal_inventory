@@ -8,6 +8,46 @@ from inventory.models import anthropic as recognition
 from inventory.models.fake import FakeVisionModel
 from inventory.context import Context
 import book_lookup
+from collections import Counter
+
+_contract_exchanges = Counter()
+
+
+@pytest.fixture(autouse=True)
+def api_contract(monkeypatch):
+    """Check every actual API exchange without installing production validation.
+
+    process_response also sees MCP tests using WSGITransport or a temporary HTTP
+    server. Collect violations and fail teardown so an assertion cannot be caught
+    by the application's 500 boundary and disguised as a valid error response.
+    """
+    from flask import Flask, request
+    from contract.validation import validate_exchange
+    original = Flask.process_response
+    failures = []
+    options = {'injected_errors': False}
+
+    def checked(app, response):
+        response = original(app, response)
+        try:
+            result = validate_exchange(request, response, **options)
+            if result:
+                _contract_exchanges[result] += 1
+        except Exception as error:
+            failures.append(f'{request.method} {request.path}: {error}')
+        return response
+
+    monkeypatch.setattr(Flask, 'process_response', checked)
+    yield options
+    assert not failures, '\n\n'.join(failures)
+
+
+def pytest_terminal_summary(terminalreporter):
+    if _contract_exchanges:
+        successes = {name for kind, name in _contract_exchanges if kind == 'success'}
+        terminalreporter.write_line(
+            f'API contract: {sum(_contract_exchanges.values())} exchanges checked, '
+            f'{len(successes)} operations with successful response samples')
 
 
 @pytest.fixture(autouse=True)

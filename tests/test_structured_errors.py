@@ -139,7 +139,10 @@ def test_500_is_json_and_does_not_disclose_exception(app, client, monkeypatch, c
 
 
 @pytest.mark.parametrize('status', sorted(default_exceptions))
-def test_all_framework_exceptions_have_json_envelopes(app, client, monkeypatch, status):
+def test_all_framework_exceptions_have_json_envelopes(app, client, monkeypatch, status, api_contract):
+    # Replacing the route exercises the shared error boundary, not categories'
+    # possible domain errors. The contract hook still checks every envelope.
+    api_contract['injected_errors'] = True
     def fail():
         raise default_exceptions[status]()
     monkeypatch.setitem(app.view_functions, 'categories', fail)
@@ -160,7 +163,8 @@ def test_all_framework_exceptions_have_json_envelopes(app, client, monkeypatch, 
     ('audit_stale', '巡检已过期', {'current': 2}, {'current': 2}),
     ('idle_not_candidate', '不再是候选', {'item_id': 'item'}, {'item_id': 'item'}),
 ])
-def test_domain_details_and_legacy_top_level_fields(app, client, monkeypatch, code, message, details, legacy):
+def test_domain_details_and_legacy_top_level_fields(app, client, monkeypatch, code, message, details, legacy, api_contract):
+    api_contract['injected_errors'] = True
     error = DomainError(code, message, details=details)
     def fail():
         raise error
