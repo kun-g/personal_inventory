@@ -61,6 +61,18 @@ test('removeLivePhoto puts the still back when the draft save fails', async () =
  assert.deepEqual(names(page.saved.at(-1)), ['still-0-live.jpg', 'still-1-live.jpg']);
 });
 
+test('two stills started together cannot pass the batch limit', async () => {
+ const page = harness(2);
+ const hint = {name: '笔', model_visible: false, missing_evidence: '', action: '正面', degraded: '', capture_suggested: false};
+ await page.context.rememberLiveStill(hint);
+ await Promise.all([
+  page.context.rememberLiveStill({...hint, name: '夹子'}),
+  page.context.rememberLiveStill({...hint, name: '新的'}),
+ ]);
+ assert.equal(page.saved.at(-1).length, 2);
+ assert.equal(page.saved.length, 2);
+});
+
 test('manual and auto stills stop at the batch limit, and wording does not recapture', async () => {
  const page = harness(2);
  const hint = {name: '笔', model_visible: false, missing_evidence: '', action: '正面', degraded: '', capture_suggested: true};

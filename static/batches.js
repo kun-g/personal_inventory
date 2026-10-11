@@ -191,6 +191,7 @@ async function stageLivePhotos(photos, locationId){
  await restoreBatchUpload();
  if(batchBusy) throw new Error('正在保存上一批，请稍后再拍');
  if(liveDraftBlocked()) throw new Error('收集页还有未提交的照片，请先保存或清空后再边拍边录');
+ const previousPhotos=batchUpload.photos, previousLocation=batchUpload.location_id;
  batchUpload.photos=photos;
  if(locationId){
   batchUpload.location_id=locationId;
@@ -198,7 +199,17 @@ async function stageLivePhotos(photos, locationId){
   $('batch-location').value=locationId;
   if(typeof enhanceLocationSelect==='function') enhanceLocationSelect('batch-location');
  }
- await persistBatchUpload();
+ try{await persistBatchUpload();}
+ catch(error){
+  batchUpload.photos=previousPhotos;
+  batchUpload.location_id=previousLocation;
+  if(locationId){
+   $('batch-location').innerHTML=locationOptions('选择统一位置',{activeOnly:true,selected:previousLocation});
+   $('batch-location').value=previousLocation||'';
+   if(typeof enhanceLocationSelect==='function') enhanceLocationSelect('batch-location');
+  }
+  throw error;
+ }
  renderBatchPhotos();
 }
 async function finishLiveBatch({note, locationId}){

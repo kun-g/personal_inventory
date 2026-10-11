@@ -66,6 +66,11 @@ async function rememberLiveStill(hint) {
  const blob = await grabLiveFrame(null, 0.92);
  if (!blob) return;
  const photo = await snapshotBatchPhoto(new File([blob], 'live.jpg', {type: 'image/jpeg'}));
+ if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
+  $('live-status').textContent = LiveLogic.FULL_BATCH;
+  $('live-shutter').disabled = true;
+  return;
+ }
  const key = LiveLogic.groupKey(hint);
  photo.source = 'live';
  photo.liveGroup = key;
