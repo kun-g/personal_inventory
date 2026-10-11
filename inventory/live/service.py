@@ -9,7 +9,6 @@ from inventory.errors import DomainError
 from inventory.items.service import find_similar_items
 from inventory.live.prompt import MAX_TOKENS, PROMPT
 from inventory.models.errors import ModelError
-from inventory.models.vision import parse_json_text
 
 MAX_HINT_BYTES = 512 * 1024
 MAX_HINT_EDGE = 640
@@ -109,6 +108,25 @@ def _ask(model, image, timeout):
     return outcome.get('text'), None
 
 
+def _json_object(text):
+    """Read one JSON object from a live hint, including a lead-in or a fence."""
+    if not isinstance(text, str):
+        raise TypeError
+    source = text
+    opening = text.find('```')
+    if opening >= 0:
+        body = text[opening + 3:]
+        closing = body.rfind('```')
+        if closing >= 0:
+            body = body[:closing]
+        source = body
+    start = source.find('{')
+    if start < 0:
+        raise json.JSONDecodeError('no object', source, 0)
+    value, _end = json.JSONDecoder().raw_decode(source, start)
+    return value
+
+
 def _normalize(payload, conn):
     if not isinstance(payload, dict):
         return _degraded('unparseable')
@@ -136,7 +154,7 @@ def describe(conn, data, *, model, timeout):
     if problem is not None:
         return _degraded(problem)
     try:
-        payload = parse_json_text(text or '')
+        payload = _json_object(text or '')
     except (json.JSONDecodeError, TypeError, AttributeError):
         return _degraded('unparseable')
     return _normalize(payload, conn)

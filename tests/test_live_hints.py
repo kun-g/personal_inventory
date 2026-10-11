@@ -65,6 +65,40 @@ def test_live_prompt_keeps_overlay_copy_short():
     assert '不超过12字' in PROMPT
     assert '不超过15字' in PROMPT
     assert '翻过来拍铭牌' in PROMPT
+    assert '只输出一个 JSON 对象，不要任何说明或代码块。' in PROMPT
+
+
+def test_live_hint_accepts_a_lead_in_and_rejects_text_without_json(app):
+    obj = {
+        'name': 'Coleman白色户外箱',
+        'model': '',
+        'model_visible': False,
+        'missing_evidence': '缺型号铭牌或标签',
+        'action': '拍箱体侧面铭牌',
+        'capture_suggested': False,
+    }
+    body = json.dumps(obj, ensure_ascii=False)
+    lead = '画面中央最主要的物品是一个白色大型箱体……无法确认具体型号。'
+    cases = [
+        (lead + '  ```json ' + body + ' ```', obj),
+        (lead + ' ' + body, obj),
+        (json.dumps(HINT, ensure_ascii=False), HINT),
+        ('这一帧看不清，没有结构化结果', None),
+    ]
+    with app.app_context():
+        for text, expected in cases:
+            result = describe(app.db(), jpeg(), model=FakeVisionModel(text), timeout=2)
+            if expected is None:
+                assert result['degraded'] == 'unparseable'
+                assert result['name'] == ''
+                assert result['action'] == LIVE_ACTIONS['unparseable']
+                assert result['capture_suggested'] is False
+            else:
+                assert result['degraded'] == ''
+                assert result['name'] == expected['name']
+                assert result['missing_evidence'] == expected['missing_evidence']
+                assert result['action'] == expected['action']
+                assert result['capture_suggested'] is expected['capture_suggested']
 
 
 def test_live_model_is_independent_of_recognition(monkeypatch, tmp_path):
