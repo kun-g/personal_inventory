@@ -77,12 +77,49 @@ const LiveLogic = (() => {
  const RETAKE_LIMIT = 3;
  const CONTEXT_LIMIT = 400;
  const MEMORY_SEEN_LIMIT = 8;
+ const AUTO_SHOT_LIMIT = 3;
  function cleanField(value, limit) {
   const clean = text(value).replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
   return limit && clean.length > limit ? clean.slice(0, limit) : clean;
  }
  function emptyMemory() {
   return {name: '', seen: [], modelVisible: false, retakeStreak: 0};
+ }
+ function emptyCapture() {
+  return {key: '', shots: 0, seen: [], fresh: false};
+ }
+ function captureFeedback(itemNumber, total) {
+  return '已抓拍 · 第 ' + itemNumber + ' 件 · 共 ' + total + ' 张';
+ }
+ function captureSummary(items, photos) {
+  return '当前 ' + items + ' 件 · ' + photos + ' 张';
+ }
+ function planAutoCapture(session, hint) {
+  const current = session && typeof session === 'object' ? {
+   key: cleanField(session.key, 40),
+   shots: Math.max(0, Number(session.shots) || 0),
+   seen: (Array.isArray(session.seen) ? session.seen : []).map(item => cleanField(item, 15)).filter(Boolean),
+   fresh: session.fresh === true,
+  } : emptyCapture();
+  if (!hint || hint.degraded) return {session: current, capture: false};
+  const name = cleanField(hint.name, 40);
+  if (!name) return {session: current, capture: false};
+  const seen = cleanField(hint.seen, 15);
+  let next = current;
+  const switched = current.fresh || (current.key && !sameItem(current.key, name));
+  if (!current.key || switched) next = {key: name, shots: 0, seen: [], fresh: false};
+  else {
+   const previous = next.key.replace(/\s+/g, '');
+   if (name.replace(/\s+/g, '').length >= previous.length) next = {...next, key: name};
+  }
+  if (next.shots >= AUTO_SHOT_LIMIT) return {session: next, capture: false};
+  if (next.shots === 0) {
+   return {session: {...next, shots: 1, seen: seen ? [seen] : [], fresh: false}, capture: true};
+  }
+  if (seen && !next.seen.includes(seen)) {
+   return {session: {...next, shots: next.shots + 1, seen: next.seen.concat(seen).slice(-MEMORY_SEEN_LIMIT), fresh: false}, capture: true};
+  }
+  return {session: next, capture: false};
  }
  function sameItem(previous, next) {
   const left = cleanField(previous).replace(/\s+/g, '');
@@ -152,6 +189,6 @@ const LiveLogic = (() => {
   }
   return {note, photos};
  }
- return {NOTE_LIMIT, NOTES_TOTAL_LIMIT, FULL_BATCH, FALLBACK_ACTION, RETAKE_LIMIT, CONTEXT_LIMIT, overlayText, speechText, shouldSpeak, groupKey, hintKey, autoCaptureKey, canTakeStill, acceptHint, dropPhoto, restorePhoto, emptyMemory, sameItem, contextText, absorbMemory, batchText};
+ return {NOTE_LIMIT, NOTES_TOTAL_LIMIT, FULL_BATCH, FALLBACK_ACTION, RETAKE_LIMIT, CONTEXT_LIMIT, AUTO_SHOT_LIMIT, overlayText, speechText, shouldSpeak, groupKey, hintKey, autoCaptureKey, canTakeStill, acceptHint, dropPhoto, restorePhoto, emptyMemory, emptyCapture, captureFeedback, captureSummary, planAutoCapture, sameItem, contextText, absorbMemory, batchText};
 })();
 if (typeof module !== 'undefined') module.exports = LiveLogic;

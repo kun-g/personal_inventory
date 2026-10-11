@@ -5,8 +5,8 @@ const LIVE_SAMPLE_MS = (() => {
 })();
 let liveToken = 0, liveTimer = 0, liveHinting = false, liveGroups = [], liveURLs = [], livePendingStills = 0, liveStillEpoch = 0;
 let liveClosing = false, liveDraftQueue = Promise.resolve();
-let liveLastSpoken = '', liveLastAuto = '', liveHint = {name: '', model_visible: false, missing_evidence: '', action: '', seen: ''};
-let liveMemory = LiveLogic.emptyMemory(), liveMemoryEpoch = 0;
+let liveLastSpoken = '', liveHint = {name: '', model_visible: false, missing_evidence: '', action: '', seen: ''};
+let liveMemory = LiveLogic.emptyMemory(), liveMemoryEpoch = 0, liveCapture = LiveLogic.emptyCapture(), liveFlashTimer = 0;
 const liveVideo = () => $('live-video');
 
 function livePhotos() { return liveGroups.flatMap(group => group.photos); }
@@ -45,6 +45,7 @@ function renderLiveGroups() {
  }).join('')}</div></section>`).join('');
  document.querySelectorAll('[data-live-index]').forEach(button => button.onclick = () => removeLivePhoto(button.dataset.liveGroup, Number(button.dataset.liveIndex)));
  $('live-shutter').disabled = !liveStillRoom();
+ updateLiveCount();
 }
 
 function renderLiveMatches(matches) {
@@ -127,7 +128,10 @@ async function rememberLiveStill(hint) {
    group.label = photo.liveLabel;
    group.photos.push(photo);
    renderLiveGroups();
-   $('live-status').textContent = `已抓到 ${livePhotos().length} 张，结束时提交到待整理。`;
+   const itemNumber = liveGroups.findIndex(item => item.key === photo.liveGroup) + 1;
+   const feedback = LiveLogic.captureFeedback(itemNumber, livePhotos().length);
+   $('live-status').textContent = feedback;
+   flashLiveCapture(feedback);
   });
  } finally {
   livePendingStills--;
@@ -147,16 +151,31 @@ function showLiveHint(hint) {
   utterance.lang = 'zh-CN';
   speechSynthesis.speak(utterance);
  }
- if (hint.capture_suggested && !hint.degraded) {
-  const key = LiveLogic.autoCaptureKey(hint);
-  if (key !== liveLastAuto) {
-   if (!liveStillRoom()) {
-    $('live-status').textContent = LiveLogic.FULL_BATCH;
-    $('live-shutter').disabled = true;
-   }
-   else { liveLastAuto = key; rememberLiveStill(hint); }
-  }
+ const plan = LiveLogic.planAutoCapture(liveCapture, hint);
+ if (!plan.capture) liveCapture = plan.session;
+ else if (!liveStillRoom()) {
+  $('live-status').textContent = LiveLogic.FULL_BATCH;
+  $('live-shutter').disabled = true;
  }
+ else { liveCapture = plan.session; rememberLiveStill(hint); }
+ updateLiveCount();
+}
+
+function updateLiveCount() {
+ const node = $('live-count');
+ if (node) node.textContent = LiveLogic.captureSummary(liveGroups.length, livePhotos().length);
+}
+
+function flashLiveCapture(feedback) {
+ const node = $('live-flash');
+ if (!node) return;
+ node.textContent = feedback;
+ node.classList.remove('show');
+ void node.offsetWidth;
+ node.classList.add('show');
+ clearTimeout(liveFlashTimer);
+ liveFlashTimer = setTimeout(() => node.classList.remove('show'), 700);
+ try { if (navigator.vibrate) navigator.vibrate(40); } catch (error) {}
 }
 
 function scheduleLiveSample(delay = LIVE_SAMPLE_MS) {
@@ -227,7 +246,7 @@ async function restoreLiveGroups() {
 function resetLiveItem() {
  liveMemoryEpoch++;
  liveMemory = LiveLogic.emptyMemory();
- liveLastAuto = '';
+ liveCapture = {...LiveLogic.emptyCapture(), fresh: true};
  liveHint = {name: '', model_visible: false, missing_evidence: '', action: '', seen: ''};
  $('live-overlay').textContent = '下一件：把物品拿到画面中央';
 }
@@ -257,7 +276,7 @@ async function openLiveCapture() {
  const video = liveVideo();
  video.srcObject = stream;
  await video.play().catch(() => {});
- if (!$('live-status').textContent.startsWith('收集页')) $('live-status').textContent = '把物品拿到画面中央。可以手动拍，画面清楚时也会自动抓一张。';
+ if (!$('live-status').textContent.startsWith('收集页')) $('live-status').textContent = '把物品拿到画面中央。认出一件就会自动抓一张，看到另一面再补一张。';
  scheduleLiveSample(Math.min(LIVE_SAMPLE_MS, 400));
 }
 

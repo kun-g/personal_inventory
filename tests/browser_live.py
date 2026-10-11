@@ -84,6 +84,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert page.evaluate('window.__spoken.length') == 1
         assert '读写器' in page.evaluate('window.__spoken[0]')
         expect(page.locator('#live-groups img')).to_have_count(1)
+        expect(page.locator('#live-count')).to_have_text('当前 1 件 · 1 张')
+        expect(page.locator('#live-flash')).to_contain_text('已抓拍 · 第 1 件 · 共 1 张')
         app.live_model.response = {**HINT, 'action': '再拍侧面'}
         expect(page.locator('#live-overlay')).to_contain_text('再拍侧面', timeout=8000)
         expect(page.locator('#live-groups img')).to_have_count(1)
@@ -98,6 +100,35 @@ with tempfile.TemporaryDirectory() as temp:
         expect(page.locator('#view-live')).to_be_visible()
         expect(page.locator('#live-groups img')).to_have_count(1)
         page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+        paste = {**HINT, 'name': '牙膏', 'model': '', 'model_visible': False, 'missing_evidence': '背面规格',
+                 'action': '翻到背面', 'capture_suggested': False, 'seen': '正面品牌'}
+        app.live_model.response = paste
+        expect(page.locator('#live-groups img')).to_have_count(2, timeout=8000)
+        expect(page.locator('#live-count')).to_have_text('当前 2 件 · 2 张')
+        expect(page.locator('#live-flash')).to_contain_text('已抓拍 · 第 2 件 · 共 2 张')
+        page.wait_for_timeout(2500)
+        expect(page.locator('#live-groups img')).to_have_count(2)
+        app.live_model.response = {**paste, 'seen': '背面规格'}
+        expect(page.locator('#live-groups img')).to_have_count(3, timeout=8000)
+        app.live_model.response = {**paste, 'seen': '侧面日期'}
+        expect(page.locator('#live-groups img')).to_have_count(4, timeout=8000)
+        expect(page.locator('#live-count')).to_have_text('当前 2 件 · 4 张')
+        expect(page.locator('#live-flash')).to_contain_text('已抓拍 · 第 2 件 · 共 4 张')
+        capped = len(app.live_model.calls)
+        app.live_model.response = {**paste, 'seen': '底部批号'}
+
+        def wait_until_calls(timeout_ms=8000):
+            waited = 0
+            while waited <= timeout_ms:
+                if len(app.live_model.calls) > capped:
+                    return
+                page.wait_for_timeout(200)
+                waited += 200
+            raise AssertionError('timed out waiting for another live hint')
+
+        wait_until_calls()
+        page.wait_for_timeout(1200)
+        expect(page.locator('#live-groups img')).to_have_count(4)
         page.evaluate("""() => {
           const loc = locations.find(item => item.code === 'BOX');
           const select = document.querySelector('#live-location');

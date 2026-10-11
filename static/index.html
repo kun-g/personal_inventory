@@ -39,8 +39,8 @@
 <p class="small muted collect-disclosure">保存后会把照片预览和填写的说明发送到云端识别。</p>
 </div><button id="legacy-draft" class="secondary hidden">继续处理旧版草稿 / 上传队列</button></section>
 <section id="view-live" class="view hidden" aria-label="边拍边录">
-<div class="live-stage"><video id="live-video" playsinline muted autoplay></video><canvas id="live-canvas" hidden></canvas><div id="live-matches"></div><p id="live-overlay" class="live-overlay">把物品拿到画面中央</p></div>
-<div class="live-toolbar"><label>存放位置<select id="live-location" aria-label="边拍边录存放位置"></select></label><label class="live-speech"><input id="live-speech" type="checkbox">语音播报</label><button id="live-shutter" class="primary" type="button">拍下这张</button><button id="live-next" class="secondary" type="button">下一件</button><button id="live-finish" class="secondary" type="button">结束并提交整理</button><button id="live-close" class="text-button" type="button">关闭摄像头</button></div>
+<div class="live-stage"><video id="live-video" playsinline muted autoplay></video><canvas id="live-canvas" hidden></canvas><div id="live-flash" class="live-flash" aria-live="polite"></div><div id="live-matches"></div><p id="live-overlay" class="live-overlay">把物品拿到画面中央</p></div>
+<div class="live-toolbar"><p id="live-count" class="live-count" aria-live="polite">当前 0 件 · 0 张</p><label>存放位置<select id="live-location" aria-label="边拍边录存放位置"></select></label><label class="live-speech"><input id="live-speech" type="checkbox">语音播报</label><button id="live-shutter" class="primary" type="button">拍下这张</button><button id="live-next" class="secondary" type="button">下一件</button><button id="live-finish" class="secondary" type="button">结束并提交整理</button><button id="live-close" class="text-button" type="button">关闭摄像头</button></div>
 <p class="small muted">拍摄时，低分辨率画面会发送到云端模型识别。这些画面只在内存中传给模型，不写入库存照片，也不会入库。</p>
 <p id="live-status" role="status"></p><div id="live-groups"></div>
 </section>

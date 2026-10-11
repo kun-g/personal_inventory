@@ -16,7 +16,7 @@ function harness(limit) {
  const saved = [];
  let failNext = false, seq = 0;
  const context = vm.createContext({
-  console, setTimeout, Blob, File, Promise, URLSearchParams,
+  console, setTimeout, clearTimeout, Blob, File, Promise, URLSearchParams,
   uid: () => 'k' + (++seq),
   location: {search: ''},
   window: {addEventListener() {}},

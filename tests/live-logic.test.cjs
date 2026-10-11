@@ -40,6 +40,39 @@ test('auto capture follows the item, and a full batch refuses another still', ()
  assert.match(live.FULL_BATCH, /删除/);
 });
 
+test('each new item is captured once without capture_suggested, and the same item stops at three', () => {
+ const frame = (name, seen) => ({name, seen, model_visible: false, missing_evidence: '背面', action: '翻到背面', capture_suggested: false, degraded: ''});
+ let session = live.emptyCapture();
+ const first = live.planAutoCapture(session, frame('牙膏', '正面品牌'));
+ assert.equal(first.capture, true);
+ assert.equal(first.session.shots, 1);
+ const repeat = live.planAutoCapture(first.session, frame('牙膏', '正面品牌'));
+ assert.equal(repeat.capture, false);
+ const back = live.planAutoCapture(repeat.session, frame('牙膏', '背面规格'));
+ assert.equal(back.capture, true);
+ const side = live.planAutoCapture(back.session, frame('牙膏', '侧面日期'));
+ assert.equal(side.capture, true);
+ assert.equal(side.session.shots, 3);
+ const extra = live.planAutoCapture(side.session, frame('牙膏', '底部批号'));
+ assert.equal(extra.capture, false);
+ assert.equal(extra.session.shots, 3);
+ const other = live.planAutoCapture(extra.session, frame('牙刷', ''));
+ assert.equal(other.capture, true);
+ assert.equal(other.session.shots, 1);
+ assert.equal(other.session.key, '牙刷');
+ const unnamed = live.planAutoCapture(live.emptyCapture(), {...frame('', ''), missing_evidence: '', action: ''});
+ assert.equal(unnamed.capture, false);
+ const skipped = live.planAutoCapture(other.session, {name: '杯子', degraded: 'timeout', action: '这一帧超时了，已跳过', capture_suggested: false});
+ assert.equal(skipped.capture, false);
+ assert.equal(skipped.session.key, '牙刷');
+ const nextItem = live.planAutoCapture({...other.session, fresh: true}, frame('牙刷', '刷毛'));
+ assert.equal(nextItem.capture, true);
+ assert.equal(nextItem.session.shots, 1);
+ assert.equal(live.captureFeedback(2, 4), '已抓拍 · 第 2 件 · 共 4 张');
+ assert.equal(live.captureSummary(2, 4), '当前 2 件 · 4 张');
+ assert.equal(live.AUTO_SHOT_LIMIT, 3);
+});
+
 test('recognition copy is not shown for a degraded live hint', () => {
  const truncated = '识别结果超过单次输出上限，已被截断。原照片已保留，请减少一次识别的照片或物品数量后重试，也可手动填写。';
  assert.equal(live.overlayText({degraded: 'unavailable', action: truncated}), '这一帧已跳过');
