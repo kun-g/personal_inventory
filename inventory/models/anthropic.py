@@ -23,10 +23,12 @@ def _open(request, timeout):
 
 
 class AnthropicVisionModel:
-    def __init__(self, *, model=None, timeout=None):
+    def __init__(self, *, model=None, timeout=None, thinking=None):
         # None keeps recognition on INVENTORY_VISION_MODEL and the long request budget.
         self._model = model
         self._timeout = timeout
+        # None omits the field so recognition, batches, and attributes stay unchanged.
+        self._thinking = thinking
 
     @property
     def name(self):
@@ -62,6 +64,8 @@ class AnthropicVisionModel:
             content.append({'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': encoded}})
         payload = {'model': self.name, 'messages': [{'role': 'user', 'content': content}],
                    'max_tokens': max_tokens, 'temperature': 0.1, 'stream': False}
+        if self._thinking is not None:
+            payload['thinking'] = self._thinking
         req = urllib.request.Request(base + '/v1/messages', data=json.dumps(payload).encode(),
             headers={'Content-Type': 'application/json', 'x-api-key': api_key, 'anthropic-version': '2023-06-01'})
         try:

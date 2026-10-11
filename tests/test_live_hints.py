@@ -61,6 +61,12 @@ def client(app):
     return api
 
 
+def test_live_prompt_keeps_overlay_copy_short():
+    assert '不超过12字' in PROMPT
+    assert '不超过15字' in PROMPT
+    assert '翻过来拍铭牌' in PROMPT
+
+
 def test_live_model_is_independent_of_recognition(monkeypatch, tmp_path):
     monkeypatch.delenv('INVENTORY_LIVE_MODEL', raising=False)
     monkeypatch.delenv('INVENTORY_VISION_MODEL', raising=False)

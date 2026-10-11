@@ -11,4 +11,6 @@ HINT_TIMEOUT_SECONDS = 8
 
 def configured_live_model():
     chosen = os.environ.get(MODEL_ENV, '').strip() or DEFAULT_MODEL
-    return AnthropicVisionModel(model=chosen, timeout=HINT_TIMEOUT_SECONDS)
+    # Haiku otherwise spends the whole 400-token budget on thinking and returns no text.
+    return AnthropicVisionModel(model=chosen, timeout=HINT_TIMEOUT_SECONDS,
+                                 thinking={'type': 'disabled'})
