@@ -5,6 +5,7 @@ import base64
 from dataclasses import dataclass
 from functools import partial, wraps
 import hashlib
+import http.cookiejar
 import inspect
 import ipaddress
 import json
@@ -17,6 +18,7 @@ import stat
 import sys
 import threading
 from typing import Literal
+import urllib.request
 from urllib.parse import urlsplit
 import uuid
 
@@ -101,6 +103,55 @@ def checkout_environment(checkout):
     return local
 
 
+def _loopback_host(hostname):
+    """127.0.0.0/8、::1、IPv4 映射的环回地址，以及 localhost。"""
+    if not hostname:
+        return False
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        return hostname.lower() == 'localhost'
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return address.is_loopback
+
+
+def _loopback_http_url(url):
+    parsed = urlsplit(url)
+    return parsed.scheme == 'http' and _loopback_host(parsed.hostname)
+
+
+def _cookie_request_host(host):
+    if host.startswith('['):
+        end = host.find(']')
+        return host[1:end] if end != -1 else host
+    if host.count(':') == 1:
+        return host.split(':', 1)[0]
+    return host
+
+
+class _LoopbackSecureCookiePolicy(http.cookiejar.DefaultCookiePolicy):
+    """环回 HTTP 可以发送 Secure Cookie；其他主机保持标准拒绝。"""
+
+    def return_ok_secure(self, cookie, request):
+        if (cookie.secure and request.type not in self.secure_protocols
+                and _loopback_host(_cookie_request_host(request.host))):
+            return True
+        return super().return_ok_secure(cookie, request)
+
+
+def _loopback_cookie_header(jar, url):
+    """为环回 HTTP 组装 Cookie 头，包含 Secure Cookie。值只进入请求头。"""
+    if not _loopback_http_url(url):
+        return None
+    selected = http.cookiejar.CookieJar(_LoopbackSecureCookiePolicy())
+    for cookie in jar:
+        selected.set_cookie(cookie)
+    request = urllib.request.Request(url)
+    selected.add_cookie_header(request)
+    return request.get_header('Cookie') or None
+
+
 def configuration(checkout=ROOT, environ=None):
     """Anchor config to the registered checkout, never the launching client's cwd."""
     env = os.environ if environ is None else environ
@@ -122,14 +173,8 @@ def configuration(checkout=ROOT, environ=None):
     if (parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username
             or parsed.password or parsed.path not in ('', '/') or parsed.query or parsed.fragment):
         raise InventoryError('INVENTORY_URL 必须是 HTTP(S) origin，不含凭据、路径或查询参数')
-    if parsed.scheme == 'http':
-        try:
-            address = ipaddress.ip_address(parsed.hostname)
-            loopback = (address.ipv4_mapped or address).is_loopback if address.version == 6 else address.is_loopback
-        except ValueError:
-            loopback = parsed.hostname.lower() == 'localhost'
-        if not loopback:
-            raise InventoryError('非 loopback 库存地址必须使用 HTTPS')
+    if parsed.scheme == 'http' and not _loopback_host(parsed.hostname):
+        raise InventoryError('非 loopback 库存地址必须使用 HTTPS')
     data = Path(env.get('INVENTORY_DATA') or local.get('INVENTORY_DATA') or 'data').expanduser()
     if not data.is_absolute():
         data = checkout / data
@@ -334,6 +379,9 @@ class InventoryClient:
         self.checkout = Path(checkout).resolve()
         self.data_dir = Path(data_dir)
         self.http_mode = http_mode
+        # Only this origin may carry Secure cookies over HTTP. HTTPS and
+        # non-loopback clients keep httpx's default cookie policy.
+        self._loopback_http = _loopback_http_url(self.url)
         self.http = httpx.Client(base_url=self.url, timeout=45, trust_env=False,
                                  follow_redirects=False, transport=transport,
                                  headers={'X-Inventory-Client': 'web', 'X-Inventory-Actor': 'mcp', 'Origin': self.url})
@@ -359,11 +407,26 @@ class InventoryClient:
                 # Neither tool arguments nor per-request headers can demote MCP.
                 headers = httpx.Headers(kwargs.pop('headers', None))
                 headers['X-Inventory-Actor'] = 'mcp'
+                self._attach_loopback_cookies(path, headers, kwargs.get('params'))
                 return self.http.request(method, path, headers=headers, **kwargs)
         except httpx.HTTPError as exc:
             # Avoid reflecting URLs, photo bytes, passwords or cookies in tool errors.
             message = f'库存 HTTP 请求失败（{type(exc).__name__}）；相同参数可安全重试'
             raise transport_error(message, timeout=isinstance(exc, httpx.TimeoutException)) from None
+
+    def _attach_loopback_cookies(self, path, headers, params):
+        # httpx drops Secure cookies on HTTP. The server still sets Secure when
+        # INVENTORY_HTTPS=1, so loopback MCP has to attach them itself. An
+        # existing Cookie header is left untouched, matching httpx. The value
+        # stays on the request and is omitted from transport errors above.
+        if not self._loopback_http or 'cookie' in headers:
+            return
+        outgoing = str(self.http.build_request('GET', path, params=params).url)
+        if not _loopback_http_url(outgoing):
+            return
+        header = _loopback_cookie_header(self.http.cookies.jar, outgoing)
+        if header:
+            headers['cookie'] = header
 
     @staticmethod
     def check(response):
