@@ -1,7 +1,7 @@
 """No model or real inventory: HTTP mocks plus real stdio against a temporary Flask server."""
 from inventory.models.fake import FakeVisionModel
 import base64
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import io
 import json
 import os
@@ -687,6 +687,258 @@ def test_overlapping_post_replay_is_marked(tmp_path, path):
         assert len(records) == 1
     finally:
         client.close()
+
+
+ACCESS_ENV = ('INVENTORY_TRUSTED_PROXY', 'INVENTORY_ALLOWED_ORIGINS', 'INVENTORY_HTTPS',
+              'INVENTORY_PUBLIC_URL', 'INVENTORY_CF_ACCESS_TEAM_DOMAIN', 'INVENTORY_CF_ACCESS_AUD')
+SECURE_TOKEN = 'secure-session-token'
+PLAIN_TOKEN = 'plain-session-token'
+
+
+def isolated_access(monkeypatch, secure):
+    for name in ACCESS_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('INVENTORY_NO_AUTH', '0')
+    if secure:
+        monkeypatch.setenv('INVENTORY_HTTPS', '1')
+
+
+class RecordingWSGI:
+    def __init__(self, app):
+        self.app = app
+        self.exchanges = []
+
+    def __call__(self, environ, start_response):
+        set_cookies = []
+
+        def start(status, headers, exc_info=None):
+            for key, value in headers:
+                if key.lower() == 'set-cookie':
+                    set_cookies.append(value)
+            self.exchanges.append({
+                'method': environ.get('REQUEST_METHOD'), 'path': environ.get('PATH_INFO'),
+                'cookie': environ.get('HTTP_COOKIE', ''), 'status': int(status.split()[0]),
+                'set_cookies': list(set_cookies),
+            })
+            return start_response(status, headers, exc_info)
+
+        return self.app(environ, start)
+
+
+def session_values(exchanges):
+    values = []
+    for exchange in exchanges:
+        if exchange['path'] != '/api/login':
+            continue
+        for header in exchange['set_cookies']:
+            pair = header.split(';', 1)[0]
+            if pair.startswith('session='):
+                values.append(pair.split('=', 1)[1])
+    return values
+
+
+@contextmanager
+def serve_inventory(app):
+    recorded = RecordingWSGI(app)
+    server = make_server('127.0.0.1', 0, recorded, threaded=True)
+    assert server.server_port != 8765
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f'http://127.0.0.1:{server.server_port}', recorded
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+async def tool_result(server, tool, **arguments):
+    result = await server.call_tool(tool, arguments)
+    assert not getattr(result, 'isError', False), result
+    # list[...] tools come back as (content, {"result": [...]}). dict tools are content.
+    if isinstance(result, tuple):
+        structured = result[1]
+        return structured['result'] if isinstance(structured, dict) and 'result' in structured else structured
+    return json.loads(result[0].text)
+
+
+@pytest.mark.parametrize('secure', [True, False])
+def test_loopback_http_mcp_reads_and_writes(tmp_path, monkeypatch, secure, capsys, caplog):
+    isolated_access(monkeypatch, secure)
+    app = create_app(tmp_path / 'data', testing=True)
+    recorded = RecordingWSGI(app)
+    client = InventoryClient('http://127.0.0.1:8899', app.config['DATA_DIR'], httpx.WSGITransport(recorded))
+    mcp = create_server(client)
+
+    async def workflow():
+        before = await tool_result(mcp, 'list_locations')
+        assert len(before) >= 2
+        created = await tool_result(mcp, 'create_location', name='口令盒', code='SEC')
+        assert created['result']['name'] == '口令盒'
+        assert any(item['id'] == created['result']['id'] for item in client.json('GET', '/api/locations'))
+        app.secret_key = 'rotated-session-secret'
+        again = await tool_result(mcp, 'create_location', name='重登盒', code='RELOGIN')
+        assert again['result']['code'] == 'RELOGIN'
+        names = {item['name'] for item in client.json('GET', '/api/locations')}
+        assert {'口令盒', '重登盒'} <= names
+
+    try:
+        anyio.run(workflow)
+        values = session_values(recorded.exchanges)
+        assert len(values) == 2 and values[0] != values[1]
+        login_cookies = [header for exchange in recorded.exchanges if exchange['path'] == '/api/login'
+                         for header in exchange['set_cookies']]
+        assert login_cookies
+        assert all(('Secure' in header) is secure for header in login_cookies)
+        assert all('HttpOnly' in header and 'SameSite=Strict' in header for header in login_cookies)
+        writes = [exchange for exchange in recorded.exchanges
+                  if exchange['method'] == 'POST' and exchange['path'] == '/api/locations' and exchange['status'] == 201]
+        assert values[1] in writes[-1]['cookie'] and values[0] not in writes[-1]['cookie']
+        captured = capsys.readouterr()
+        for value in values:
+            assert value not in captured.out and value not in captured.err and value not in caplog.text
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('base', ['http://127.0.0.1:8899', 'http://localhost:8899', 'http://[::1]:8899'])
+def test_secure_cookie_loopback_hosts_can_read_and_write(tmp_path, monkeypatch, base):
+    isolated_access(monkeypatch, True)
+    app = create_app(tmp_path / 'data', testing=True)
+    client = InventoryClient(base, app.config['DATA_DIR'], httpx.WSGITransport(app))
+    try:
+        assert len(client.json('GET', '/api/locations')) >= 2
+        created = client.json('POST', '/api/locations', json={
+            'id': str(uuid.uuid4()), 'name': '环回盒', 'code': 'LB'})
+        assert created['name'] == '环回盒'
+        assert any(item['id'] == created['id'] for item in client.json('GET', '/api/locations'))
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('base,expect_secure', [
+    ('http://127.0.0.1:8877', True),
+    ('http://127.0.0.2:8877', True),
+    ('http://localhost:8877', True),
+    ('http://[::1]:8877', True),
+    ('http://[::ffff:127.0.0.1]:8877', True),
+    ('http://203.0.113.9:8877', False),
+    ('http://192.0.2.10:8877', False),
+    ('http://inventory.test:8877', False),
+    ('http://localhost.example:8877', False),
+    ('http://127.0.0.1.evil.test:8877', False),
+    ('http://[::2]:8877', False),
+    ('http://[::ffff:8.8.8.8]:8877', False),
+    ('https://example.test', True),
+    ('https://127.0.0.1:8877', True),
+])
+def test_secure_cookie_is_sent_only_for_loopback_http_or_https(tmp_path, base, expect_secure):
+    observed = []
+
+    def handler(request):
+        observed.append((request.url.host, request.url.path, request.headers.get('cookie')))
+        if request.url.path == '/api/session':
+            return httpx.Response(200, json={'authenticated': False, 'no_auth': False})
+        if request.url.path == '/api/login':
+            return httpx.Response(200, json={'ok': True}, headers=[
+                ('set-cookie', f'session={SECURE_TOKEN}; Secure; HttpOnly; Path=/; SameSite=Strict'),
+                ('set-cookie', f'plain={PLAIN_TOKEN}; HttpOnly; Path=/'),
+            ])
+        return httpx.Response(200, json={'ok': True})
+
+    (tmp_path / 'access-code.txt').write_text('test-password')
+    client = InventoryClient(base, tmp_path, httpx.MockTransport(handler))
+    try:
+        assert client.json('GET', '/api/ping') == {'ok': True}
+        cookie = next(header for host, path, header in reversed(observed) if path == '/api/ping')
+        assert PLAIN_TOKEN in cookie
+        assert (SECURE_TOKEN in cookie) is expect_secure
+        assert cookie.count(SECURE_TOKEN) <= 1
+    finally:
+        client.close()
+
+
+def test_loopback_client_does_not_forward_secure_cookie_off_host(tmp_path):
+    observed = []
+
+    def handler(request):
+        observed.append((request.url.host, request.headers.get('cookie')))
+        if request.url.path == '/api/session':
+            return httpx.Response(200, json={'authenticated': False, 'no_auth': False})
+        if request.url.path == '/api/login':
+            return httpx.Response(200, json={'ok': True}, headers={
+                'set-cookie': f'session={SECURE_TOKEN}; Secure; HttpOnly; Path=/'})
+        return httpx.Response(200, json={'ok': True})
+
+    (tmp_path / 'access-code.txt').write_text('test-password')
+    client = InventoryClient('http://127.0.0.1:8877', tmp_path, httpx.MockTransport(handler))
+    try:
+        client.login()
+        client.request('GET', 'http://203.0.113.9/api/ping')
+        client.request('GET', '/api/ping')
+        off_host = next(cookie for host, cookie in observed if host == '203.0.113.9')
+        home = next(cookie for host, cookie in reversed(observed) if host == '127.0.0.1')
+        assert SECURE_TOKEN not in (off_host or '')
+        assert SECURE_TOKEN in home
+    finally:
+        client.close()
+
+
+def test_secure_cookie_stays_out_of_tool_errors(tmp_path, capsys, caplog):
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.path, request.headers.get('cookie')))
+        if request.url.path == '/api/session':
+            return httpx.Response(200, json={'authenticated': False, 'no_auth': False})
+        if request.url.path == '/api/login':
+            return httpx.Response(200, json={'ok': True}, headers={
+                'set-cookie': f'session={SECURE_TOKEN}; Secure; HttpOnly; Path=/'})
+        raise httpx.ConnectError('network down')
+
+    (tmp_path / 'access-code.txt').write_text('test-password')
+    client = InventoryClient('http://127.0.0.1:8877', tmp_path, httpx.MockTransport(handler))
+
+    async def workflow():
+        server = create_server(client)
+        result = await server.call_tool('list_locations', {})
+        assert result.isError
+        text = result.content[0].text
+        assert SECURE_TOKEN not in text
+        assert 'cookie' not in text.lower()
+        payload = result.structuredContent
+        assert payload['code'] == 'transport_unavailable'
+        assert SECURE_TOKEN not in json.dumps(payload)
+
+    try:
+        anyio.run(workflow)
+        assert any(path == '/api/locations' and cookie and SECURE_TOKEN in cookie for path, cookie in seen)
+        captured = capsys.readouterr()
+        assert SECURE_TOKEN not in captured.out and SECURE_TOKEN not in captured.err
+        assert SECURE_TOKEN not in caplog.text
+    finally:
+        client.close()
+
+
+def test_stdio_mcp_reads_and_writes_with_secure_cookie(tmp_path, monkeypatch, capsys, caplog):
+    isolated_access(monkeypatch, True)
+    app = create_app(tmp_path / 'data', testing=True)
+    with serve_inventory(app) as (url, recorded):
+        async def workflow():
+            async with mcp_session(url, app.config['DATA_DIR']) as session:
+                assert len(await call(session, 'list_locations')) >= 2
+                created = await call(session, 'create_location', name='进程盒', code='STDIO')
+                assert created['result']['code'] == 'STDIO'
+                assert any(item['id'] == created['result']['id'] for item in await call(session, 'list_locations'))
+
+        anyio.run(workflow)
+        values = session_values(recorded.exchanges)
+        assert values
+        assert all('Secure' in header and 'HttpOnly' in header for exchange in recorded.exchanges
+                   if exchange['path'] == '/api/login' for header in exchange['set_cookies'])
+        captured = capsys.readouterr()
+        for value in values:
+            assert value not in captured.out and value not in captured.err and value not in caplog.text
 
 
 def test_photo_note_indices_use_input_order_before_deduplication():
