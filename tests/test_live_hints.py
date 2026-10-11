@@ -70,6 +70,8 @@ def test_live_prompt_keeps_overlay_copy_short():
     assert '日用消耗品' in PROMPT and '不要求型号' in PROMPT
     assert '电子产品' in PROMPT and '铭牌' in PROMPT
     assert '"seen"' in PROMPT
+    assert '"same_item"' in PROMPT
+    assert '同一件' in PROMPT
     assert '只输出一个 JSON 对象，不要任何说明或代码块。' in PROMPT
     page = Path('static/live-logic.js').read_text(encoding='utf-8')
     assert f"const FALLBACK_ACTION = '{FALLBACK_ACTION}';" in page
@@ -189,6 +191,7 @@ def test_hint_reports_name_evidence_and_closest_stock(client, app):
     assert body['action'] == '翻过来拍铭牌'
     assert body['capture_suggested'] is False
     assert body['seen'] == ''
+    assert body['same_item'] is False
     assert body['degraded'] == ''
     assert [match['name'] for match in body['possible_matches']] == ['读写器', '转接板', '读写器模块']
     assert body['possible_matches'][0]['id'] == exact['id']
@@ -360,6 +363,20 @@ def test_context_is_data_and_length_limited(app):
     with app.app_context():
         describe(app.db(), jpeg(), model=app.live_model, timeout=2, context=poison)
     assert app.live_model.calls[-1].prompt == prompt
+
+
+def test_same_item_is_true_only_for_a_boolean_true(app):
+    from inventory.live.schema import LiveHintRequest
+    description = LiveHintRequest.model_fields['context'].description
+    assert '400' in description
+    assert '控制字符' in description
+    with app.app_context():
+        yes = describe(app.db(), jpeg(), model=FakeVisionModel({**HINT, 'same_item': True}), timeout=2)
+        text = describe(app.db(), jpeg(), model=FakeVisionModel({**HINT, 'same_item': 'true'}), timeout=2)
+        missing = describe(app.db(), jpeg(), model=FakeVisionModel(HINT), timeout=2)
+    assert yes['same_item'] is True
+    assert text['same_item'] is False
+    assert missing['same_item'] is False
 
 
 def test_seen_is_clipped_and_control_characters_removed(app):

@@ -56,6 +56,7 @@ def _empty(action, degraded):
         'possible_matches': [],
         'capture_suggested': False,
         'seen': '',
+        'same_item': False,
         'degraded': degraded,
     }
 
@@ -169,6 +170,7 @@ def _normalize(payload, conn):
         'possible_matches': find_similar_items(conn, name=name, model=model, limit=3),
         'capture_suggested': capture,
         'seen': _plain(payload.get('seen'), _SEEN_LIMIT),
+        'same_item': payload.get('same_item') is True,
         'degraded': '',
     }
 

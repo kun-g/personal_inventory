@@ -89,7 +89,7 @@ test('a failed delete keeps the still in the draft, the memory list, and the gro
  assert.deepEqual(page.lists().ui, ['still-1', 'still-2']);
  assert.deepEqual(page.manifest(), ['still-1', 'still-2']);
  page.fail();
- await page.context.removeLivePhoto('笔', 0);
+ await page.context.removeLivePhoto('1', 0);
  assert.match(String(page.status()), /disk full/);
  const after = page.lists();
  assert.deepEqual(after.ui, ['still-1', 'still-2']);
@@ -185,7 +185,7 @@ test('an earlier overlapping save failure keeps the later still', async () => {
   {...hint, name: '夹子', action: '侧面'},
   {...hint, name: '新的', action: '正面'},
  ], 1);
- assertAligned(page, ['still-1', 'still-3'], ['笔', '新的']);
+ assertAligned(page, ['still-1', 'still-3'], ['1']);
  const uploaded = watchSubmit(page);
  await page.run(`finishLiveBatch({note:'边拍边录', locationId:'box'})`);
  assert.deepEqual(uploaded, ['still-1', 'still-3']);
@@ -199,7 +199,7 @@ test('two overlapping saves that both fail leave the earlier still only', async 
   {...hint, name: '夹子', action: '侧面'},
   {...hint, name: '新的', action: '正面'},
  ], 2);
- assertAligned(page, ['still-1'], ['笔']);
+ assertAligned(page, ['still-1'], ['1']);
  const uploaded = watchSubmit(page);
  await page.run(`finishLiveBatch({note:'边拍边录', locationId:'box'})`);
  assert.deepEqual(uploaded, ['still-1']);
@@ -213,7 +213,7 @@ test('two overlapping stills in one group roll back the failed one by identity',
   {...hint, action: '背面'},
   {...hint, action: '侧面'},
  ], 1);
- assertAligned(page, ['still-1', 'still-3'], ['笔']);
+ assertAligned(page, ['still-1', 'still-3'], ['1']);
  const uploaded = watchSubmit(page);
  await page.run(`finishLiveBatch({note:'边拍边录', locationId:'box'})`);
  assert.deepEqual(uploaded, ['still-1', 'still-3']);
@@ -229,11 +229,11 @@ test('a failed delete does not drop a still that was already waiting', async () 
  const pendingStill = page.context.rememberLiveStill({...hint, name: '夹子', action: '侧面'});
  assert.equal(waiting.length, 1);
  page.fail();
- const pendingDelete = page.context.removeLivePhoto('笔', 0);
+ const pendingDelete = page.context.removeLivePhoto('1', 0);
  waiting[0](new Blob(['jpeg'], {type: 'image/jpeg'}));
  await pendingDelete;
  await pendingStill;
- assertAligned(page, ['still-1', 'still-2', 'still-3'], ['笔', '夹子']);
+ assertAligned(page, ['still-1', 'still-2', 'still-3'], ['1']);
 });
 
 test('a still that returns after the camera stops is not written', async () => {
@@ -247,7 +247,7 @@ test('a still that returns after the camera stops is not written', async () => {
  page.context.stopLiveCapture();
  waiting[0](new Blob(['jpeg'], {type: 'image/jpeg'}));
  await pending;
- assertAligned(page, ['still-1'], ['笔']);
+ assertAligned(page, ['still-1'], ['1']);
 });
 
 test('a still that returns after finish does not enter the next draft', async () => {
@@ -273,27 +273,27 @@ test('a reloaded page keeps restored stills when a new one is captured, deleted,
  page.context.$('live-location').value = 'box';
  await page.context.rememberLiveStill(hint);
  await page.context.rememberLiveStill({...hint, action: '背面'});
- assertAligned(page, ['still-1', 'still-2'], ['笔']);
+ assertAligned(page, ['still-1', 'still-2'], ['1']);
 
  page.reload();
  await page.context.restoreLiveGroups();
  page.context.$('live-location').value = 'box';
- assertAligned(page, ['still-1', 'still-2'], ['笔']);
+ assertAligned(page, ['still-1', 'still-2'], ['1']);
 
  await page.context.rememberLiveStill({...hint, name: '夹子', action: '侧面'});
- assertAligned(page, ['still-1', 'still-2', 'still-3'], ['笔', '夹子']);
+ assertAligned(page, ['still-1', 'still-2', 'still-3'], ['1']);
  const captured = page.draftPhotos();
  assert.equal(new Set(captured.map(photo => photo.key)).size, captured.length);
  assert.equal(captured.find(photo => photo.name === 'still-1').byte, 1);
  assert.equal(captured.find(photo => photo.name === 'still-3').byte, 3);
 
- await page.context.removeLivePhoto('笔', 0);
- assertAligned(page, ['still-2', 'still-3'], ['笔', '夹子']);
+ await page.context.removeLivePhoto('1', 0);
+ assertAligned(page, ['still-2', 'still-3'], ['1']);
 
  page.fail();
  await page.context.rememberLiveStill({...hint, name: '新的'});
  assert.match(String(page.status()), /disk full/);
- assertAligned(page, ['still-2', 'still-3'], ['笔', '夹子']);
+ assertAligned(page, ['still-2', 'still-3'], ['1']);
  const kept = page.draftPhotos();
  assert.equal(new Set(kept.map(photo => photo.key)).size, kept.length);
  assert.equal(kept.find(photo => photo.name === 'still-2').byte, 2);

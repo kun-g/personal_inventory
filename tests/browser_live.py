@@ -25,6 +25,7 @@ HINT = {
     'action': '翻过来拍铭牌',
     'capture_suggested': True,
     'seen': '正面品牌',
+    'same_item': True,
 }
 
 
@@ -96,26 +97,29 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#live-close').click()
         expect(page.locator('#view-collect')).to_be_visible()
         assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
+        paste = {**HINT, 'name': '牙膏', 'model': '', 'model_visible': False, 'missing_evidence': '背面规格',
+                 'action': '翻到背面', 'capture_suggested': False, 'seen': '正面品牌', 'same_item': True}
+        app.live_model.response = paste
         page.locator('#open-live').click()
         expect(page.locator('#view-live')).to_be_visible()
         expect(page.locator('#live-groups img')).to_have_count(1)
         page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
-        paste = {**HINT, 'name': '牙膏', 'model': '', 'model_visible': False, 'missing_evidence': '背面规格',
-                 'action': '翻到背面', 'capture_suggested': False, 'seen': '正面品牌'}
-        app.live_model.response = paste
         expect(page.locator('#live-groups img')).to_have_count(2, timeout=8000)
         expect(page.locator('#live-count')).to_have_text('当前 2 件 · 2 张')
         expect(page.locator('#live-flash')).to_contain_text('已抓拍 · 第 2 件 · 共 2 张')
         page.wait_for_timeout(2500)
         expect(page.locator('#live-groups img')).to_have_count(2)
-        app.live_model.response = {**paste, 'seen': '背面规格'}
+        app.live_model.response = {**paste, 'name': '黑人牙膏', 'seen': '背面规格', 'same_item': True}
         expect(page.locator('#live-groups img')).to_have_count(3, timeout=8000)
-        app.live_model.response = {**paste, 'seen': '侧面日期'}
+        expect(page.locator('#live-groups h3')).to_have_count(2)
+        expect(page.locator('#live-groups h3').nth(1)).to_contain_text('黑人牙膏')
+        app.live_model.response = {**paste, 'name': '牙膏', 'seen': '侧面日期', 'same_item': True}
         expect(page.locator('#live-groups img')).to_have_count(4, timeout=8000)
         expect(page.locator('#live-count')).to_have_text('当前 2 件 · 4 张')
         expect(page.locator('#live-flash')).to_contain_text('已抓拍 · 第 2 件 · 共 4 张')
+        expect(page.locator('#live-groups h3')).to_have_count(2)
         capped = len(app.live_model.calls)
-        app.live_model.response = {**paste, 'seen': '底部批号'}
+        app.live_model.response = {**paste, 'name': '高露洁', 'seen': '底部批号', 'same_item': True}
 
         def wait_until_calls(timeout_ms=8000):
             waited = 0
@@ -129,6 +133,7 @@ with tempfile.TemporaryDirectory() as temp:
         wait_until_calls()
         page.wait_for_timeout(1200)
         expect(page.locator('#live-groups img')).to_have_count(4)
+        expect(page.locator('#live-groups h3')).to_have_count(2)
         page.evaluate("""() => {
           const loc = locations.find(item => item.code === 'BOX');
           const select = document.querySelector('#live-location');
@@ -155,7 +160,15 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(submitted) == 2 and submitted[0]['id'] == submitted[1]['id']
         assert submitted[0]['photo_notes'] == submitted[1]['photo_notes']
         assert '读写器' in submitted[0]['note']
-        assert any('读写器' in note for note in submitted[0]['photo_notes'].values())
+        assert '黑人牙膏' in submitted[0]['note']
+        assert '信息够了' not in submitted[0]['note']
+        assert '够用了' not in submitted[0]['note']
+        photo_notes = ' '.join(submitted[0]['photo_notes'].values())
+        assert '读写器' in photo_notes
+        assert '已看到' in photo_notes
+        assert '信息够了' not in photo_notes
+        assert '够用了' not in photo_notes
+        assert '翻过来拍铭牌' not in photo_notes
         batches = page.evaluate('() => api("/api/batches")')
         assert len(batches) == 1
         replay = page.evaluate("""batch => api('/api/batches', {method: 'POST', body: {

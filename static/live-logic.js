@@ -85,8 +85,8 @@ const LiveLogic = (() => {
  function emptyMemory() {
   return {name: '', seen: [], modelVisible: false, retakeStreak: 0};
  }
- function emptyCapture() {
-  return {key: '', shots: 0, seen: [], fresh: false};
+ function emptyCapture(itemId) {
+  return {itemId: Number(itemId) || 1, shots: 0, seen: [], pending: false};
  }
  function captureFeedback(itemNumber, total) {
   return '已抓拍 · 第 ' + itemNumber + ' 件 · 共 ' + total + ' 张';
@@ -94,38 +94,52 @@ const LiveLogic = (() => {
  function captureSummary(items, photos) {
   return '当前 ' + items + ' 件 · ' + photos + ' 张';
  }
+ function preferName(current, incoming) {
+  const next = cleanField(incoming, 40);
+  const previous = cleanField(current, 40);
+  if (!previous) return next;
+  if (!next) return previous;
+  return next.replace(/\s+/g, '').length > previous.replace(/\s+/g, '').length ? next : previous;
+ }
+ function itemNote(name, seen) {
+  const label = cleanField(name, 40);
+  const bits = (Array.isArray(seen) ? seen : []).map(item => cleanField(item, 15)).filter(Boolean);
+  const parts = [];
+  if (label) parts.push(label);
+  if (bits.length) parts.push('已看到：' + bits.join('、'));
+  return parts.join(' · ');
+ }
+ function noteSameItem(falseStreak, hint, hadContext) {
+  const streak = Math.max(0, Number(falseStreak) || 0);
+  if (hadContext !== true || !hint || hint.degraded || hint.same_item !== false) return {falseStreak: 0, switchItem: false};
+  const next = streak + 1;
+  if (next >= 2) return {falseStreak: 0, switchItem: true};
+  return {falseStreak: next, switchItem: false};
+ }
  function planAutoCapture(session, hint) {
   const current = session && typeof session === 'object' ? {
-   key: cleanField(session.key, 40),
+   itemId: Number(session.itemId) || 1,
    shots: Math.max(0, Number(session.shots) || 0),
    seen: (Array.isArray(session.seen) ? session.seen : []).map(item => cleanField(item, 15)).filter(Boolean),
-   fresh: session.fresh === true,
+   pending: session.pending === true,
   } : emptyCapture();
-  if (!hint || hint.degraded) return {session: current, capture: false};
+  if (!hint || hint.degraded || current.pending) return {session: current, capture: false};
   const name = cleanField(hint.name, 40);
   if (!name) return {session: current, capture: false};
   const seen = cleanField(hint.seen, 15);
-  let next = current;
-  const switched = current.fresh || (current.key && !sameItem(current.key, name));
-  if (!current.key || switched) next = {key: name, shots: 0, seen: [], fresh: false};
-  else {
-   const previous = next.key.replace(/\s+/g, '');
-   if (name.replace(/\s+/g, '').length >= previous.length) next = {...next, key: name};
+  if (current.shots >= AUTO_SHOT_LIMIT) return {session: current, capture: false};
+  const pending = {...current, pending: true};
+  if (current.shots === 0) {
+   return {session: pending, committed: {...current, shots: 1, seen: seen ? [seen] : [], pending: false}, capture: true};
   }
-  if (next.shots >= AUTO_SHOT_LIMIT) return {session: next, capture: false};
-  if (next.shots === 0) {
-   return {session: {...next, shots: 1, seen: seen ? [seen] : [], fresh: false}, capture: true};
+  if (seen && !current.seen.includes(seen)) {
+   return {
+    session: pending,
+    committed: {...current, shots: current.shots + 1, seen: current.seen.concat(seen).slice(-MEMORY_SEEN_LIMIT), pending: false},
+    capture: true,
+   };
   }
-  if (seen && !next.seen.includes(seen)) {
-   return {session: {...next, shots: next.shots + 1, seen: next.seen.concat(seen).slice(-MEMORY_SEEN_LIMIT), fresh: false}, capture: true};
-  }
-  return {session: next, capture: false};
- }
- function sameItem(previous, next) {
-  const left = cleanField(previous).replace(/\s+/g, '');
-  const right = cleanField(next).replace(/\s+/g, '');
-  if (!left || !right) return true;
-  return left === right || left.includes(right) || right.includes(left);
+  return {session: current, capture: false};
  }
  function contextText(memory) {
   if (!memory) return '';
@@ -153,11 +167,7 @@ const LiveLogic = (() => {
   if (!hint || hint.degraded) return {memory: current, hint};
   let next = current;
   const name = cleanField(hint.name, 40);
-  if (name && !sameItem(next.name, name)) next = emptyMemory();
-  if (name) {
-   const previous = next.name.replace(/\s+/g, '');
-   if (!previous || name.replace(/\s+/g, '').length >= previous.length) next = {...next, name};
-  }
+  if (name) next = {...next, name: preferName(next.name, name)};
   if (hint.model_visible === true) next = {...next, modelVisible: true};
   const seen = cleanField(hint.seen, 15);
   if (seen && !next.seen.includes(seen)) next = {...next, seen: next.seen.concat(seen).slice(-MEMORY_SEEN_LIMIT)};
@@ -189,6 +199,6 @@ const LiveLogic = (() => {
   }
   return {note, photos};
  }
- return {NOTE_LIMIT, NOTES_TOTAL_LIMIT, FULL_BATCH, FALLBACK_ACTION, RETAKE_LIMIT, CONTEXT_LIMIT, AUTO_SHOT_LIMIT, overlayText, speechText, shouldSpeak, groupKey, hintKey, autoCaptureKey, canTakeStill, acceptHint, dropPhoto, restorePhoto, emptyMemory, emptyCapture, captureFeedback, captureSummary, planAutoCapture, sameItem, contextText, absorbMemory, batchText};
+ return {NOTE_LIMIT, NOTES_TOTAL_LIMIT, FULL_BATCH, FALLBACK_ACTION, RETAKE_LIMIT, CONTEXT_LIMIT, AUTO_SHOT_LIMIT, overlayText, speechText, shouldSpeak, groupKey, hintKey, autoCaptureKey, canTakeStill, acceptHint, dropPhoto, restorePhoto, emptyMemory, emptyCapture, captureFeedback, captureSummary, preferName, itemNote, noteSameItem, planAutoCapture, contextText, absorbMemory, batchText};
 })();
 if (typeof module !== 'undefined') module.exports = LiveLogic;
