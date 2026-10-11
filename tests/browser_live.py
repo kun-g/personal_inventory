@@ -1,0 +1,136 @@
+"""Live capture with Chromium's fake camera. Uses a temporary database and a fake model."""
+import io
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from PIL import Image
+from playwright.sync_api import expect, sync_playwright
+from werkzeug.serving import make_server
+
+from app import create_app
+from inventory.models.fake import FakeVisionModel
+
+CHROME = '/Users/kun/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
+H = {'X-Inventory-Client': 'web'}
+HINT = {
+    'name': '读写器',
+    'model': 'PN532',
+    'model_visible': True,
+    'missing_evidence': '铭牌',
+    'action': '翻过来拍铭牌',
+    'capture_suggested': True,
+}
+
+
+def uid():
+    return str(uuid.uuid4())
+
+
+def jpeg():
+    raw = io.BytesIO()
+    Image.new('RGB', (80, 60), (40, 90, 70)).save(raw, 'JPEG')
+    return raw.getvalue()
+
+
+with tempfile.TemporaryDirectory() as temp:
+    app = create_app(Path(temp) / 'data', password='live-test', testing=True)
+    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: {'name': '读写器', 'model': 'PN532', 'category': '工具'})
+    app.live_model = FakeVisionModel(HINT)
+    seed = app.test_client()
+    assert seed.post('/api/login', json={'password': 'live-test'}, headers=H).status_code == 200
+    parent = dict(id=uid(), code='DR', name='抽屉')
+    child = dict(id=uid(), code='BOX', name='元件盒', parent_id=parent['id'])
+    assert seed.post('/api/locations', json=parent, headers=H).status_code == 201
+    assert seed.post('/api/locations', json=child, headers=H).status_code == 201
+    photo = seed.post('/api/photos', data={'photo': (io.BytesIO(jpeg()), 'stock.jpg')}, headers=H)
+    assert photo.status_code == 200
+    while app.run_photo_job():
+        pass
+    item = dict(id=uid(), operation_id=uid(), name='读写器', model='PN532', location_id=child['id'],
+                precision='exact', quantity=1, unit='件', photos=[photo.json['id']])
+    assert seed.post('/api/items', json=item, headers=H).status_code == 201
+    server = make_server('127.0.0.1', 0, app, threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            executable_path=os.environ.get('CHROME_PATH', CHROME), headless=True,
+            args=['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'])
+        context = browser.new_context(viewport={'width': 390, 'height': 844}, permissions=['camera'])
+        page = context.new_page()
+        page.add_init_script("""
+          window.__spoken = [];
+          const synth = window.speechSynthesis;
+          synth.speak = utterance => window.__spoken.push(String(utterance && utterance.text || ''));
+        """)
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(f'http://127.0.0.1:{server.server_port}/?view=live&liveSample=400&liveSpeech=1')
+        page.locator('#password').fill('live-test')
+        page.locator('#login-form button').click()
+        expect(page.locator('#view-live')).to_be_visible()
+        page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+        expect(page.locator('#live-overlay')).to_contain_text('读写器 ✓')
+        expect(page.locator('#live-overlay')).to_contain_text('翻过来拍铭牌')
+        expect(page.locator('#live-matches')).to_contain_text('读写器')
+        expect(page.locator('#live-matches')).to_contain_text('元件盒')
+        page.wait_for_function('() => window.__spoken.length === 1')
+        page.wait_for_timeout(3500)
+        assert page.evaluate('window.__spoken.length') == 1
+        assert '读写器' in page.evaluate('window.__spoken[0]')
+        expect(page.locator('#live-groups img')).to_have_count(1)
+        page.locator('#live-shutter').click()
+        expect(page.locator('#live-groups img')).to_have_count(2)
+        page.locator('#live-groups button').first.click()
+        expect(page.locator('#live-groups img')).to_have_count(1)
+        page.locator('#live-close').click()
+        expect(page.locator('#view-collect')).to_be_visible()
+        assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
+        page.locator('#open-live').click()
+        expect(page.locator('#view-live')).to_be_visible()
+        expect(page.locator('#live-groups img')).to_have_count(1)
+        page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+        page.evaluate("""() => {
+          const loc = locations.find(item => item.code === 'BOX');
+          const select = document.querySelector('#live-location');
+          select.value = loc.id;
+          select.dispatchEvent(new Event('change', {bubbles: true}));
+        }""")
+        submitted = []
+
+        def batch_response(route):
+            if route.request.method != 'POST' or not route.request.url.endswith('/api/batches'):
+                return route.continue_()
+            submitted.append(route.request.post_data_json)
+            if len(submitted) == 1:
+                assert route.fetch().status == 201
+                route.abort()
+            else:
+                route.continue_()
+
+        page.route('**/api/batches', batch_response)
+        page.locator('#live-finish').click()
+        expect(page.locator('#live-status')).to_contain_text('草稿已保留')
+        page.locator('#live-finish').click()
+        expect(page.locator('#view-batch')).to_be_visible()
+        assert len(submitted) == 2 and submitted[0]['id'] == submitted[1]['id']
+        assert submitted[0]['photo_notes'] == submitted[1]['photo_notes']
+        assert '读写器' in submitted[0]['note']
+        assert any('读写器' in note for note in submitted[0]['photo_notes'].values())
+        batches = page.evaluate('() => api("/api/batches")')
+        assert len(batches) == 1
+        replay = page.evaluate("""batch => api('/api/batches', {method: 'POST', body: {
+          id: batch.id, location_id: batch.location_id, photos: batch.photos,
+          note: batch.note, photo_notes: batch.photo_notes}})""", batches[0])
+        assert replay['id'] == batches[0]['id']
+        assert len(page.evaluate('() => api("/api/batches")')) == 1
+        assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert errors == [], errors
+        browser.close()
+    server.shutdown()
+print('browser_live ok')

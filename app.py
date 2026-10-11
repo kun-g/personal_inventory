@@ -267,6 +267,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_photos(app)
     from recognition import install
     install(app)
+    from live_capture import install as install_live_capture
+    install_live_capture(app)
     from batches import install as install_batches
     install_batches(app, validate_item, item_dict, now)
     from agent_api import install as install_agent_api

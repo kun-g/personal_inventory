@@ -1,0 +1,190 @@
+'use strict';
+const LIVE_SAMPLE_MS = (() => {
+ const value = Number(new URLSearchParams(location.search).get('liveSample'));
+ return value >= 200 && value <= 10000 ? value : 3000;
+})();
+let liveToken = 0, liveTimer = 0, liveHinting = false, liveGroups = [], liveURLs = [];
+let liveLastSpoken = '', liveLastAuto = '', liveHint = {name: '', model_visible: false, missing_evidence: '', action: ''};
+const liveVideo = () => $('live-video');
+
+function livePhotos() { return liveGroups.flatMap(group => group.photos); }
+function liveForeignDraft() { return batchUpload.photos.some(photo => photo.source !== 'live'); }
+
+function fillLiveLocation() {
+ const selected = $('live-location').value || batchUpload.location_id || $('batch-location').value || '';
+ $('live-location').innerHTML = locationOptions('选择存放位置', {activeOnly: true, selected});
+ if (selected) $('live-location').value = selected;
+ enhanceLocationSelect('live-location');
+}
+
+function renderLiveGroups() {
+ liveURLs.forEach(url => URL.revokeObjectURL(url));
+ liveURLs = [];
+ $('live-groups').innerHTML = liveGroups.map(group => `<section class="live-group"><h3>${escapeHTML(group.label || group.key)}</h3><div class="live-film">${group.photos.map((photo, index) => {
+  const src = URL.createObjectURL(photoBlob(photo));
+  liveURLs.push(src);
+  return `<figure><img src="${src}" alt="${escapeHTML(group.label || '抓拍')}"><button type="button" data-live-group="${escapeHTML(group.key)}" data-live-index="${index}" aria-label="删除这张抓拍">×</button></figure>`;
+ }).join('')}</div></section>`).join('');
+ document.querySelectorAll('[data-live-index]').forEach(button => button.onclick = () => removeLivePhoto(button.dataset.liveGroup, Number(button.dataset.liveIndex)));
+}
+
+function renderLiveMatches(matches) {
+ $('live-matches').innerHTML = (matches || []).slice(0, 3).map(match => `<div class="live-match">${match.thumbnail ? `<img src="${escapeHTML(match.thumbnail)}" alt="">` : ''}<span><b>${escapeHTML(match.name)}</b><small>${escapeHTML(match.location || '')}</small></span></div>`).join('');
+}
+
+async function removeLivePhoto(key, index) {
+ const group = liveGroups.find(item => item.key === key);
+ if (!group || !group.photos[index]) return;
+ group.photos.splice(index, 1);
+ if (!group.photos.length) liveGroups = liveGroups.filter(item => item !== group);
+ try { await stageLivePhotos(livePhotos(), $('live-location').value); }
+ catch (error) { $('live-status').textContent = error.message; }
+ renderLiveGroups();
+}
+
+function grabLiveFrame(maxEdge, quality) {
+ const video = liveVideo();
+ const width = video.videoWidth, height = video.videoHeight;
+ if (!width || !height) return Promise.resolve(null);
+ const scale = maxEdge ? Math.min(1, maxEdge / Math.max(width, height)) : 1;
+ const canvas = $('live-canvas');
+ canvas.width = Math.max(1, Math.round(width * scale));
+ canvas.height = Math.max(1, Math.round(height * scale));
+ canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+ return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+}
+
+async function rememberLiveStill(hint) {
+ const blob = await grabLiveFrame(null, 0.92);
+ if (!blob) return;
+ const photo = await snapshotBatchPhoto(new File([blob], 'live.jpg', {type: 'image/jpeg'}));
+ const key = LiveLogic.groupKey(hint);
+ photo.source = 'live';
+ photo.liveGroup = key;
+ photo.liveLabel = LiveLogic.overlayText(hint);
+ photo.liveNote = photo.liveLabel;
+ let group = liveGroups.find(item => item.key === key);
+ if (!group) liveGroups.push(group = {key, label: photo.liveLabel, photos: []});
+ group.label = photo.liveLabel;
+ group.photos.push(photo);
+ try { await stageLivePhotos(livePhotos(), $('live-location').value); }
+ catch (error) {
+  group.photos.pop();
+  if (!group.photos.length) liveGroups = liveGroups.filter(item => item !== group);
+  $('live-status').textContent = error.message;
+  return;
+ }
+ renderLiveGroups();
+ $('live-status').textContent = `已抓到 ${livePhotos().length} 张，结束时提交到待整理。`;
+}
+
+function showLiveHint(hint) {
+ liveHint = hint;
+ $('live-overlay').textContent = LiveLogic.overlayText(hint);
+ renderLiveMatches(hint.possible_matches);
+ const spoken = LiveLogic.speechText(hint);
+ if (LiveLogic.shouldSpeak($('live-speech').checked, liveLastSpoken, spoken) && window.speechSynthesis) {
+  liveLastSpoken = spoken;
+  speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(spoken);
+  utterance.lang = 'zh-CN';
+  speechSynthesis.speak(utterance);
+ }
+ if (hint.capture_suggested && !hint.degraded) {
+  const key = LiveLogic.hintKey(hint);
+  if (key !== liveLastAuto) { liveLastAuto = key; rememberLiveStill(hint); }
+ }
+}
+
+function scheduleLiveSample(delay = LIVE_SAMPLE_MS) {
+ clearTimeout(liveTimer);
+ liveTimer = setTimeout(sampleLiveFrame, delay);
+}
+
+async function sampleLiveFrame() {
+ const video = liveVideo();
+ if ($('view-live').classList.contains('hidden') || !video.srcObject) return;
+ if (!liveHinting && video.videoWidth) {
+  liveHinting = true;
+  try {
+   const blob = await grabLiveFrame(480, 0.7);
+   if (blob) {
+    const form = new FormData();
+    form.append('frame', blob, 'frame.jpg');
+    showLiveHint(await api('/api/live/hints', {method: 'POST', body: form, timeout: 10000, background: true}));
+   }
+  } catch (error) {
+   $('live-status').textContent = error.message || '这一帧已跳过';
+  } finally { liveHinting = false; }
+ }
+ if (!$('view-live').classList.contains('hidden') && liveVideo().srcObject) scheduleLiveSample();
+}
+
+function stopLiveCapture() {
+ liveToken++;
+ clearTimeout(liveTimer);
+ liveTimer = 0;
+ const video = liveVideo();
+ const stream = video && video.srcObject;
+ if (stream) stream.getTracks().forEach(track => track.stop());
+ if (video) video.srcObject = null;
+}
+
+async function restoreLiveGroups() {
+ await restoreBatchUpload();
+ liveGroups = [];
+ for (const photo of batchUpload.photos) {
+  if (photo.source !== 'live') continue;
+  let group = liveGroups.find(item => item.key === photo.liveGroup);
+  if (!group) liveGroups.push(group = {key: photo.liveGroup, label: photo.liveLabel || photo.liveGroup, photos: []});
+  group.photos.push(photo);
+ }
+ renderLiveGroups();
+}
+
+async function openLiveCapture() {
+ const current = ++liveToken;
+ clearTimeout(liveTimer);
+ const params = new URLSearchParams(location.search);
+ if (params.get('liveSpeech') === '1') $('live-speech').checked = true;
+ $('live-status').textContent = '正在打开摄像头…';
+ // Start the permission request in the click turn. iOS drops it after an await.
+ const streamPromise = navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}}, audio: false})
+  .catch(() => navigator.mediaDevices.getUserMedia({video: true, audio: false}));
+ await restoreLiveGroups();
+ fillLiveLocation();
+ if (liveForeignDraft()) $('live-status').textContent = '收集页还有未提交的照片。边拍边录不会覆盖它们；请先保存或清空。';
+ let stream;
+ try { stream = await streamPromise; }
+ catch { if (current === liveToken) $('live-status').textContent = '无法打开摄像头。请允许使用摄像头后重试。'; return; }
+ if (current !== liveToken || $('view-live').classList.contains('hidden')) {
+  stream.getTracks().forEach(track => track.stop());
+  return;
+ }
+ const video = liveVideo();
+ video.srcObject = stream;
+ await video.play().catch(() => {});
+ if (!$('live-status').textContent.startsWith('收集页')) $('live-status').textContent = '把物品拿到画面中央。可以手动拍，画面清楚时也会自动抓一张。';
+ scheduleLiveSample(Math.min(LIVE_SAMPLE_MS, 400));
+}
+
+$('open-live').onclick = () => switchView('live');
+$('live-shutter').onclick = () => rememberLiveStill(liveHint);
+$('live-close').onclick = () => switchView('collect');
+$('live-location').onchange = async () => {
+ if (!livePhotos().length || liveForeignDraft()) return;
+ try { await stageLivePhotos(livePhotos(), $('live-location').value); }
+ catch (error) { $('live-status').textContent = error.message; }
+};
+$('live-finish').onclick = async () => {
+ const button = $('live-finish');
+ button.disabled = true;
+ try {
+  const packed = LiveLogic.batchText(liveGroups);
+  await finishLiveBatch({note: packed.note, locationId: $('live-location').value});
+  if ($('view-batch').classList.contains('hidden')) $('live-status').textContent = $('batch-upload-status').textContent;
+ } catch (error) {
+  $('live-status').textContent = error.message;
+ } finally { button.disabled = false; }
+};
+window.addEventListener('pagehide', stopLiveCapture);

@@ -117,7 +117,7 @@ $('batch-note').oninput=async()=>{
  batchUpload.note=$('batch-note').value;
  try{await persistBatchUpload();}catch{batchDraftError('说明草稿保存失败，请保持页面打开后重试。');}
 };
-$('batch-start').onclick=async()=>{
+async function submitBatchUpload(){
  if(batchBusy||!batchRestored)return;clearBatchConflict();if(!batchUpload.photos.length||!$('batch-location').value){$('batch-upload-status').textContent='请先选择照片和统一存放位置';return;}
  batchBusy=true;batchStopped=false;batchControls();let submitted=false;
  $('batch-progress-panel').classList.remove('hidden');$('batch-stop').disabled=false;renderBatchProgress(0);
@@ -136,7 +136,12 @@ $('batch-start').onclick=async()=>{
   }
   if(batchStopped)throw new Error('已停止上传');
   $('batch-stop').disabled=true;$('batch-progress-label').textContent='照片已保存，正在提交整理';
-  const b=await api('/api/batches',{method:'POST',body:{id:batchUpload.id,location_id:batchUpload.location_id,photos:[...new Set(batchUpload.photos.map(p=>p.id))],note:batchUpload.note}});
+  const photos=[...new Set(batchUpload.photos.map(p=>p.id))];
+  const body={id:batchUpload.id,location_id:batchUpload.location_id,photos,note:batchUpload.note};
+  const photoNotes={};
+  for(const p of batchUpload.photos) if(p.id&&p.liveNote) photoNotes[p.id]=p.liveNote;
+  if(Object.keys(photoNotes).length) body.photo_notes=photoNotes;
+  const b=await api('/api/batches',{method:'POST',body});
   submitted=true;batchRetry=false;clearBatchConflict();
   await resetBatchUpload(b.photos);await loadBatchList();switchView('batch');$('batch-upload-status').textContent='照片已保存，后台整理中。可以继续上传下一批。';
  }catch(e){
@@ -148,7 +153,8 @@ $('batch-start').onclick=async()=>{
   else $('batch-upload-status').textContent=e.message+(e.reselectPhoto?'。其他照片和位置已保留。':'。草稿已保留，可再次点击重试。');
  }
  finally{batchBusy=false;batchTransfer=null;batchCurrentPhoto=-1;$('batch-progress-panel').classList.add('hidden');batchControls();if(typeof document!=='undefined'){document.querySelectorAll('[data-batch-remove]').forEach(button=>button.disabled=false);document.querySelectorAll('[data-batch-photo]').forEach(el=>el.querySelector('.photo-transfer-state').textContent=batchUpload.photos[Number(el.dataset.batchPhoto)]?.id?'✓ 已保存':'本机');}}
-};
+}
+$('batch-start').onclick=submitBatchUpload;
 $('batch-open-original').onclick=async()=>{
  if(batchBusy||!batchRestored||!batchConflict)return;
  batchBusy=true;batchControls();const bid=batchConflict.batch_id;
@@ -176,4 +182,34 @@ async function initBatchView(){
  if(batchBusy)return;
  batchControls();
  try{const saved=await batchLocalChain.then(()=>true,()=>false);await restoreBatchUpload();const selected=batchUpload.location_id||$('capture-location').value;$('batch-location').innerHTML=locationOptions('选择统一位置',{activeOnly:true,selected});$('batch-location').value=selected;$('batch-note').value=batchUpload.note;renderBatchPhotos();renderRecoveredNote();await loadBatchList();if(!saved)batchDraftError('草稿尚未保存，请保持页面打开后重试保存草稿。');}catch(e){batchDraftError(e.message);}finally{batchControls();}
+}
+function liveDraftBlocked(){return batchUpload.photos.some(photo=>photo.source!=='live');}
+async function stageLivePhotos(photos, locationId){
+ await restoreBatchUpload();
+ if(batchBusy) throw new Error('正在保存上一批，请稍后再拍');
+ if(liveDraftBlocked()) throw new Error('收集页还有未提交的照片，请先保存或清空后再边拍边录');
+ batchUpload.photos=photos;
+ if(locationId){
+  batchUpload.location_id=locationId;
+  $('batch-location').innerHTML=locationOptions('选择统一位置',{activeOnly:true,selected:locationId});
+  $('batch-location').value=locationId;
+  if(typeof enhanceLocationSelect==='function') enhanceLocationSelect('batch-location');
+ }
+ await persistBatchUpload();
+ renderBatchPhotos();
+}
+async function finishLiveBatch({note, locationId}){
+ await restoreBatchUpload();
+ if(liveDraftBlocked()) throw new Error('收集页还有未提交的照片，请先保存或清空后再结束边拍边录');
+ if(!batchUpload.photos.length) throw new Error('还没有抓到照片');
+ if(!locationId) throw new Error('请先选择存放位置');
+ batchUpload.note=note;
+ batchUpload.location_id=locationId;
+ $('batch-location').innerHTML=locationOptions('选择统一位置',{activeOnly:true,selected:locationId});
+ $('batch-location').value=locationId;
+ $('batch-note').value=note;
+ if(typeof enhanceLocationSelect==='function') enhanceLocationSelect('batch-location');
+ await persistBatchUpload();
+ renderBatchPhotos();
+ return submitBatchUpload();
 }

@@ -23,8 +23,15 @@ def _open(request, timeout):
 
 
 class AnthropicVisionModel:
+    def __init__(self, *, model=None, timeout=None):
+        # None keeps recognition on INVENTORY_VISION_MODEL and the long request budget.
+        self._model = model
+        self._timeout = timeout
+
     @property
     def name(self):
+        if self._model:
+            return self._model
         return os.environ.get('INVENTORY_VISION_MODEL', '').strip() or MODEL
 
     def complete(self, images, prompt, *, max_tokens):
@@ -60,7 +67,9 @@ class AnthropicVisionModel:
         try:
             # Non-streaming responses include the entire generation wait. Preserve
             # the small-request floor; allow 30 tokens/s plus 60s for input work.
-            with _open(req, timeout=max(240, 60 + max_tokens / 30)) as response:
+            # A caller-supplied timeout (live hints) replaces that budget.
+            timeout = self._timeout if self._timeout is not None else max(240, 60 + max_tokens / 30)
+            with _open(req, timeout=timeout) as response:
                 message = json.load(response)
         except HTTPError as exc:
             exc.close()
