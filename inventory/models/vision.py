@@ -20,13 +20,17 @@ def record_model_output(ctx, paths, reason, raw):
             stream.write(line + '\n')
 
 
+def parse_json_text(result):
+    if result.startswith('```'):
+        result = result.partition('\n')[2].rsplit('```', 1)[0].strip()
+    return json.loads(result)
+
+
 def complete_json(ctx, images, prompt, max_tokens=1800):
     with _MODEL_LOCK:
         result = ctx.model.complete(images, prompt, max_tokens=max_tokens)
-    if result.startswith('```'):
-        result = result.partition('\n')[2].rsplit('```', 1)[0].strip()
     try:
-        return json.loads(result)
+        return parse_json_text(result)
     except json.JSONDecodeError:
         record_model_output(ctx, images, 'unparseable', result)
         raise ModelError('unparseable') from None

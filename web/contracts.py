@@ -14,6 +14,7 @@ from inventory.audits import schema as audits
 from inventory.batches import schema as batches
 from inventory.items import schema as items
 from inventory.jobs import schema as jobs
+from inventory.live import schema as live
 from inventory.locations import schema as locations
 from inventory.photos import schema as photos
 from inventory.recognition import schema as recognition
@@ -103,6 +104,8 @@ OPERATIONS = (
     Operation('/api/jobs/<kind>/<job_id>', 'GET', 'job', jobs.JobResult, errors=codes('not_found')),
     Operation('/api/photos', 'POST', 'upload_photo', photos.UploadedPhoto, photos.UploadPhoto,
               request_media='multipart/form-data'),
+    Operation('/api/live/hints', 'POST', 'live_hint', live.LiveHint, live.LiveHintRequest,
+              codes('rate_limited'), request_media='multipart/form-data'),
     Operation('/api/showcase/photos/<kind>', 'POST', 'upload_showcase_photo', photos.UploadedPhoto,
               photos.UploadPhoto, request_media='multipart/form-data'),
     Operation('/api/photos/status', 'GET', 'photo_statuses', photos.PhotoStatuses),

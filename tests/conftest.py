@@ -58,7 +58,8 @@ def isolated_vision_http(monkeypatch, httpx_allowed_hosts):
     for name in tuple(os.environ):
         if name.lower().endswith('_proxy'):
             monkeypatch.delenv(name, raising=False)
-    for name in ('INVENTORY_ANTHROPIC_API_KEY', 'INVENTORY_ANTHROPIC_BASE_URL', 'INVENTORY_VISION_MODEL', 'INVENTORY_GOOGLE_BOOKS_API_KEY'):
+    for name in ('INVENTORY_ANTHROPIC_API_KEY', 'INVENTORY_ANTHROPIC_BASE_URL', 'INVENTORY_VISION_MODEL',
+                 'INVENTORY_LIVE_MODEL', 'INVENTORY_GOOGLE_BOOKS_API_KEY'):
         monkeypatch.delenv(name, raising=False)
     unexpected = []
 

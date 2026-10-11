@@ -169,7 +169,9 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 
 非流式请求的网络超时随输出预算调整：至少 240 秒，较大预算按 `60 + max_tokens / 30` 秒等待（24,000 tokens 为 860 秒）。这是客户端等待额度，代理或模型提供方仍可能更早超时。
 
-模型实现位于 `inventory/models/anthropic.py`，JSON 解析和私有输出诊断统一在 `inventory/models/vision.py`；提示词分别位于 `inventory/recognition/prompt.py`、`inventory/batches/prompt.py` 和 `inventory/items/prompt.py`。测试通过 `Context.model` 注入 `FakeVisionModel`（应用测试为 `app.model_context.model`），支持预设文本/JSON、调用顺序及照片文件名；不再配置独立的单件、批次或属性假识别器。`GET /api/meta` 返回当前 `model.name`，新失败任务增加 `error_code`、`retry`、`details.reason`，并继续保留原 `error` 文案。提示词与请求体的全文快照见 `tests/snapshots/`。
+收集页的「边拍边录」用摄像头给出短提示。低分辨率画面会发送到云端模型识别（`POST /api/live/hints`），只在内存中传给模型，不写入库存照片，也不入库；每个会话最多每 2 秒接受一帧，超时或正在处理的旧帧直接丢掉。模型不可用、超时或缺少密钥时仍返回一条可显示的提示，不中断拍摄。用户留下的静帧和提示摘要结束后走原来的批次上传与草稿恢复。提示词在 `inventory/live/prompt.py`。
+
+模型实现位于 `inventory/models/anthropic.py`，JSON 解析和私有输出诊断统一在 `inventory/models/vision.py`；提示词分别位于 `inventory/recognition/prompt.py`、`inventory/batches/prompt.py`、`inventory/items/prompt.py` 和 `inventory/live/prompt.py`。测试通过 `Context.model` 注入 `FakeVisionModel`（应用测试为 `app.model_context.model`），支持预设文本/JSON、调用顺序及照片文件名；不再配置独立的单件、批次或属性假识别器。`GET /api/meta` 返回当前 `model.name`，新失败任务增加 `error_code`、`retry`、`details.reason`，并继续保留原 `error` 文案。提示词与请求体的全文快照见 `tests/snapshots/`。
 
 配置使用应用专用环境变量：
 
@@ -179,6 +181,7 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 | `INVENTORY_ANTHROPIC_API_KEY` | 必填，启动时从 1Password 注入 |
 | `INVENTORY_GOOGLE_BOOKS_API_KEY` | 可选，书籍 ISBN 补全的 Google Books 回退查询密钥，通过 1Password 注入 |
 | `INVENTORY_VISION_MODEL` | 可选，覆盖默认模型 `claude-sonnet-5-5` |
+| `INVENTORY_LIVE_MODEL` | 可选，覆盖边拍边录提示模型，默认 `claude-haiku-5-5`。不影响上面的识别模型 |
 
 API 根地址需有有效端口（如有），不能包含用户信息、查询参数或片段。请求不使用环境或系统配置的 HTTP/HTTPS 代理，仅连接 `INVENTORY_ANTHROPIC_BASE_URL` 指定的服务，避免本机 HTTP 调试请求绕经外部代理。
 

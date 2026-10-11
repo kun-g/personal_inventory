@@ -10,6 +10,7 @@ from inventory.db import immediate
 UNLOCATED = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:unlocated'))
 # This is the established built-in location ID; keep existing QR labels valid.
 CARRY = '3e25f294-1d31-4aeb-b681-3ddd217f9e5e'
+UNLOCATED_NAME = '未定位'
 SYSTEM_TYPES = {UNLOCATED: 'unlocated', CARRY: 'carry'}
 
 
@@ -30,7 +31,7 @@ def initialize(ctx, logger):
     with immediate(conn):
         # Discard the old heuristic flags; identity comes only from these two fixed IDs.
         conn.execute('UPDATE locations SET is_system=0,system_type=NULL WHERE id NOT IN (?,?)', (UNLOCATED, CARRY))
-        for loc_id, code, name in [(UNLOCATED, 'UNLOCATED', '未定位'), (CARRY, 'CARRY', '随身 / 在用')]:
+        for loc_id, code, name in [(UNLOCATED, 'UNLOCATED', UNLOCATED_NAME), (CARRY, 'CARRY', '随身 / 在用')]:
             system_type = SYSTEM_TYPES[loc_id]
             conn.execute('UPDATE locations SET is_system=1,system_type=? WHERE id=?', (system_type, loc_id))
             before = get(conn, loc_id)
@@ -99,7 +100,7 @@ def ensure_import_location(ctx, name=''):
     """Resolve legacy import locations with the existing tombstone protection."""
     conn = ctx.conn
     if not name:
-        conn.execute("INSERT OR IGNORE INTO locations(id,code,name,parent_id,created_at,is_system,system_type) VALUES(?,?,?,?,?,1,'unlocated')", (UNLOCATED, 'UNLOCATED', '未定位', None, now()))
+        conn.execute("INSERT OR IGNORE INTO locations(id,code,name,parent_id,created_at,is_system,system_type) VALUES(?,?,?,?,?,1,'unlocated')", (UNLOCATED, 'UNLOCATED', UNLOCATED_NAME, None, now()))
         return UNLOCATED
     loc_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'inventory:legacy-location:' + name))
     code = 'OLD-' + loc_id[:6].upper()
@@ -254,3 +255,23 @@ class RevertLocation(UpdateLocation):
     fields = frozenset(('version', 'reason', 'history_id'))
     kind = 'location_revert'
     action = 'revert'
+
+
+def path_labels(conn):
+    """Return a function that walks parent links the same way the inventory page does."""
+    rows = {row['id']: row for row in conn.execute('SELECT id, name, parent_id FROM locations')}
+
+    def label(loc_id):
+        parts = []
+        seen = set()
+        current = loc_id
+        while current and current not in seen:
+            seen.add(current)
+            row = rows.get(current)
+            if row is None:
+                break
+            parts.append(row['name'])
+            current = row['parent_id']
+        return ' / '.join(reversed(parts)) if parts else UNLOCATED_NAME
+
+    return label

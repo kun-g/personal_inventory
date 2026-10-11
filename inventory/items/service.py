@@ -417,3 +417,51 @@ def merge_candidate(ctx, candidate, payload, *, reason):
 def revert_candidate_merge(ctx, record, *, reason):
     from inventory.items.merging import revert
     return revert(ctx, record, reason=reason)
+
+
+def _overlap(query, field):
+    """Query contained in the field, the same direction as search_items name/model filters."""
+    query = (query or '').strip()
+    field = (field or '').strip()
+    if len(query) < 2 or len(field) < 2:
+        return 0
+    left, right = query.casefold(), field.casefold()
+    if left == right:
+        return 2
+    if left in right:
+        return 1
+    return 0
+
+
+def find_similar_items(conn, name='', model='', limit=3):
+    """Closest stock rows for a live hint.
+
+    Name and model use the one-way casefold containment of MCP search_items.
+    Notes are not searched. Model matches rank above name matches.
+    There is no vector index. At most `limit` rows.
+    """
+    from inventory.locations.service import path_labels
+    name = (name or '').strip()
+    model = (model or '').strip()
+    if limit < 1 or (len(name) < 2 and len(model) < 2):
+        return []
+    label = path_labels(conn)
+    ranked = []
+    for row in conn.execute('SELECT * FROM items'):
+        item = item_dict(row)
+        model_score = _overlap(model, item['model'])
+        name_score = _overlap(name, item['name'])
+        points = model_score * 2 + name_score
+        if points:
+            ranked.append((-points, item['name'].casefold(), item['id'], item))
+    ranked.sort()
+    found = []
+    for _, _, _, item in ranked[:limit]:
+        photo = item['photos'][0] if item['photos'] else None
+        found.append({
+            'id': item['id'],
+            'name': item['name'],
+            'location': label(item['location_id']),
+            'thumbnail': '/photos/' + photo if photo else None,
+        })
+    return found
