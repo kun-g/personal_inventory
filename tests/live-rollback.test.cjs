@@ -73,6 +73,21 @@ test('two stills started together cannot pass the batch limit', async () => {
  assert.equal(page.saved.length, 2);
 });
 
+test('a still that has not come back from the camera holds its slot', async () => {
+ const page = harness(1);
+ const waiting = [];
+ page.context.grabLiveFrame = () => new Promise(resolve => waiting.push(resolve));
+ const hint = {name: '笔', model_visible: false, missing_evidence: '', action: '正面', degraded: '', capture_suggested: false};
+ const first = page.context.rememberLiveStill(hint);
+ const second = page.context.rememberLiveStill({...hint, name: '夹子'});
+ assert.equal(waiting.length, 1);
+ waiting[0](new Blob(['jpeg'], {type: 'image/jpeg'}));
+ await first;
+ await second;
+ assert.equal(page.saved.length, 1);
+ assert.equal(page.saved[0].length, 1);
+});
+
 test('manual and auto stills stop at the batch limit, and wording does not recapture', async () => {
  const page = harness(2);
  const hint = {name: '笔', model_visible: false, missing_evidence: '', action: '正面', degraded: '', capture_suggested: true};

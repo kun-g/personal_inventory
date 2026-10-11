@@ -122,6 +122,7 @@ $('batch-note').oninput=async()=>{
 };
 async function submitBatchUpload(){
  if(batchBusy||!batchRestored)return;clearBatchConflict();if(!batchUpload.photos.length||!$('batch-location').value){$('batch-upload-status').textContent='请先选择照片和统一存放位置';return;}
+ if(batchUpload.photos.length>BATCH_PHOTO_LIMIT){$('batch-upload-status').textContent=`每批最多保留 ${BATCH_PHOTO_LIMIT} 张照片，请先保存这一批`;return;}
  batchBusy=true;batchStopped=false;batchControls();let submitted=false;
  $('batch-progress-panel').classList.remove('hidden');$('batch-stop').disabled=false;renderBatchProgress(0);
  try{
@@ -191,6 +192,7 @@ async function stageLivePhotos(photos, locationId){
  await restoreBatchUpload();
  if(batchBusy) throw new Error('正在保存上一批，请稍后再拍');
  if(liveDraftBlocked()) throw new Error('收集页还有未提交的照片，请先保存或清空后再边拍边录');
+ if(photos.length>BATCH_PHOTO_LIMIT) throw new Error(`每批最多保留 ${BATCH_PHOTO_LIMIT} 张照片，请先保存这一批`);
  const previousPhotos=batchUpload.photos, previousLocation=batchUpload.location_id;
  batchUpload.photos=photos;
  if(locationId){

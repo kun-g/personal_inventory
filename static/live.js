@@ -3,11 +3,12 @@ const LIVE_SAMPLE_MS = (() => {
  const value = Number(new URLSearchParams(location.search).get('liveSample'));
  return value >= 200 && value <= 10000 ? value : 3000;
 })();
-let liveToken = 0, liveTimer = 0, liveHinting = false, liveGroups = [], liveURLs = [];
+let liveToken = 0, liveTimer = 0, liveHinting = false, liveGroups = [], liveURLs = [], livePendingStills = 0;
 let liveLastSpoken = '', liveLastAuto = '', liveHint = {name: '', model_visible: false, missing_evidence: '', action: ''};
 const liveVideo = () => $('live-video');
 
 function livePhotos() { return liveGroups.flatMap(group => group.photos); }
+function liveStillRoom() { return LiveLogic.canTakeStill(livePhotos().length + livePendingStills, BATCH_PHOTO_LIMIT); }
 function liveForeignDraft() { return batchUpload.photos.some(photo => photo.source !== 'live'); }
 
 function fillLiveLocation() {
@@ -26,7 +27,7 @@ function renderLiveGroups() {
   return `<figure><img src="${src}" alt="${escapeHTML(group.label || '抓拍')}"><button type="button" data-live-group="${escapeHTML(group.key)}" data-live-index="${index}" aria-label="删除这张抓拍">×</button></figure>`;
  }).join('')}</div></section>`).join('');
  document.querySelectorAll('[data-live-index]').forEach(button => button.onclick = () => removeLivePhoto(button.dataset.liveGroup, Number(button.dataset.liveIndex)));
- $('live-shutter').disabled = !LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT);
+ $('live-shutter').disabled = !liveStillRoom();
 }
 
 function renderLiveMatches(matches) {
@@ -58,37 +59,47 @@ function grabLiveFrame(maxEdge, quality) {
 }
 
 async function rememberLiveStill(hint) {
- if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
+ if (!liveStillRoom()) {
   $('live-status').textContent = LiveLogic.FULL_BATCH;
   $('live-shutter').disabled = true;
   return;
  }
- const blob = await grabLiveFrame(null, 0.92);
- if (!blob) return;
- const photo = await snapshotBatchPhoto(new File([blob], 'live.jpg', {type: 'image/jpeg'}));
- if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
-  $('live-status').textContent = LiveLogic.FULL_BATCH;
-  $('live-shutter').disabled = true;
-  return;
+ livePendingStills++;
+ let holding = true;
+ $('live-shutter').disabled = !liveStillRoom();
+ try {
+  const blob = await grabLiveFrame(null, 0.92);
+  if (!blob) return;
+  const photo = await snapshotBatchPhoto(new File([blob], 'live.jpg', {type: 'image/jpeg'}));
+  if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
+   $('live-status').textContent = LiveLogic.FULL_BATCH;
+   $('live-shutter').disabled = true;
+   return;
+  }
+  const key = LiveLogic.groupKey(hint);
+  photo.source = 'live';
+  photo.liveGroup = key;
+  photo.liveLabel = LiveLogic.overlayText(hint);
+  photo.liveNote = photo.liveLabel;
+  let group = liveGroups.find(item => item.key === key);
+  if (!group) liveGroups.push(group = {key, label: photo.liveLabel, photos: []});
+  group.label = photo.liveLabel;
+  group.photos.push(photo);
+  livePendingStills--;
+  holding = false;
+  try { await stageLivePhotos(livePhotos(), $('live-location').value); }
+  catch (error) {
+   group.photos.pop();
+   if (!group.photos.length) liveGroups = liveGroups.filter(item => item !== group);
+   $('live-status').textContent = error.message;
+   return;
+  }
+  renderLiveGroups();
+  $('live-status').textContent = `已抓到 ${livePhotos().length} 张，结束时提交到待整理。`;
+ } finally {
+  if (holding) livePendingStills--;
+  $('live-shutter').disabled = !liveStillRoom();
  }
- const key = LiveLogic.groupKey(hint);
- photo.source = 'live';
- photo.liveGroup = key;
- photo.liveLabel = LiveLogic.overlayText(hint);
- photo.liveNote = photo.liveLabel;
- let group = liveGroups.find(item => item.key === key);
- if (!group) liveGroups.push(group = {key, label: photo.liveLabel, photos: []});
- group.label = photo.liveLabel;
- group.photos.push(photo);
- try { await stageLivePhotos(livePhotos(), $('live-location').value); }
- catch (error) {
-  group.photos.pop();
-  if (!group.photos.length) liveGroups = liveGroups.filter(item => item !== group);
-  $('live-status').textContent = error.message;
-  return;
- }
- renderLiveGroups();
- $('live-status').textContent = `已抓到 ${livePhotos().length} 张，结束时提交到待整理。`;
 }
 
 function showLiveHint(hint) {
@@ -106,7 +117,7 @@ function showLiveHint(hint) {
  if (hint.capture_suggested && !hint.degraded) {
   const key = LiveLogic.autoCaptureKey(hint);
   if (key !== liveLastAuto) {
-   if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
+   if (!liveStillRoom()) {
     $('live-status').textContent = LiveLogic.FULL_BATCH;
     $('live-shutter').disabled = true;
    }

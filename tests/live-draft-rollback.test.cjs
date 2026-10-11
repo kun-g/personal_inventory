@@ -104,3 +104,33 @@ test('a failed still does not stay in the draft or the memory list', async () =>
  assert.deepEqual(page.lists().memory, ['still-1']);
  assert.deepEqual(page.lists().ui, ['still-1']);
 });
+
+test('an oversized list is refused before the draft is saved or any photo is uploaded', async () => {
+ const page = harness();
+ let uploads = 0, posts = 0;
+ page.context.uploadPhotoWithProgress = () => {
+  uploads++;
+  return {promise: Promise.resolve({id: 'uploaded'})};
+ };
+ page.context.photoBytes = async photo => photo.bytes;
+ page.context.api = async () => { posts++; return {id: 'batch', photos: []}; };
+ page.context.$('live-location').value = 'box';
+ await page.context.rememberLiveStill(hint);
+ await assert.rejects(page.run(`(async () => {
+  const extra = [];
+  for (let i = 0; i < BATCH_PHOTO_LIMIT + 1; i++) extra.push({name: 'p' + i, source: 'live', bytes: new Uint8Array([1]).buffer});
+  await stageLivePhotos(extra, 'box');
+ })()`), /最多保留/);
+ assert.deepEqual(page.lists().memory, ['still-1']);
+ assert.deepEqual(page.manifest(), ['still-1']);
+ await page.run(`
+  batchUpload.photos = [];
+  for (let i = 0; i < BATCH_PHOTO_LIMIT + 1; i++) batchUpload.photos.push({name: 'p' + i, source: 'live', bytes: new Uint8Array([1]).buffer});
+ `);
+ page.context.$('batch-location').value = 'box';
+ await page.run('submitBatchUpload()');
+ assert.equal(uploads, 0);
+ assert.equal(posts, 0);
+ assert.match(page.context.$('batch-upload-status').textContent, /最多保留/);
+ assert.deepEqual(page.manifest(), ['still-1']);
+});
