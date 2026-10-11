@@ -70,12 +70,26 @@
   function finishSave(current, submitted, response) {
     // Compare content, not timing: edits made while fetch was pending survive.
     const unchanged = equal(current.answers, submitted.answers) && equal(current.manual, submitted.manual) &&
-      equal(current.boxInputs, submitted.boxInputs) && equal(current.mergeConflicts, submitted.mergeConflicts)
+      equal(current.boxInputs, submitted.boxInputs) && equal(current.mergeConflicts, submitted.mergeConflicts) && equal(current.mergeSession, submitted.mergeSession)
     return {answers: clone(unchanged ? response.answers : current.answers),
       manual: clone(unchanged ? response.manual : current.manual), dirty: !unchanged,
       revision: response.revision, savedAt: response.saved_at, base: clone(response)}
   }
-  const api = {fields, clone, wireAnswer, blankAnswer, sameAnswer, equal, validBox, colorFor, boxesFor, targetsFor, mergeDrafts, finishSave}
+  function mergedChangesIncluded(before, merged, saved) {
+    const normalize = document => Object.fromEntries(Object.entries(flat(document)).map(([id, row]) =>
+      [id, {...wireAnswer(row), ...(row.id ? {id: row.id, region: row.region || '', parent_review_id: row.parent_review_id || ''} : {})}]))
+    const b = normalize(before), m = normalize(merged), s = normalize(saved)
+    for (const id of new Set([...Object.keys(b), ...Object.keys(m)])) {
+      if (equal(b[id], m[id])) continue
+      if (!m[id]) { if (s[id]) return false; continue }
+      if (!s[id]) return false
+      for (const field of new Set([...Object.keys(b[id] || {}), ...Object.keys(m[id])])) {
+        if (!equal(b[id]?.[field], m[id][field]) && !equal(m[id][field], s[id][field])) return false
+      }
+    }
+    return true
+  }
+  const api = {fields, clone, wireAnswer, blankAnswer, sameAnswer, equal, validBox, colorFor, boxesFor, targetsFor, mergeDrafts, finishSave, mergedChangesIncluded}
   if (typeof module !== 'undefined') module.exports = api
   else root.ReviewCore = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

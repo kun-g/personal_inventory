@@ -30,6 +30,8 @@ const state = {
   banner: null,
   undo: null,
   conflict: null,
+  conflictArchive: [],
+  mergeSession: null,
   pickQuery: '',
   base: {answers: {}, manual: []},
   mergeConflicts: [],
@@ -115,7 +117,7 @@ function writeStore(key, value) {
 
 function persistLocal() {
   writeStore(LOCAL_KEY, {base_revision: state.revision, dirty: state.dirty,
-    answers: state.answers, manual: state.manual, base: state.base, mergeConflicts: state.mergeConflicts, boxInputs: state.boxInputs})
+    answers: state.answers, manual: state.manual, base: state.base, mergeConflicts: state.mergeConflicts, mergeSession: state.mergeSession, boxInputs: state.boxInputs})
 }
 
 function markDirty() {
@@ -185,6 +187,8 @@ function downloadDraft() {
     boxInputs: state.boxInputs,
     unreadableStores: state.unreadableStores,
     conflict: state.conflict,
+    conflictArchive: state.conflictArchive,
+    mergeSession: state.mergeSession,
     mergeConflicts: state.mergeConflicts,
   }, null, 2)], { type: 'application/json' })
   const link = document.createElement('a')
@@ -276,10 +280,11 @@ function processingFor(id) {
 }
 const receiptLabels = {created: '已入库', existing: '已核实已有', ignored: '已处理忽略', reshoot: '待补拍', split_pending: '拆分待确认', failed: '处理失败'}
 function needsAction(candidate, answer) {
+  if (answer.choice === 'reshoot') return true
   const entry = processingFor(candidate.review_id)
   if (entry) return !sameAnswer(answer, entry.source) || ['reshoot', 'split_pending', 'failed'].includes(entry.kind)
   if (candidate.inventory_state === 'already_updated' && !state.answers[candidate.review_id]) return false
-  return !isComplete(answer) || Boolean(state.processing?.round_count)
+  return !isComplete(answer) || ['new', 'existing'].includes(answer.choice)
 }
 function processingHtml(candidate, answer) {
   const entry = processingFor(candidate.review_id)
@@ -309,7 +314,7 @@ function render() {
       <button class="primary" id="save" ${saving ? 'disabled' : ''}>保存核对${state.dirty ? ' · 有修改' : ''}</button><button id="undo" ${state.undo ? '' : 'disabled'}>撤销</button></div>
     <div id="review-status" class="muted">${state.dirty ? '有未保存标注' : state.revision ? '核对已保存 · 修订 ' + state.revision : '数量与单位可后补'} · 保存后由助理处理入库</div>
     <div id="banner" class="banner" hidden role="status"></div>
-    ${state.conflict ? `<div class="banner warn" id="conflict-bar">本机冲突草稿完整保留。<button id="download-conflict">下载冲突草稿</button><button id="restore-conflict">合并草稿</button></div>` : ''}
+    ${state.conflict ? `<div class="banner warn" id="conflict-bar">本机冲突草稿完整保留。<select id="conflict-choice" aria-label="未解决的冲突草稿" ${state.mergeConflicts.length ? 'disabled' : ''}>${unresolvedDrafts().map((draft, index) => `<option value="${escapeAttr(draft.conflict_id)}" ${draft.conflict_id === state.conflict.conflict_id ? 'selected' : ''}>草稿 ${index + 1} · 基于修订 ${draft.base_revision}</option>`).join('')}</select><button id="download-conflict">下载冲突草稿</button><button id="restore-conflict" ${state.mergeConflicts.length ? 'disabled' : ''}>合并草稿</button></div>` : ''}
     ${conflictHtml()}
     <div class="filters"><input id="query" type="search" placeholder="搜索名称、备注、编号" value="${escapeAttr(state.query)}">
     <select id="region"><option value="">全部区域</option>${REGIONS.map(r => `<option value="${escapeAttr(r)}" ${r === state.region ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('')}</select>
@@ -480,6 +485,10 @@ function bind() {
       if (value === undefined) delete row[c.field]; else row[c.field] = clone(value)
     }
     state.mergeConflicts.splice(Number(button.dataset.resolve), 1)
+    if (state.mergeSession) {
+      state.mergeSession.result = clone({answers: state.answers, manual: state.manual})
+      state.mergeSession.ready = state.mergeConflicts.length === 0
+    }
     markDirty(); render()
   }))
   app.querySelectorAll('[data-boxes]').forEach(field => field.addEventListener('input', () => {
@@ -517,6 +526,10 @@ function bind() {
   document.querySelector('#undo').addEventListener('click', undoLast)
   document.querySelector('#download-conflict')?.addEventListener('click', downloadConflict)
   document.querySelector('#restore-conflict')?.addEventListener('click', restoreConflict)
+  document.querySelector('#conflict-choice')?.addEventListener('change', event => {
+    state.conflict = unresolvedDrafts().find(draft => draft.conflict_id === event.target.value)
+    render()
+  })
   document.querySelector('#download').addEventListener('click', downloadDraft)
   document.querySelector('#copy').addEventListener('click', copySummary)
   document.querySelector('#add').addEventListener('click', addManual)
@@ -641,7 +654,7 @@ function openPicker(id) {
 
 function downloadConflict() {
   if (!state.conflict) return
-  const blob = new Blob([JSON.stringify({current: state.conflict, archive: readStore(CONFLICT_KEY)}, null, 2)], { type: 'application/json' })
+  const blob = new Blob([JSON.stringify({current: state.conflict, archive: state.conflictArchive}, null, 2)], { type: 'application/json' })
   const link = document.createElement('a')
   link.href = URL.createObjectURL(blob)
   link.download = 'inventory-review-conflict.json'
@@ -651,9 +664,12 @@ function downloadConflict() {
 }
 
 function restoreConflict() {
-  if (!state.conflict) return
+  if (!state.conflict || state.mergeConflicts.length) return
+  const before = clone({answers: state.answers, manual: state.manual})
   const merged = Core.mergeDrafts(state.conflict.base || {answers: {}, manual: []}, state.conflict, {answers: state.answers, manual: state.manual})
   state.answers = merged.answers; state.manual = merged.manual; state.mergeConflicts = merged.conflicts; state.boxInputs = {...state.boxInputs, ...state.conflict.boxInputs}
+  state.mergeSession = {conflict_id: state.conflict.conflict_id, before,
+    result: clone({answers: state.answers, manual: state.manual}), ready: merged.conflicts.length === 0}
   markDirty(); render()
   setBanner('warn', merged.conflicts.length ? '两份修改有冲突，请逐字段选择；两份原草稿仍可下载。' : '已合并草稿，请核对后保存。')
 }
@@ -713,7 +729,7 @@ async function save() {
   const payload = {schema_version: 2, review_id: REVIEW_ID, base_revision: state.revision,
     answers: Object.fromEntries(Object.entries(state.answers).map(([id, row]) => [id, wireAnswer(row)])),
     manual: state.manual.map(row => ({...wireAnswer(row), id: row.id, region: row.region, parent_review_id: row.parent_review_id || ''}))}
-  const submitted = clone({answers: state.answers, manual: state.manual, boxInputs: state.boxInputs, mergeConflicts: state.mergeConflicts})
+  const submitted = clone({answers: state.answers, manual: state.manual, boxInputs: state.boxInputs, mergeConflicts: state.mergeConflicts, mergeSession: state.mergeSession})
   document.querySelector('#save').disabled = true
   try {
     const response = await fetch('/api/answers', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Review-Client': 'inventory-review'}, body: JSON.stringify(payload)})
@@ -737,29 +753,45 @@ async function save() {
       return
     }
     Object.assign(state, Core.finishSave(state, submitted, body))
-    if (!state.dirty) settleConflict()
+    settleConflict(submitted, body)
     persistLocal(); render()
     if (state.storageError) setBanner('bad', '核对已保存到服务器；本机草稿存储异常，原内容未覆盖，请下载 JSON 保留副本。')
     else setBanner('ok', state.dirty ? '提交时的标注已保存；保存期间的新修改仍待保存。' : '核对已保存；实际入库见回执。')
   } catch { setBanner('bad', '保存失败：连接或响应异常，页面草稿保留。') }
   finally { saving = false; const button = document.querySelector('#save'); if (button) button.disabled = false }
 }
-function settleConflict() {
-  if (!state.conflict) return
-  const archive = readStore(CONFLICT_KEY)
-  if (Array.isArray(archive) && archive.length) {
-    archive[archive.length - 1].resolved_revision = state.revision
-    if (!writeStore(CONFLICT_KEY, archive)) return
-  }
-  state.conflict = null
+function unresolvedDrafts() { return state.conflictArchive.filter(draft => draft.resolved_revision === undefined) }
+function readConflictArchive() {
+  const stored = readStore(CONFLICT_KEY)
+  const list = (Array.isArray(stored) ? stored : stored ? [stored] : []).map((draft, index) => ({...draft, conflict_id: draft.conflict_id || 'legacy-' + index}))
+  // A second tab may have archived or resolved another draft since this tab loaded.
+  state.conflictArchive = [...new Map([...state.conflictArchive, ...list].map(draft => [draft.conflict_id, draft])).values()]
+}
+function selectConflict() {
+  const drafts = unresolvedDrafts()
+  state.conflict = drafts.find(draft => draft.conflict_id === state.conflict?.conflict_id) || drafts[0] || null
+}
+function settleConflict(submitted, saved) {
+  const session = submitted.mergeSession
+  if (!session?.ready || submitted.mergeConflicts.length || !Core.mergedChangesIncluded(session.before, session.result, saved)) return
+  readConflictArchive()
+  const archive = clone(state.conflictArchive)
+  const draft = archive.find(draft => draft.conflict_id === session.conflict_id)
+  if (!draft) return
+  draft.resolved_revision = saved.revision
+  if (!writeStore(CONFLICT_KEY, archive)) return
+  state.conflictArchive = archive
+  if (Core.equal(state.mergeSession, session)) state.mergeSession = null
+  selectConflict()
 }
 function archiveConflict() {
+  readConflictArchive()
   const draft = clone({base_revision: state.revision, dirty: true, answers: state.answers, manual: state.manual, base: state.base, boxInputs: state.boxInputs})
-  const archive = readStore(CONFLICT_KEY) || []
-  const list = Array.isArray(archive) ? archive : [archive]
-  if (!list.length || !Core.equal(list[list.length - 1], draft)) list.push(draft)
-  writeStore(CONFLICT_KEY, list)
-  state.conflict = draft
+  if (!unresolvedDrafts().some(({conflict_id, ...content}) => Core.equal(content, draft))) {
+    state.conflictArchive.push({...draft, conflict_id: crypto.randomUUID()})
+  }
+  writeStore(CONFLICT_KEY, state.conflictArchive)
+  selectConflict()
 }
 function applyServer(body) {
   if (state.dirty) archiveConflict()
@@ -777,6 +809,7 @@ function adoptSaved(saved) {
   state.dirty = false
   state.boxInputs = {}
   state.mergeConflicts = []
+  state.mergeSession = null
 }
 async function refreshReceipt() {
   try {
@@ -796,9 +829,8 @@ async function load() {
   REGIONS = [...new Set(state.seed.candidates.map(c => c.region).filter(Boolean))]
   document.title = state.seed.title
   const local = readStore(LOCAL_KEY)
-  const archive = readStore(CONFLICT_KEY)
-  state.conflict = Array.isArray(archive) ? archive[archive.length - 1] : archive
-  if (state.conflict?.resolved_revision !== undefined) state.conflict = null
+  readConflictArchive()
+  selectConflict()
   const savedResponse = await fetch('/api/answers')
   if (!savedResponse.ok) throw Error('原答案文件无法读取，未覆盖本机草稿')
   const saved = await savedResponse.json()
@@ -809,6 +841,7 @@ async function load() {
   if (local?.dirty && local.base_revision === saved.revision) {
     state.answers = local.answers; state.manual = local.manual; state.base = local.base || state.base
     state.mergeConflicts = local.mergeConflicts || []; state.boxInputs = local.boxInputs || {}; state.dirty = true
+    state.mergeSession = local.mergeSession || null
     state.banner = {kind: 'warn', text: '本机未保存草稿已恢复。'}
   } else if (local?.dirty) {
     // Archive before replacing the local recovery slot with server data.

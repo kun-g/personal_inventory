@@ -60,3 +60,23 @@ test('invalid box text typed during a save still leaves a recoverable dirty draf
   const current = {...submitted,boxInputs:{A:{photo:'unfinished'}}}
   assert.equal(core.finishSave(current, submitted, {...document({A:a}), revision:2}).dirty, true)
 })
+
+test('settling a merged draft requires the saved changes, but allows unrelated edits and response labels', () => {
+  const before = document({A:a, B:a})
+  const merged = document({A:{...a,notes:'恢复的备注'}, B:a})
+  assert.equal(core.mergedChangesIncluded(before, merged, before), false)
+  assert.equal(core.mergedChangesIncluded(before, merged, document({A:{...a,notes:'覆盖备注'}, B:a})), false)
+  assert.equal(core.mergedChangesIncluded(before, merged, document({A:{...a,notes:'恢复的备注',choice_label:'服务端标签'}, B:{...a,unit:'个'}})), true)
+  const manual = {...a,id:'m-1',parent_review_id:'A',region:'桌面'}
+  const added = {...merged,manual:[manual]}
+  assert.equal(core.mergedChangesIncluded(merged, added, merged), false)
+  assert.equal(core.mergedChangesIncluded(merged, added, added), true)
+  assert.equal(core.mergedChangesIncluded(added, merged, added), false)
+  assert.equal(core.mergedChangesIncluded(added, merged, merged), true)
+})
+
+test('a merge started during an unrelated save remains an unsaved merge', () => {
+  const submitted = {...document({A:a}), mergeSession:null}
+  const current = {...submitted, mergeSession:{conflict_id:'draft-1', ready:true}}
+  assert.equal(core.finishSave(current, submitted, {...submitted,revision:3}).dirty, true)
+})

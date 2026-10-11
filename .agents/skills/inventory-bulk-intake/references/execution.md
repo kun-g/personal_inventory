@@ -24,7 +24,7 @@
 
 ## processing.json
 
-新格式是 `{schema_version: 2, review_id, rounds: [...]}`，轮次只追加。每轮含唯一 `round_id`、`status`（applied/partial/failed）、`source_revision`、原始来源快照、逐项结果，及可选的备份路径和时间。原型累计顶层 `created/existing/ignored/reshoot/split_pending` 加 `rounds` 摘要会只读适配为一个历史轮；摘要不再次计算。原始 annotations 文件始终独立保存。
+新格式是 `{schema_version: 2, review_id, rounds: [...]}`，轮次只追加。每轮含唯一 `round_id`、`status`（applied/partial/failed）、`source_revision`、原始来源快照、逐项结果，及可选的备份路径和时间。原型累计顶层 `created/existing/ignored/reshoot/split_pending` 加 `rounds` 摘要会只读适配为一个历史轮；摘要不再次计算。原始 annotations 文件始终独立保存。显式未知 schema_version 拒绝读取和追加，不能当成空回执或原型格式。
 
 追加文件示例（示例 item ID 应替换成 MCP 返回的真实 ID）：
 
@@ -39,7 +39,7 @@
 }
 ```
 
-每行必须出现在本轮 source 快照中；同一轮只给该行一种最终状态。仅把已执行并验证的记录列入 `created/existing`，失败和未确定状态放 `failed` 并说明，不借顶层 applied 推断成功。修改已建项的后续回执用 `existing` 和同一个 item_id。实际结果累计按候选去重，后续失败不抹掉之前已入库事实；页面仍能显示标注待同步。
+每行必须出现在本轮 source 快照中；同一轮只给该行一种最终状态。仅把已执行并验证的记录列入 `created/existing`，失败和未确定状态放 `failed` 并说明，不借顶层 applied 推断成功。混合结果推荐用 partial；即使整轮写成 failed，created/existing 中自身未失败且带 item_id 的成功行也保留关联，顶层状态不能抹掉已知入库事实。修改已建项的后续回执用 `existing` 和同一个 item_id。实际结果累计按候选去重，后续失败不抹掉之前已入库事实；页面仍能显示标注待同步。
 
 ```sh
 .venv/bin/python scripts/inventory_review/server.py --review-dir artifacts/my-review \

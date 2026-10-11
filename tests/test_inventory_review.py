@@ -153,13 +153,21 @@ def test_processed_changes_plan_update_and_rounds_accumulate_without_touching_an
     assert review.read_processing()['rounds'][0]['source_answers'] == first['source_answers']
 
 
-def test_failed_followup_keeps_link_and_actual_receipt(review):
+@pytest.mark.parametrize('kind', ['ignored', 'reshoot', 'failed'])
+def test_non_stock_followup_keeps_link_and_actual_receipt(review, kind):
     saved = review.save(payload(review, {'A02': annotation()}))
     review.append_round(round_for(saved))
-    failed = round_for(saved, 'failure', kind='failed')
-    failed['status'] = 'failed'
-    failed['failed'][0].pop('item_id')
-    review.append_round(failed)
+    followup = round_for(saved, 'followup', kind=kind)
+    followup[kind][0].pop('item_id')
+    if kind == 'failed':
+        followup['status'] = followup[kind][0]['status'] = 'failed'
+    review.append_round(followup)
+    projected = review.public_processing()
+    assert projected['entries'][0]['item_id'] == 'stock-new'
+    assert projected['entries'][0]['kind'] == kind
+    changed = copy.deepcopy(saved['answers'])
+    changed['A02']['notes'] = '再次确认后的更正'
+    review.save(payload(review, changed, saved['revision']))
     assert review.pending()['pending'][0]['item_id'] == 'stock-new'
     assert review.pending()['pending'][0]['action'] == 'update'
     assert len(review.public_processing()['inventory_results']) == 1
@@ -250,3 +258,107 @@ def test_mismatched_and_future_answer_formats_fail_closed(review):
         with pytest.raises(ValueError):
             ReviewStore(review.directory)
         assert review.answers_path.read_bytes() == before
+
+
+def test_missing_manual_parent_rejects_restart_without_changing_saved_split(review):
+    manual = dict(annotation(), id='m-split', parent_review_id='A02', region='桌面')
+    review.save(payload(review, {}, manual=[manual]))
+    before = review.answers_path.read_bytes()
+    seed = json.loads(review.seed_path.read_text())
+    seed['candidates'] = [row for row in seed['candidates'] if row['review_id'] != 'A02']
+    write_json(review.seed_path, seed)
+    with pytest.raises(ValueError, match='m-split.*A02.*恢复来源'):
+        ReviewStore(review.directory)
+    assert review.answers_path.read_bytes() == before
+    # A standalone manual item has no source to restore.
+    saved = json.loads(before)
+    saved['manual'][0]['parent_review_id'] = ''
+    write_json(review.answers_path, saved)
+    assert ReviewStore(review.directory).read_answers()['manual'][0]['name'] == manual['name']
+
+
+@pytest.mark.parametrize('version', [3, 0, None, '2', True])
+def test_unknown_processing_version_cannot_replan_or_append_over_existing_links(review, version):
+    saved = review.save(payload(review, {'A02': annotation()}))
+    original = {'schema_version': version, 'review_id': review.review_id, 'rounds': [round_for(saved)]}
+    write_json(review.processing_path, original)
+    before = review.processing_path.read_bytes(), review.answers_path.read_bytes()
+    reopened = ReviewStore(review.directory)
+    for operation in (reopened.read_processing, reopened.public_processing, reopened.pending,
+                      lambda: reopened.append_round(round_for(saved, 'next-round'))):
+        with pytest.raises(ValueError, match='schema_version'):
+            operation()
+    assert (review.processing_path.read_bytes(), review.answers_path.read_bytes()) == before
+
+
+@pytest.mark.parametrize('version', ['absent', 1, 2])
+def test_supported_processing_formats_keep_known_item_identity(review, version):
+    saved = review.save(payload(review, {'A02': annotation()}))
+    receipt = round_for(saved)
+    if version == 2:
+        receipt = {'review_id': review.review_id, 'schema_version': 2, 'rounds': [receipt]}
+    else:
+        receipt['review_id'] = review.review_id
+        if version != 'absent':
+            receipt['schema_version'] = version
+    write_json(review.processing_path, receipt)
+    before = review.processing_path.read_bytes()
+    assert review.pending()['pending'] == []
+    assert review.public_processing()['inventory_results'][0]['item_id'] == 'stock-new'
+    assert review.processing_path.read_bytes() == before
+
+
+@pytest.mark.parametrize('kind', ['created', 'existing'])
+def test_failed_round_keeps_each_successful_item_and_blocks_duplicate_create(review, kind):
+    saved = review.save(payload(review, {'A02': annotation(), 'A03': annotation()}))
+    receipt = round_for(saved, kind=kind)
+    receipt['status'] = 'failed'
+    receipt[kind].append({'review_id': 'A03', 'item_id': 'unsuccessful-id', 'status': 'failed'})
+    write_json(review.processing_path, {'schema_version': 2, 'review_id': review.review_id, 'rounds': [receipt]})
+    projected = review.public_processing()
+    assert [(r['review_id'], r['item_id']) for r in projected['entries']] == [('A02', 'stock-new')]
+    assert [(r['review_id'], r['item_id']) for r in projected['inventory_results']] == [('A02', 'stock-new')]
+    assert [r['review_id'] for r in review.pending()['pending']] == ['A03']
+    changes = copy.deepcopy(saved['answers'])
+    changes['A02']['notes'] = '已知入库后的更正'
+    updated = review.save(payload(review, changes, saved['revision']))
+    pending = next(r for r in review.pending()['pending'] if r['review_id'] == 'A02')
+    assert (pending['action'], pending['item_id']) == ('update', 'stock-new')
+    with pytest.raises(ValueError, match='不能重复新建'):
+        review.append_round(round_for(updated, 'retry-create'))
+
+
+@pytest.mark.parametrize('already_answered', [False, True])
+def test_documented_agent_box_update_preserves_seed_defaults_and_existing_answers(tmp_path, monkeypatch, already_answered):
+    """Execute the documented recipe against the real store, without network."""
+    from pathlib import Path
+    import urllib.request
+    seed = make_review(tmp_path)
+    seed['photos'][0]['id'] = 'photo-01'
+    for row in seed['candidates']:
+        for image in row['images']:
+            if image['photo_id'] == 'shared':
+                image['photo_id'] = 'photo-01'
+    candidate = seed['candidates'][1]
+    candidate.update(review_id='C02', model='MODEL-42', category='收纳用品', location_id='desk',
+                     precision='estimate', quantity=2.5, unit='盒', notes='种子原始备注')
+    write_json(tmp_path / 'seed.json', seed)
+    store = ReviewStore(tmp_path)
+    expected = {k: candidate[k] for k in ('name', 'model', 'category', 'location_id', 'precision', 'quantity', 'unit', 'notes')}
+    if already_answered:
+        expected.update(name='用户改名', model='', notes='用户备注', choice='reshoot')
+        store.save(payload(store, {'C02': expected}))
+    def local_response(request):
+        if isinstance(request, str):
+            result = store.published if request.endswith('/api/seed') else store.read_answers()
+        else:
+            result = store.save(json.loads(request.data))
+        return io.BytesIO(json.dumps(result).encode())
+    monkeypatch.setattr(urllib.request, 'urlopen', local_response)
+    reference = Path(__file__).resolve().parents[1] / '.agents/skills/inventory-bulk-intake/references/review-format.md'
+    example = reference.read_text().split('```python\n', 1)[1].split('\n```', 1)[0]
+    exec(compile(example, str(reference), 'exec'), {})
+    actual = store.read_answers()['answers']['C02']
+    assert all(actual[key] == value for key, value in expected.items())
+    assert actual['choice'] == ('reshoot' if already_answered else '')
+    assert actual['boxes'] == {'photo-01': [[.6, .2, .2, .5]]}

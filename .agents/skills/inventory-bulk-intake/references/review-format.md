@@ -74,7 +74,15 @@ with urllib.request.urlopen(base + "/api/answers") as response:
 with urllib.request.urlopen(base + "/api/seed") as response:
     seed = json.load(response)
 # 先观察 /media/<photo_id> 的实际显示图。目标还没有答案时，保留候选字段并用空 choice。
-row = saved["answers"].setdefault("C02", {"choice": "", "name": "杯子", "precision": "unknown", "quantity": None})
+candidate = next(item for item in seed["candidates"] if item["review_id"] == "C02")
+if "C02" not in saved["answers"]:
+    # 与页面 blankAnswer 的字段默认映射一致；写框不替用户作出核对决定。
+    row = {key: candidate.get(key) or "" for key in
+           ("name", "model", "category", "location_id", "unit", "notes")}
+    row.update(choice="", target_item_id="", precision=candidate.get("precision") or "unknown",
+               quantity=candidate.get("quantity") if candidate.get("precision") else None)
+    saved["answers"]["C02"] = row
+row = saved["answers"]["C02"]  # 已有答案完整保留，包括用户明确清空的字段。
 row.setdefault("boxes", {})["photo-01"] = [[0.6, 0.2, 0.2, 0.5]]
 payload = {"schema_version": 2, "review_id": seed["review_id"], "base_revision": saved["revision"],
            "answers": saved["answers"], "manual": saved.get("manual", [])}

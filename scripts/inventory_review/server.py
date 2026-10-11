@@ -112,6 +112,12 @@ def text_field(value, limit, label):
     return value
 
 
+def successful_stock_row(row):
+    """Per-row evidence survives a failed overall round."""
+    return (isinstance(row, dict) and bool(row.get('review_id'))
+            and bool(row.get('item_id')) and row.get('status') != 'failed')
+
+
 def same_annotation(a, b):
     if a is None or b is None:
         return False
@@ -230,6 +236,12 @@ class ReviewStore:
         unknown = set(document['answers']) - set(self.by_id)
         if unknown:
             raise ValueError('seed 缺少已标注候选；先恢复候选，避免丢失标注')
+        for row in document.get('manual', []):
+            if not isinstance(row, dict):
+                raise ValueError('补充项结构无效；没有覆盖原文件')
+            parent = row.get('parent_review_id')
+            if parent and parent not in self.by_id:
+                raise ValueError(f'seed 缺少拆分项 {row.get("id", "")} 的来源 {parent}；先恢复来源候选，避免丢失标注')
         return document
 
     def answer_row(self, row, candidate, photo_ids):
@@ -339,6 +351,8 @@ class ReviewStore:
         document = read_json(self.processing_path)
         if document.get('review_id') != self.review_id:
             raise ValueError('处理回执批次不匹配')
+        if 'schema_version' in document and (type(document['schema_version']) is not int or document['schema_version'] not in (1, 2)):
+            raise ValueError('不支持的处理回执 schema_version；原文件未改动')
         if document.get('schema_version') == 2:
             if not isinstance(document.get('rounds'), list):
                 raise ValueError('处理回执 rounds 格式无效')
@@ -358,9 +372,9 @@ class ReviewStore:
                 for raw in round_.get(kind, []):
                     if not isinstance(raw, dict) or not raw.get('review_id'):
                         continue
-                    if kind in ('created', 'existing') and not raw.get('item_id'):
+                    if kind in ('created', 'existing') and not successful_stock_row(raw):
                         continue
-                    if raw.get('status') == 'failed' or (kind in ('created', 'existing') and round_.get('status') not in ('applied', 'partial')):
+                    if raw.get('status') == 'failed' and kind != 'failed':
                         continue
                     key = raw['review_id']
                     previous = latest.get(key, {})
@@ -379,11 +393,9 @@ class ReviewStore:
         document = self.read_processing()
         actual = {}
         for round_ in document['rounds']:
-            if round_.get('status') not in ('applied', 'partial'):
-                continue
             for kind in ('created', 'existing'):
                 for row in round_.get(kind, []):
-                    if row.get('item_id') and row.get('status') != 'failed':
+                    if successful_stock_row(row):
                         key = row['review_id']
                         prior = actual.get(key, {})
                         actual[key] = {**pick(row, ('review_id', 'item_id', 'name', 'quantity', 'precision', 'unit', 'location_id', 'history_id')),
