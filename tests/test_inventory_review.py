@@ -173,6 +173,40 @@ def test_non_stock_followup_keeps_link_and_actual_receipt(review, kind):
     assert len(review.public_processing()['inventory_results']) == 1
 
 
+@pytest.mark.parametrize('prior_kind', [None, 'created', 'existing'])
+@pytest.mark.parametrize('kind', ['failed', 'ignored', 'reshoot', 'split_pending'])
+def test_non_stock_target_cannot_establish_or_replace_confirmed_identity(review, prior_kind, kind):
+    saved = review.save(payload(review, {'A02': annotation()}))
+    confirmed_id = 'stock-original' if prior_kind else None
+    if prior_kind:
+        review.append_round(round_for(saved, kind=prior_kind, item_id=confirmed_id))
+    attempted = round_for(saved, 'attempt', kind=kind, item_id='unconfirmed-target')
+    attempted[kind][0]['error'] = 'identity rejected; retry after review'
+    if kind == 'failed':
+        attempted['status'] = attempted[kind][0]['status'] = 'failed'
+    review.append_round(attempted)
+
+    projected = review.public_processing()
+    entry = projected['entries'][0]
+    assert (entry['kind'], entry['item_id']) == (kind, confirmed_id)
+    assert entry['error'] == 'identity rejected; retry after review'
+    assert [row['item_id'] for row in projected['inventory_results']] == ([confirmed_id] if prior_kind else [])
+    # The raw attempt stays in the receipt even though its target is not confirmed.
+    assert review.read_processing()['rounds'][-1] == attempted
+    if kind == 'failed':
+        assert review.pending()['pending'][0]['item_id'] == confirmed_id
+
+    changed = copy.deepcopy(saved['answers'])
+    changed['A02']['notes'] = '确认后重试'
+    updated = review.save(payload(review, changed, saved['revision']))
+    pending = review.pending()['pending'][0]
+    assert (pending['action'], pending['item_id']) == ('update' if prior_kind else 'create', confirmed_id)
+    # An unconfirmed target must neither redirect an update nor prohibit a first creation.
+    review.append_round(round_for(updated, 'retry-success', kind='existing' if prior_kind else 'created',
+                                  item_id=confirmed_id or 'stock-retry'))
+    assert review.pending()['pending'] == []
+
+
 def test_user_new_overrides_suggestion_but_not_processed_identity(review):
     saved = review.save(payload(review, {'A01': annotation()}))
     assert review.pending()['pending'][0]['action'] == 'create'

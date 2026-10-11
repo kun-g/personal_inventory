@@ -382,9 +382,9 @@ class ReviewStore:
                                          'operation_id', 'history_id', 'changed', 'note', 'error')),
                              'kind': kind, 'source': pick(sources.get(key, {}), FIELDS),
                              'round_id': round_['round_id'], 'completed_at': round_.get('completed_at')}
-                    # Even a later ignored/failed annotation retains the identity of
-                    # an earlier creation, so the incremental plan cannot recreate it.
-                    entry['item_id'] = entry.get('item_id') or previous.get('item_id')
+                    # Only successful stock results establish identity. A failed or
+                    # non-stock result may name an attempted target, not a confirmed item.
+                    entry['item_id'] = entry.get('item_id') if kind in ('created', 'existing') else previous.get('item_id')
                     entry['was_created'] = kind == 'created' or previous.get('was_created', False)
                     latest[key] = entry
         return list(latest.values())
