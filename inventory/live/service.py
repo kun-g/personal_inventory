@@ -1,19 +1,25 @@
 """Turn one JPEG frame into a hint. The frame stays in memory and is not stored."""
 import io
 import json
+import re
 import threading
+import unicodedata
 
 from PIL import Image
 
 from inventory.errors import DomainError
 from inventory.items.service import find_similar_items
-from inventory.live.prompt import MAX_TOKENS, PROMPT
+from inventory.live.prompt import MAX_TOKENS, prompt_for, sanitize_context
 from inventory.models.errors import ModelError
 
 MAX_HINT_BYTES = 512 * 1024
 MAX_HINT_EDGE = 640
 _NAME_LIMIT = 40
 _FIELD_LIMIT = 80
+_SEEN_LIMIT = 15
+RETAKE_LIMIT = 3
+FALLBACK_ACTION = '够用了，可以换下一件，信息不全的回头补'
+_STREAK = re.compile(r'(?:^|\n)连续补拍：(\d{1,2})(?!\d)')
 
 
 def _clip(value, limit):
@@ -24,6 +30,23 @@ def _clip(value, limit):
     return value.strip()[:limit]
 
 
+def _plain(value, limit):
+    """Seen text is echoed into the next prompt, so control characters cannot ride along."""
+    if isinstance(value, list):
+        value = '、'.join(item.strip() for item in value if isinstance(item, str) and item.strip())
+    if not isinstance(value, str):
+        return ''
+    kept = [char for char in value if unicodedata.category(char) not in ('Cc', 'Cf')]
+    return ''.join(kept).strip()[:limit]
+
+
+def retake_streak(context):
+    match = _STREAK.search(context or '')
+    if not match:
+        return 0
+    return int(match.group(1))
+
+
 def _empty(action, degraded):
     return {
         'name': '',
@@ -32,6 +55,7 @@ def _empty(action, degraded):
         'action': action,
         'possible_matches': [],
         'capture_suggested': False,
+        'seen': '',
         'degraded': degraded,
     }
 
@@ -89,12 +113,13 @@ class _MemoryJPEG:
         return self._data
 
 
-def _ask(model, image, timeout):
+def _ask(model, image, timeout, context):
     outcome = {}
+    prompt = prompt_for(context)
 
     def run():
         try:
-            outcome['text'] = model.complete([image], PROMPT, max_tokens=MAX_TOKENS)
+            outcome['text'] = model.complete([image], prompt, max_tokens=MAX_TOKENS)
         except Exception as exc:
             outcome['error'] = exc
 
@@ -143,18 +168,34 @@ def _normalize(payload, conn):
         'action': action,
         'possible_matches': find_similar_items(conn, name=name, model=model, limit=3),
         'capture_suggested': capture,
+        'seen': _plain(payload.get('seen'), _SEEN_LIMIT),
         'degraded': '',
     }
 
 
-def describe(conn, data, *, model, timeout):
+def _apply_fallback(result, context):
+    """After three retake prompts for this item, stop asking and let the user move on."""
+    if result.get('degraded') or retake_streak(context) < RETAKE_LIMIT:
+        return result
+    if not result.get('missing_evidence') and not result.get('action'):
+        return result
+    return {
+        **result,
+        'missing_evidence': '',
+        'action': FALLBACK_ACTION,
+        'capture_suggested': True,
+    }
+
+
+def describe(conn, data, *, model, timeout, context=''):
     """Return a hint dict. The JPEG stays in memory; model failures degrade."""
     frame = read_frame(data)
-    text, problem = _ask(model, _MemoryJPEG(frame), timeout)
+    remembered = sanitize_context(context)
+    text, problem = _ask(model, _MemoryJPEG(frame), timeout, remembered)
     if problem is not None:
         return _degraded(problem)
     try:
         payload = _json_object(text or '')
     except (json.JSONDecodeError, TypeError, AttributeError):
         return _degraded('unparseable')
-    return _normalize(payload, conn)
+    return _apply_fallback(_normalize(payload, conn), remembered)

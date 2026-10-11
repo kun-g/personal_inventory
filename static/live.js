@@ -5,7 +5,8 @@ const LIVE_SAMPLE_MS = (() => {
 })();
 let liveToken = 0, liveTimer = 0, liveHinting = false, liveGroups = [], liveURLs = [], livePendingStills = 0, liveStillEpoch = 0;
 let liveClosing = false, liveDraftQueue = Promise.resolve();
-let liveLastSpoken = '', liveLastAuto = '', liveHint = {name: '', model_visible: false, missing_evidence: '', action: ''};
+let liveLastSpoken = '', liveLastAuto = '', liveHint = {name: '', model_visible: false, missing_evidence: '', action: '', seen: ''};
+let liveMemory = LiveLogic.emptyMemory(), liveMemoryEpoch = 0;
 const liveVideo = () => $('live-video');
 
 function livePhotos() { return liveGroups.flatMap(group => group.photos); }
@@ -177,10 +178,17 @@ async function sampleLiveFrame() {
   try {
    const blob = await grabLiveFrame(480, 0.7);
    if (blob && liveFrameCurrent(token)) {
+    const epoch = liveMemoryEpoch;
     const form = new FormData();
     form.append('frame', blob, 'frame.jpg');
+    const context = LiveLogic.contextText(liveMemory);
+    if (context) form.append('context', context);
     const hint = await api('/api/live/hints', {method: 'POST', body: form, timeout: 10000, background: true});
-    if (liveFrameCurrent(token)) showLiveHint(hint);
+    if (liveFrameCurrent(token) && epoch === liveMemoryEpoch) {
+     const applied = LiveLogic.absorbMemory(liveMemory, hint);
+     liveMemory = applied.memory;
+     showLiveHint(applied.hint);
+    }
    }
   } catch (error) {
    if (liveFrameCurrent(token)) $('live-status').textContent = error.message || '这一帧已跳过';
@@ -216,7 +224,17 @@ async function restoreLiveGroups() {
  renderLiveGroups();
 }
 
+function resetLiveItem() {
+ liveMemoryEpoch++;
+ liveMemory = LiveLogic.emptyMemory();
+ liveLastAuto = '';
+ liveHint = {name: '', model_visible: false, missing_evidence: '', action: '', seen: ''};
+ $('live-overlay').textContent = '下一件：把物品拿到画面中央';
+}
+
 async function openLiveCapture() {
+ liveMemoryEpoch++;
+ liveMemory = LiveLogic.emptyMemory();
  const current = ++liveToken;
  clearTimeout(liveTimer);
  releaseLiveStream();
@@ -245,6 +263,7 @@ async function openLiveCapture() {
 
 $('open-live').onclick = () => switchView('live');
 $('live-shutter').onclick = () => rememberLiveStill(liveHint);
+$('live-next').onclick = () => resetLiveItem();
 $('live-close').onclick = () => switchView('collect');
 $('live-location').onchange = async () => {
  if (liveClosing || !livePhotos().length || liveForeignDraft()) return;

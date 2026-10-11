@@ -4945,6 +4945,10 @@
             },
             "title": "Possible Matches",
             "type": "array"
+          },
+          "seen": {
+            "title": "Seen",
+            "type": "string"
           }
         },
         "required": [
@@ -4953,7 +4957,8 @@
           "missing_evidence",
           "action",
           "possible_matches",
-          "capture_suggested"
+          "capture_suggested",
+          "seen"
         ],
         "title": "LiveHint",
         "type": "object"
@@ -4961,6 +4966,11 @@
       "LiveHintRequest": {
         "additionalProperties": true,
         "properties": {
+          "context": {
+            "default": "",
+            "title": "Context",
+            "type": "string"
+          },
           "frame": {
             "format": "binary",
             "title": "Frame",

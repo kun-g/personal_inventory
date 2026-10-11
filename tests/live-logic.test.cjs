@@ -71,6 +71,79 @@ test('a hint that returns after the camera stops is ignored', () => {
  assert.equal(live.acceptHint(1, 1, false, false), false);
 });
 
+test('enough evidence tells the user the item can be swapped', () => {
+ const enough = {name: '牙膏', model_visible: false, missing_evidence: '', action: '', capture_suggested: true};
+ assert.equal(live.overlayText(enough), '牙膏 · ✓ 信息够了，可以换下一件');
+ assert.equal(live.overlayText({...enough, name: ''}), '✓ 信息够了，可以换下一件');
+ assert.equal(live.overlayText({...enough, capture_suggested: false}), '牙膏');
+});
+
+test('memory accumulates seen evidence and clears when the name changes', () => {
+ const front = {name: '牙膏', model_visible: false, missing_evidence: '背面规格', action: '翻到背面', seen: '正面品牌', capture_suggested: false, degraded: ''};
+ const first = live.absorbMemory(live.emptyMemory(), front);
+ assert.equal(first.memory.name, '牙膏');
+ assert.deepEqual(first.memory.seen, ['正面品牌']);
+ assert.equal(first.memory.retakeStreak, 1);
+ assert.match(live.contextText(first.memory), /连续补拍：1/);
+ assert.match(live.contextText(first.memory), /名称：牙膏/);
+ assert.match(live.contextText(first.memory), /品牌：已看到/);
+ assert.match(live.contextText(first.memory), /已看到：正面品牌/);
+ const longer = live.absorbMemory(first.memory, {...front, name: '云南白药牙膏', seen: '背面规格', missing_evidence: '', action: '', capture_suggested: true});
+ assert.equal(longer.memory.name, '云南白药牙膏');
+ assert.deepEqual(longer.memory.seen, ['正面品牌', '背面规格']);
+ assert.equal(longer.memory.retakeStreak, 0);
+ assert.match(live.contextText(longer.memory), /规格：已看到/);
+ const shorter = live.absorbMemory(longer.memory, {...front, name: '牙膏', seen: ''});
+ assert.equal(shorter.memory.name, '云南白药牙膏');
+ assert.deepEqual(shorter.memory.seen, ['正面品牌', '背面规格']);
+ const other = live.absorbMemory(longer.memory, {name: '牙刷', model_visible: true, missing_evidence: '刷毛', action: '拍刷毛', seen: '刷柄', capture_suggested: false, degraded: ''});
+ assert.equal(other.memory.name, '牙刷');
+ assert.deepEqual(other.memory.seen, ['刷柄']);
+ assert.equal(other.memory.modelVisible, true);
+ assert.equal(other.memory.retakeStreak, 1);
+ assert.match(live.contextText(other.memory), /型号：已看清/);
+ assert.doesNotMatch(live.contextText(other.memory), /牙膏/);
+ const skipped = live.absorbMemory(other.memory, {degraded: 'timeout', name: '杯子', action: '这一帧超时了，已跳过', seen: '杯身'});
+ assert.equal(skipped.memory.name, '牙刷');
+ assert.equal(skipped.memory.retakeStreak, 1);
+ assert.equal(live.contextText(live.emptyMemory()), '');
+});
+
+test('three consecutive retake hints fall back instead of asking again', () => {
+ const hint = {name: '牙膏', model_visible: false, missing_evidence: '背面', action: '翻到背面', seen: '', capture_suggested: false, degraded: ''};
+ let memory = live.emptyMemory();
+ for (let count = 1; count <= 3; count += 1) {
+  const step = live.absorbMemory(memory, hint);
+  memory = step.memory;
+  assert.equal(step.hint.action, '翻到背面');
+  assert.equal(memory.retakeStreak, count);
+ }
+ const stopped = live.absorbMemory(memory, hint);
+ assert.equal(stopped.hint.action, live.FALLBACK_ACTION);
+ assert.equal(stopped.hint.missing_evidence, '');
+ assert.equal(stopped.hint.capture_suggested, true);
+ assert.equal(stopped.memory.retakeStreak, 3);
+ assert.match(live.overlayText(stopped.hint), /够用了，可以换下一件，信息不全的回头补/);
+});
+
+test('context drops control characters and keeps the retake count inside the limit', () => {
+ const noisy = live.contextText({name: '牙膏\u0000\u202e', seen: ['正面\u0007品牌'], modelVisible: true, retakeStreak: 2});
+ assert.equal(noisy.includes('\u0000'), false);
+ assert.equal(noisy.includes('\u202e'), false);
+ assert.match(noisy, /名称：牙膏/);
+ assert.match(noisy, /型号：已看清/);
+ assert.match(noisy, /已看到：正面品牌/);
+ const bulky = {
+  name: '牙膏',
+  seen: Array.from({length: 40}, () => '一二三四五六七八九十一二三四五'),
+  modelVisible: false,
+  retakeStreak: 3,
+ };
+ const clipped = live.contextText(bulky);
+ assert.equal(clipped.length, live.CONTEXT_LIMIT);
+ assert.match(clipped, /^连续补拍：3/);
+});
+
 test('batch note and photo summaries stay inside the existing batch limits', () => {
  const groups = [{key: '读写器', label: '读写器 ✓', photos: [{liveNote: '读写器 ✓ · 翻过来拍铭牌'}]}];
  const packed = live.batchText(groups);

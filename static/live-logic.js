@@ -21,8 +21,13 @@ const LiveLogic = (() => {
  function overlayText(hint) {
   if (!hint || hint.degraded) return degradedText(hint);
   const name = text(hint.name);
+  const missing = text(hint.missing_evidence);
+  const action = text(hint.action);
+  if (!missing && !action && hint.capture_suggested === true) {
+   return (name ? name + ' · ' : '') + '✓ 信息够了，可以换下一件';
+  }
   const title = name ? name + (hint.model_visible ? ' ✓' : '') : '还没看清';
-  return [title, text(hint.missing_evidence), text(hint.action)].filter(Boolean).join(' · ');
+  return [title, missing, action].filter(Boolean).join(' · ');
  }
  function speechText(hint) {
   if (!hint || hint.degraded) return '';
@@ -68,6 +73,71 @@ const LiveLogic = (() => {
   group.photos.splice(Math.max(0, Math.min(drop.index, group.photos.length)), 0, drop.photo);
   return next;
  }
+ const FALLBACK_ACTION = '够用了，可以换下一件，信息不全的回头补';
+ const RETAKE_LIMIT = 3;
+ const CONTEXT_LIMIT = 400;
+ const MEMORY_SEEN_LIMIT = 8;
+ function cleanField(value, limit) {
+  const clean = text(value).replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  return limit && clean.length > limit ? clean.slice(0, limit) : clean;
+ }
+ function emptyMemory() {
+  return {name: '', seen: [], modelVisible: false, retakeStreak: 0};
+ }
+ function sameItem(previous, next) {
+  const left = cleanField(previous).replace(/\s+/g, '');
+  const right = cleanField(next).replace(/\s+/g, '');
+  if (!left || !right) return true;
+  return left === right || left.includes(right) || right.includes(left);
+ }
+ function contextText(memory) {
+  if (!memory) return '';
+  const name = cleanField(memory.name, 40);
+  const seen = (Array.isArray(memory.seen) ? memory.seen : []).map(item => cleanField(item, 15)).filter(Boolean);
+  const streak = Math.max(0, Math.min(99, Number(memory.retakeStreak) || 0));
+  const modelVisible = memory.modelVisible === true;
+  if (!name && !seen.length && !modelVisible && streak === 0) return '';
+  const lines = ['连续补拍：' + streak];
+  if (name) lines.push('名称：' + name);
+  if (seen.some(item => item.includes('品牌'))) lines.push('品牌：已看到');
+  if (seen.some(item => /规格|容量|净含量/.test(item))) lines.push('规格：已看到');
+  if (modelVisible) lines.push('型号：已看清');
+  if (seen.length) lines.push('已看到：' + seen.join('、'));
+  const body = lines.join('\n');
+  return body.length <= CONTEXT_LIMIT ? body : body.slice(0, CONTEXT_LIMIT);
+ }
+ function absorbMemory(memory, hint) {
+  const current = memory && typeof memory === 'object' ? {
+   name: cleanField(memory.name, 40),
+   seen: (Array.isArray(memory.seen) ? memory.seen : []).map(item => cleanField(item, 15)).filter(Boolean).slice(-MEMORY_SEEN_LIMIT),
+   modelVisible: memory.modelVisible === true,
+   retakeStreak: Math.max(0, Math.min(99, Number(memory.retakeStreak) || 0)),
+  } : emptyMemory();
+  if (!hint || hint.degraded) return {memory: current, hint};
+  let next = current;
+  const name = cleanField(hint.name, 40);
+  if (name && !sameItem(next.name, name)) next = emptyMemory();
+  if (name) {
+   const previous = next.name.replace(/\s+/g, '');
+   if (!previous || name.replace(/\s+/g, '').length >= previous.length) next = {...next, name};
+  }
+  if (hint.model_visible === true) next = {...next, modelVisible: true};
+  const seen = cleanField(hint.seen, 15);
+  if (seen && !next.seen.includes(seen)) next = {...next, seen: next.seen.concat(seen).slice(-MEMORY_SEEN_LIMIT)};
+  const action = text(hint.action);
+  const missing = text(hint.missing_evidence);
+  const enough = !missing && !action && hint.capture_suggested === true;
+  const retake = action !== FALLBACK_ACTION && !!(missing || action);
+  let shown = hint;
+  if (retake && next.retakeStreak >= RETAKE_LIMIT) {
+   shown = {...hint, missing_evidence: '', action: FALLBACK_ACTION, capture_suggested: true};
+  } else if (retake) {
+   next = {...next, retakeStreak: next.retakeStreak + 1};
+  } else if (enough) {
+   next = {...next, retakeStreak: 0};
+  }
+  return {memory: next, hint: shown};
+ }
  function batchText(groups) {
   const lines = ['边拍边录'];
   for (const group of groups || []) lines.push(clip(group.label || group.key || '未命名', 80));
@@ -82,6 +152,6 @@ const LiveLogic = (() => {
   }
   return {note, photos};
  }
- return {NOTE_LIMIT, NOTES_TOTAL_LIMIT, FULL_BATCH, overlayText, speechText, shouldSpeak, groupKey, hintKey, autoCaptureKey, canTakeStill, acceptHint, dropPhoto, restorePhoto, batchText};
+ return {NOTE_LIMIT, NOTES_TOTAL_LIMIT, FULL_BATCH, FALLBACK_ACTION, RETAKE_LIMIT, CONTEXT_LIMIT, overlayText, speechText, shouldSpeak, groupKey, hintKey, autoCaptureKey, canTakeStill, acceptHint, dropPhoto, restorePhoto, emptyMemory, sameItem, contextText, absorbMemory, batchText};
 })();
 if (typeof module !== 'undefined') module.exports = LiveLogic;

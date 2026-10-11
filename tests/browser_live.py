@@ -24,6 +24,7 @@ HINT = {
     'missing_evidence': '铭牌',
     'action': '翻过来拍铭牌',
     'capture_suggested': True,
+    'seen': '正面品牌',
 }
 
 
@@ -150,6 +151,25 @@ with tempfile.TemporaryDirectory() as temp:
         app.live_model.response = {**HINT, 'name': '新零件', 'action': '拍标签', 'capture_suggested': True}
         expect(page.locator('#live-overlay')).to_contain_text('新零件', timeout=8000)
         expect(page.locator('#live-status')).to_contain_text('已经满了')
+        assert page.evaluate('livePhotos().length') == limit
+
+        def wait_until(predicate, timeout_ms=8000):
+            waited = 0
+            while waited <= timeout_ms:
+                if predicate():
+                    return
+                page.wait_for_timeout(200)
+                waited += 200
+            raise AssertionError('timed out waiting for a live hint')
+
+        marked = len(app.live_model.calls)
+        wait_until(lambda: any('前面几帧已经看到' in call.prompt and '新零件' in call.prompt
+                               for call in app.live_model.calls[marked:]))
+        expect(page.locator('#live-next')).to_have_text('下一件')
+        page.locator('#live-next').click()
+        expect(page.locator('#live-overlay')).to_have_text('下一件：把物品拿到画面中央')
+        cleared = len(app.live_model.calls)
+        wait_until(lambda: any('前面几帧已经看到' not in call.prompt for call in app.live_model.calls[cleared:]))
         assert page.evaluate('livePhotos().length') == limit
         page.locator('#logout').click()
         expect(page.locator('#login')).to_be_visible()

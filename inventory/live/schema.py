@@ -8,6 +8,7 @@ from inventory.schema import WireModel
 
 class LiveHintRequest(WireModel):
     frame: str = Field(json_schema_extra={'format': 'binary'})
+    context: str = ''
 
 
 class LiveMatch(WireModel):
@@ -24,4 +25,5 @@ class LiveHint(WireModel):
     action: str
     possible_matches: list[LiveMatch]
     capture_suggested: bool
+    seen: str
     degraded: Literal['', 'timeout', 'unavailable', 'not_configured', 'unparseable'] = ''
