@@ -92,14 +92,14 @@ def _text_height(font):
     return box[3] - box[1]
 
 
-def paint_canvas(fonts):
+def paint_canvas(fonts, orders=None, show_badge=True):
     title_h = _text_height(fonts['title'])
     body_h = _text_height(fonts['body'])
     shop_h = _text_height(fonts['shop'])
     block = PAD + shop_h + 14 + title_h + 10 + body_h + 8 + body_h + 8 + body_h + PAD
     cards = []
     y = 12
-    for order in CATALOG:
+    for order in (CATALOG if orders is None else orders):
         height = block + int(order.get('extra') or 0)
         cards.append({**{k: v for k, v in order.items() if k != 'extra'}, 'y0': y, 'y1': y + height})
         y += height + GAP
@@ -109,12 +109,15 @@ def paint_canvas(fonts):
         draw.rounded_rectangle([12, card['y0'], WIDTH - 12, card['y1']], radius=16, fill=CARD)
         x = 12 + PAD
         top = card['y0'] + PAD
-        badge = card['platform']
-        bb = fonts['badge'].getbbox(badge)
-        bw, bh = bb[2] - bb[0] + 20, bb[3] - bb[1] + 12
-        draw.rounded_rectangle([x, top, x + bw, top + bh], radius=8, fill=PLATFORM_COLOR[card['platform']])
-        draw.text((x + 10, top + 4), badge, font=fonts['badge'], fill='white')
-        draw.text((x + bw + 12, top), card['shop'], font=fonts['shop'], fill=INK)
+        shop_x = x
+        if show_badge:
+            badge = card['platform']
+            bb = fonts['badge'].getbbox(badge)
+            bw, bh = bb[2] - bb[0] + 20, bb[3] - bb[1] + 12
+            draw.rounded_rectangle([x, top, x + bw, top + bh], radius=8, fill=PLATFORM_COLOR[card['platform']])
+            draw.text((x + 10, top + 4), badge, font=fonts['badge'], fill='white')
+            shop_x = x + bw + 12
+        draw.text((shop_x, top), card['shop'], font=fonts['shop'], fill=INK)
         status = card['status']
         sw = fonts['body'].getbbox(status)[2]
         draw.text((WIDTH - 12 - PAD - sw, top + 2), status, font=fonts['body'],
@@ -133,10 +136,17 @@ def paint_canvas(fonts):
     return canvas, cards
 
 
-def paint_chrome(fonts):
+def paint_chrome(fonts, platform=''):
+    """platform set: the name lives in the header, not on each card."""
     image = Image.new('RGB', (WIDTH, CHROME), (255, 255, 255))
     draw = ImageDraw.Draw(image)
-    draw.text((WIDTH // 2, 62), '我的订单', font=fonts['chrome'], fill=INK, anchor='mm')
+    if platform:
+        color = PLATFORM_COLOR[platform]
+        draw.rectangle([0, 0, WIDTH, 10], fill=color)
+        draw.text((WIDTH // 2, 40), platform, font=fonts['chrome'], fill=color, anchor='mm')
+        draw.text((WIDTH // 2, 86), '我的订单', font=fonts['shop'], fill=INK, anchor='mm')
+    else:
+        draw.text((WIDTH // 2, 62), '我的订单', font=fonts['chrome'], fill=INK, anchor='mm')
     draw.line([(0, CHROME - 1), (WIDTH, CHROME - 1)], fill=(230, 230, 230))
     return image
 

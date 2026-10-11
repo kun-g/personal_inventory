@@ -50,31 +50,30 @@ def norm_qty(value):
     return qty if qty > 0 else None
 
 
-def _present_agree(left, right):
-    """Empty fills from the other row; two different values do not merge."""
-    return not left or not right or left == right
-
-
 def _titles_compatible(left, right):
+    """Specs must match exactly. An empty spec does not absorb a different spec."""
+    if key_text(left.get('sku')) != key_text(right.get('sku')):
+        return False
     a, b = key_text(left['title']), key_text(right['title'])
     if a == b:
-        return _present_agree(key_text(left['sku']), key_text(right['sku']))
+        return True
     longer, shorter = (a, b) if len(a) >= len(b) else (b, a)
     short_row = left if len(a) <= len(b) else right
-    long_row = right if short_row is left else left
     if len(shorter) < MIN_PREFIX or not longer.startswith(shorter):
         return False
-    # A complete row (price and spec both present) is its own order, not a clipped prefix.
-    if short_row['amount'] and key_text(short_row['sku']):
-        return False
-    return _present_agree(key_text(short_row['sku']), key_text(long_row['sku']))
+    # A priced row is its own order. Only a clipped title with the same spec folds in.
+    return not short_row.get('amount')
+
+
+def _same_text(left, right):
+    return key_text(left) == key_text(right)
 
 
 def same_order(left, right):
     if not key_text(left.get('title')) or not key_text(right.get('title')):
         return False
-    for field in ('platform', 'shop'):
-        if not _present_agree(key_text(left.get(field)), key_text(right.get(field))):
+    for field in ('platform', 'shop', 'status'):
+        if not _same_text(left.get(field), right.get(field)):
             return False
     if not _titles_compatible(left, right):
         return False
@@ -82,10 +81,7 @@ def same_order(left, right):
         return False
     if left.get('quantity') and right.get('quantity') and left['quantity'] != right['quantity']:
         return False
-    left_time, right_time = norm_time(left.get('ordered_at')), norm_time(right.get('ordered_at'))
-    if left_time and right_time and left_time != right_time:
-        return False
-    if not _present_agree(key_text(left.get('status')), key_text(right.get('status'))):
+    if left.get('ordered_at') and right.get('ordered_at') and not _same_text(left.get('ordered_at'), right.get('ordered_at')):
         return False
     return True
 
@@ -117,7 +113,6 @@ def row_from_model(raw, frame):
     title = clean(raw.get('title'))
     if not title:
         return None
-    ordered = norm_time(raw.get('ordered_at')) or clean(raw.get('ordered_at'))
     return {
         'platform': clean(raw.get('platform')),
         'shop': clean(raw.get('shop')),
@@ -125,21 +120,60 @@ def row_from_model(raw, frame):
         'sku': clean(raw.get('sku')),
         'quantity': norm_qty(raw.get('quantity')),
         'amount': norm_amount(raw.get('amount')),
-        'ordered_at': ordered,
+        'ordered_at': clean(raw.get('ordered_at')),
         'status': clean(raw.get('status')),
         'frames': [int(frame)],
     }
 
 
+def _soft_field_mismatch(left, right):
+    """True when the only identity difference is a blank platform, shop, spec or status."""
+    soft = False
+    for field in ('platform', 'shop', 'sku', 'status'):
+        a, b = key_text(left.get(field)), key_text(right.get(field))
+        if a and b and a != b:
+            return False
+        if bool(a) != bool(b):
+            soft = True
+    if not soft or key_text(left.get('title')) != key_text(right.get('title')):
+        return False
+    if left.get('amount') and right.get('amount') and left['amount'] != right['amount']:
+        return False
+    if left.get('quantity') and right.get('quantity') and left['quantity'] != right['quantity']:
+        return False
+    if left.get('ordered_at') and right.get('ordered_at') and not _same_text(left.get('ordered_at'), right.get('ordered_at')):
+        return False
+    if set(left.get('frames') or []) & set(right.get('frames') or []):
+        return False
+    return True
+
+
+def _mark_possible_duplicates(orders):
+    for order in orders:
+        order['possible_duplicate'] = False
+    for i, left in enumerate(orders):
+        for right in orders[i + 1:]:
+            if _soft_field_mismatch(left, right):
+                left['possible_duplicate'] = True
+                right['possible_duplicate'] = True
+
+
 def dedupe(frame_rows):
-    """Collapse the same order seen on several frames. frame_rows already carry frame numbers."""
+    """Merge a card only with the same card on another frame.
+
+    Two rows from the same frame are two purchases. A later frame with one matching
+    row updates only one of them, so two copies plus one later sighting stay two orders.
+    """
     merged = []
     for row in frame_rows:
-        found = next((item for item in merged if same_order(item, row)), None)
+        frame = int(row['frames'][0])
+        incoming = {**row, 'frames': list(row['frames'])}
+        found = next((item for item in merged if frame not in item['frames'] and same_order(item, incoming)), None)
         if found is None:
-            merged.append({**row, 'frames': list(row['frames'])})
+            merged.append(incoming)
         else:
-            _merge(found, row)
+            _merge(found, incoming)
+    _mark_possible_duplicates(merged)
     return merged
 
 
@@ -159,13 +193,14 @@ def identity(order):
 
 def render_markdown(orders, frames_sent):
     lines = ['# 订单清单', '', f'共 {len(orders)} 条。送帧 {frames_sent}。', '',
-             '| # | 平台 | 店铺 | 商品 | 规格 | 数量 | 实付 | 时间 | 状态 | 帧 |',
-             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+             '| # | 平台 | 店铺 | 商品 | 规格 | 数量 | 实付 | 时间 | 状态 | 帧 | 备注 |',
+             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     for n, order in enumerate(orders, 1):
         cells = [order['platform'], order['shop'], order['title'], order['sku'],
                  '' if order['quantity'] is None else str(order['quantity']),
                  order['amount'], order['ordered_at'], order['status'],
-                 '、'.join(str(frame) for frame in order['frames'])]
+                 '、'.join(str(frame) for frame in order['frames']),
+                 '可能重复' if order.get('possible_duplicate') else '']
         lines.append('| ' + ' | '.join(cell.replace('|', '/') for cell in [str(n), *cells]) + ' |')
     lines.append('')
     return '\n'.join(lines)

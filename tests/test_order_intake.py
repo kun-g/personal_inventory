@@ -15,9 +15,10 @@ from PIL import Image
 from app import create_app
 from inventory_mcp import InventoryClient
 from scripts.order_intake import extract, match
-from scripts.order_intake.frames import estimate_dy, pick_indices, plan_frames, stride_px
-from scripts.order_intake.orders import dedupe, identity, norm_amount, row_from_model
-from scripts.order_intake.synth_order_video import CATALOG, build, offset_at
+from scripts.order_intake.frames import estimate_dy, integrate, pick_indices, plan_frames, stride_px
+from scripts.order_intake.orders import dedupe, identity, norm_amount, render_markdown, row_from_model
+from scripts.order_intake.synth_order_video import (
+    CATALOG, PLATFORM_COLOR, WIDTH, build, load_fonts, offset_at, paint_canvas, paint_chrome)
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'order_intake'
 H = {'X-Inventory-Client': 'web'}
@@ -74,15 +75,74 @@ def test_dedupe_merges_repeat_frames_and_keeps_repeat_purchases():
     assert merged[1]['ordered_at'] == '2026-05-01'
 
 
-def test_dedupe_does_not_fold_a_complete_prefixed_title():
-    short = pen(title='雾蓝中性笔', sku='黑色', amount='9.00')
-    long = pen(title='雾蓝中性笔 0.5mm', frames=[2])
-    assert len(dedupe([short, long])) == 2
-    clipped = pen(title='雾蓝中性', sku='', amount='', frames=[2])
-    folded = dedupe([pen(), clipped])
-    assert len(folded) == 1
-    assert folded[0]['title'] == '雾蓝中性笔 0.5mm'
-    assert folded[0]['frames'] == [1, 2]
+def test_same_frame_rows_stay_separate_when_a_later_frame_has_one():
+    row = pen(quantity=1, ordered_at='', sku='黑色', amount='9.90')
+    assert len(dedupe([dict(row), dict(row)])) == 2
+    merged = dedupe([dict(row), dict(row), dict(row, frames=[2])])
+    assert sorted(order['frames'] for order in merged) == [[1], [1, 2]]
+    assert [order['quantity'] for order in merged] == [1, 1]
+    assert not any(order['possible_duplicate'] for order in merged)
+
+
+def test_blank_identity_fields_do_not_merge():
+    for other in (pen(shop='', frames=[2]), pen(platform='', frames=[2]),
+                  pen(sku='', frames=[2]), pen(status='', frames=[2])):
+        rows = dedupe([pen(), other])
+        assert len(rows) == 2
+        assert all(row['possible_duplicate'] for row in rows)
+    assert '可能重复' in render_markdown(dedupe([pen(), pen(sku='', frames=[2])]), 2)
+    distinct = dedupe([pen(), pen(status='已退款', frames=[2])])
+    assert len(distinct) == 2
+    assert not any(row['possible_duplicate'] for row in distinct)
+
+
+def test_time_strings_are_compared_as_written():
+    assert len(dedupe([pen(ordered_at='03-20'), pen(ordered_at='04-02', frames=[2])])) == 2
+    assert len(dedupe([pen(ordered_at='昨天'), pen(ordered_at='前天', frames=[2])])) == 2
+    morning = row_from_model({**pen(), 'ordered_at': '2026-03-20 10:00'}, 1)
+    evening = row_from_model({**pen(), 'ordered_at': '2026-03-20 18:30'}, 2)
+    assert morning['ordered_at'] == '2026-03-20 10:00'
+    assert evening['ordered_at'] == '2026-03-20 18:30'
+    assert len(dedupe([morning, evening])) == 2
+    filled = dedupe([pen(ordered_at=''), pen(ordered_at='03-20', frames=[2])])
+    assert len(filled) == 1 and filled[0]['ordered_at'] == '03-20'
+
+
+def test_reverse_scroll_keeps_the_deepest_frame():
+    height = 320
+    stride = stride_px(height)
+    shifts = [0] + [5] * 100 + [-5] * 30
+    offsets = integrate(shifts)
+    deepest = max(range(len(offsets)), key=lambda i: offsets[i])
+    picked = pick_indices(shifts, height)
+    assert offsets[deepest] == 500
+    assert deepest in picked
+    card_top = offsets[deepest] + stride - 1
+    assert any(offsets[i] <= card_top <= offsets[i] + stride for i in picked)
+    for left, right in zip(picked, picked[1:]):
+        if right > left + 1:
+            assert abs(offsets[right] - offsets[left]) <= stride
+
+
+def test_platform_can_be_shown_only_in_the_header():
+    fonts = load_fonts()
+    order = {'platform': '拼多多', 'shop': '山茶日用', 'title': '无香抽纸 24包', 'sku': '无香',
+             'quantity': 1, 'amount': '32.00', 'ordered_at': '2026-04-02', 'status': '交易成功'}
+    plain, cards = paint_canvas(fonts, [order], show_badge=False)
+    badged, _ = paint_canvas(fonts, [order], show_badge=True)
+    color = PLATFORM_COLOR['拼多多']
+    box = cards[0]
+    def colors(image):
+        return set(image.get_flattened_data())
+
+    body = plain.crop((12, box['y0'], WIDTH - 12, box['y1']))
+    marked = badged.crop((12, box['y0'], WIDTH - 12, box['y1']))
+    assert color not in colors(body)
+    assert color in colors(marked)
+    header = paint_chrome(fonts, '拼多多')
+    assert header != paint_chrome(fonts)
+    assert color in colors(header)
+    assert '顶栏' in extract.SYSTEM and '判断不了' in extract.SYSTEM
 
 
 def test_refund_and_shop_name_do_not_share_a_group():

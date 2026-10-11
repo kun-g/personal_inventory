@@ -3,9 +3,10 @@
 A scrolling list repeats most of the previous picture. Sampling every analysis frame would
 send the same orders many times; sampling too sparsely cuts a card across the top and bottom
 of every frame. Consecutive frames are aligned vertically, and a new frame is kept when the
-scroll since the last kept frame reaches STRIDE_FRACTION of the picture height. That stride
-is short enough that a card up to MAX_CARD_FRACTION of the frame still fits entirely inside
-some kept picture, including the final resting position.
+scroll along the current direction reaches STRIDE_FRACTION of the picture height. A reversal
+keeps the turning frame, so scrolling back does not drop the deepest position. That stride is
+short enough that a card up to MAX_CARD_FRACTION of the frame still fits entirely inside some
+kept picture, as long as a single sample step does not jump farther than the stride.
 """
 import json
 import subprocess
@@ -55,20 +56,61 @@ def integrate(shifts):
     return offsets
 
 
-def pick_indices(shifts, frame_height):
-    """Index the analysis samples to keep. shifts[i] scrolls sample i relative to i-1."""
-    stride = stride_px(frame_height)
-    picked = [0]
-    accum = 0
+def _motion_sign(dy):
+    if abs(dy) <= STILL_DY:
+        return 0
+    return 1 if dy > 0 else -1
+
+
+def _runs(shifts):
+    """Monotonic stretches of the scroll. A reversal starts a new run at the turning sample."""
+    start = 0
+    direction = 0
+    runs = []
     for i in range(1, len(shifts)):
-        step = shifts[i]
-        if abs(accum + step) > stride and i - 1 != picked[-1]:
-            picked.append(i - 1)
-            accum = 0
-        accum += step
-    if picked[-1] != len(shifts) - 1 and abs(accum) > STILL_DY:
-        picked.append(len(shifts) - 1)
-    return _fill_gaps(picked, integrate(shifts), stride)
+        sign = _motion_sign(shifts[i])
+        if sign == 0:
+            continue
+        if direction == 0:
+            direction = sign
+            continue
+        if sign != direction:
+            runs.append((start, i - 1))
+            start = i - 1
+            direction = sign
+    runs.append((start, len(shifts) - 1))
+    return runs
+
+
+def _cover_run(picked, offsets, start, end, stride):
+    picked.add(start)
+    last = start
+    for i in range(start + 1, end + 1):
+        if abs(offsets[i] - offsets[last]) > stride:
+            if i - 1 != last:
+                picked.add(i - 1)
+                last = i - 1
+            if abs(offsets[i] - offsets[last]) > stride:
+                picked.add(i)
+                last = i
+    if abs(offsets[end] - offsets[start]) > STILL_DY:
+        picked.add(end)
+
+
+def pick_indices(shifts, frame_height):
+    """Index the analysis samples to keep. shifts[i] scrolls sample i relative to i-1.
+
+    Coverage follows the path actually visited, including the far end of a scroll that
+    later reverses, rather than the net displacement from the start.
+    """
+    stride = stride_px(frame_height)
+    offsets = integrate(shifts)
+    picked = set()
+    for start, end in _runs(shifts):
+        _cover_run(picked, offsets, start, end, stride)
+    if not picked:
+        picked.add(0)
+    return _fill_gaps(sorted(picked), offsets, stride)
 
 
 def _fill_gaps(picked, offsets, stride):
