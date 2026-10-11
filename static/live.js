@@ -142,7 +142,7 @@ async function rememberLiveStill(hint, shot) {
    group.photos.push(photo);
    saved = true;
    renderLiveGroups();
-   const itemNumber = Number(photo.liveGroup) || (liveGroups.findIndex(item => item.key === photo.liveGroup) + 1);
+   const itemNumber = liveGroups.findIndex(item => item.key === photo.liveGroup) + 1;
    const feedback = LiveLogic.captureFeedback(itemNumber, livePhotos().length);
    $('live-status').textContent = feedback;
    flashLiveCapture(feedback);
@@ -158,7 +158,7 @@ async function rememberLiveStill(hint, shot) {
  }
 }
 
-function showLiveHint(hint) {
+function showLiveHint(hint, capture) {
  liveHint = hint;
  $('live-overlay').textContent = LiveLogic.overlayText(hint);
  renderLiveMatches(hint.possible_matches);
@@ -170,6 +170,7 @@ function showLiveHint(hint) {
   utterance.lang = 'zh-CN';
   speechSynthesis.speak(utterance);
  }
+ if (capture === false) { updateLiveCount(); return; }
  const plan = LiveLogic.planAutoCapture(liveCapture, hint);
  updateLiveCount();
  if (!plan.capture) { liveCapture = plan.session; return; }
@@ -287,6 +288,14 @@ function liveGroupKeys() {
  return liveGroups.map(group => group.key);
 }
 
+function liveItemRecord() {
+ const state = liveSessionState();
+ state.context = LiveLogic.contextText(liveMemory);
+ state.labels = liveGroups.map(group => group.label).join(',');
+ state.notes = liveGroups.flatMap(group => group.photos.map(photo => photo.liveNote)).join('|');
+ return state;
+}
+
 function liveSessionState() {
  return {
   itemSeq: liveItemSeq,
@@ -315,8 +324,16 @@ function syncLiveItemLabel() {
 
 function applyLiveHint(hint, hadContext) {
  const decision = LiveLogic.noteSameItem(liveFalseStreak, hint, hadContext === true);
- if (decision.switchItem) beginItem(liveItemSeq + 1);
- else liveFalseStreak = decision.falseStreak;
+ if (decision.switchItem) {
+  beginItem(liveItemSeq + 1);
+  const applied = LiveLogic.absorbMemory(liveMemory, hint);
+  liveMemory = applied.memory;
+  syncLiveItemLabel();
+  return showLiveHint(applied.hint);
+ }
+ liveFalseStreak = decision.falseStreak;
+ // One false frame is not a switch yet. Show it, and keep the current item's memory for the next request.
+ if (liveFalseStreak > 0) return showLiveHint(hint, false);
  const applied = LiveLogic.absorbMemory(liveMemory, hint);
  liveMemory = applied.memory;
  syncLiveItemLabel();

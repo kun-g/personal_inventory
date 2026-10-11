@@ -140,19 +140,82 @@ test('reopening the live view resets memory and the capture quota together', asy
  assert.equal(reset.falseStreak, 0);
 });
 
-test('same_item false switches only on the second consecutive frame', async () => {
+function liveFrame(name, seen, same) {
+ return {name, seen, model_visible: false, missing_evidence: '背面', action: '翻到背面', capture_suggested: false, degraded: '', same_item: same};
+}
+
+test('one false frame does not rewrite the current item or take a shot', async () => {
  const page = harness(20);
- const hint = (name, seen, same) => ({name, seen, model_visible: false, missing_evidence: '背面', action: '翻到背面', capture_suggested: false, degraded: '', same_item: same});
- await page.context.applyLiveHint(hint('牙膏', '正面品牌', false), true);
- let state = page.context.liveSessionState();
+ await page.context.applyLiveHint(liveFrame('牙膏', '正面品牌', true), false);
+ await page.context.applyLiveHint(liveFrame('电动牙刷', '刷头', false), true);
+ const pending = page.context.liveSessionState();
+ assert.equal(pending.itemSeq, 1);
+ assert.equal(pending.falseStreak, 1);
+ assert.equal(pending.name, '牙膏');
+ assert.equal(pending.memorySeen.join('、'), '正面品牌');
+ assert.equal(pending.shots, 1);
+ assert.equal(pending.pending, false);
+ assert.equal(page.context.liveGroupKeys().join(','), '1');
+ assert.equal(page.context.liveItemRecord().labels, '牙膏');
+ assert.equal(page.context.liveItemRecord().notes.includes('电动牙刷'), false);
+ assert.equal(page.context.liveItemRecord().notes.includes('刷头'), false);
+ assert.match(page.context.liveItemRecord().context, /名称：牙膏/);
+ assert.equal(page.context.liveItemRecord().context.includes('电动牙刷'), false);
+ assert.match(page.context.$('live-overlay').textContent, /电动牙刷/);
+ await page.context.applyLiveHint(liveFrame('牙膏', '背面规格', true), true);
+ const back = page.context.liveSessionState();
+ assert.equal(back.itemSeq, 1);
+ assert.equal(back.falseStreak, 0);
+ assert.equal(back.name, '牙膏');
+ assert.equal(back.memorySeen.join('、'), '正面品牌、背面规格');
+ assert.equal(back.shots, 2);
+ assert.equal(page.context.liveGroupKeys().join(','), '1');
+});
+
+test('two consecutive false frames open a second item and keep the first', async () => {
+ const page = harness(20);
+ await page.context.applyLiveHint(liveFrame('笔', '笔身', true), false);
+ await page.context.applyLiveHint(liveFrame('笔记本', '封面', false), true);
+ assert.equal(page.context.liveSessionState().itemSeq, 1);
+ assert.equal(page.context.liveSessionState().name, '笔');
+ assert.match(page.context.liveItemRecord().context, /名称：笔/);
+ assert.equal(page.context.liveItemRecord().context.includes('笔记本'), false);
+ await page.context.applyLiveHint(liveFrame('笔记本', '封底', false), true);
+ const next = page.context.liveSessionState();
+ assert.equal(next.itemSeq, 2);
+ assert.equal(next.falseStreak, 0);
+ assert.equal(next.name, '笔记本');
+ assert.equal(next.shots, 1);
+ assert.equal(next.memorySeen.join('、'), '封底');
+ assert.equal(page.context.liveGroupKeys().join(','), '1,2');
+ assert.equal(page.context.liveItemRecord().labels, '笔,笔记本');
+});
+
+test('false then true then false does not switch items', async () => {
+ const page = harness(20);
+ await page.context.applyLiveHint(liveFrame('牙膏', '正面品牌', true), false);
+ await page.context.applyLiveHint(liveFrame('牙刷', '刷毛', false), true);
+ await page.context.applyLiveHint(liveFrame('牙膏', '正面品牌', true), true);
+ await page.context.applyLiveHint(liveFrame('笔记本', '封面', false), true);
+ const state = page.context.liveSessionState();
  assert.equal(state.itemSeq, 1);
  assert.equal(state.falseStreak, 1);
  assert.equal(state.name, '牙膏');
- await page.context.applyLiveHint(hint('牙刷', '刷毛', false), true);
- state = page.context.liveSessionState();
- assert.equal(state.itemSeq, 2);
- assert.equal(state.name, '牙刷');
  assert.equal(state.shots, 1);
- assert.equal(state.falseStreak, 0);
- assert.equal(page.context.liveGroupKeys().join(','), '1,2');
+ assert.equal(page.context.liveGroupKeys().join(','), '1');
+ assert.equal(page.context.liveItemRecord().labels, '牙膏');
+});
+
+test('capture count uses groups that have photos', async () => {
+ const page = harness(20);
+ await page.context.applyLiveHint(liveFrame('笔', '笔身', true), false);
+ page.context.resetLiveItem();
+ page.context.resetLiveItem();
+ await page.context.applyLiveHint(liveFrame('夹子', '正面', true), false);
+ assert.equal(page.context.liveSessionState().itemSeq, 3);
+ assert.equal(page.context.liveGroupKeys().join(','), '1,3');
+ assert.match(page.status(), /第 2 件/);
+ assert.match(page.status(), /共 2 张/);
+ assert.equal(page.status().includes('第 3 件'), false);
+ assert.equal(page.context.$('live-count').textContent, '当前 2 件 · 2 张');
 });
