@@ -5,7 +5,7 @@ const fs = require('node:fs');
 
 function harness() {
  const data = new Map();
- let id = 0, fails = 0, shots = 0;
+ let id = 0, fails = 0, shots = 0, context;
  const elements = new Map();
  const element = () => {
   const classes = new Set();
@@ -23,35 +23,38 @@ function harness() {
   if (!elements.has(elementId)) elements.set(elementId, element());
   return elements.get(elementId);
  };
- const context = vm.createContext({
-  ArrayBuffer, Uint8Array, Blob, File, Error, Set, Promise, console, setTimeout, clearTimeout, URLSearchParams,
-  location: {search: ''},
-  window: {addEventListener() {}},
-  document: {querySelectorAll: () => []},
-  URL: {createObjectURL: () => 'blob:live', revokeObjectURL() {}},
-  uid: () => String(++id),
-  $,
-  escapeHTML: value => String(value ?? ''),
-  photoBlob: () => new Blob(['x']),
-  store: async (name, mode, fn) => {
-   const staged = new Map(data);
-   const result = fn({
-    get: key => ({result: data.has(key) ? structuredClone(data.get(key)) : undefined}),
-    put: (value, key) => { staged.set(key, structuredClone(value)); return {}; },
-    delete: key => staged.delete(key),
-   });
-   if (fails) { fails--; throw new Error('disk full'); }
-   if (mode === 'readwrite') { data.clear(); for (const entry of staged) data.set(...entry); }
-   return result?.result;
-  },
- });
- vm.runInContext(fs.readFileSync('static/photos.js', 'utf8'), context);
- vm.runInContext(fs.readFileSync('static/batches.js', 'utf8'), context);
- vm.runInContext('batchRestored=true;renderBatchPhotos=()=>{};locationOptions=()=>"";', context);
- vm.runInContext(fs.readFileSync('static/live-logic.js', 'utf8'), context);
- vm.runInContext(fs.readFileSync('static/live.js', 'utf8'), context);
- context.grabLiveFrame = async () => new Blob(['jpeg'], {type: 'image/jpeg'});
- context.snapshotBatchPhoto = async () => ({name: 'still-' + (++shots), type: 'image/jpeg', bytes: new Uint8Array([shots]).buffer});
+ function boot(restored) {
+  context = vm.createContext({
+   ArrayBuffer, Uint8Array, Blob, File, Error, Set, Promise, console, setTimeout, clearTimeout, URLSearchParams,
+   location: {search: ''},
+   window: {addEventListener() {}},
+   document: {querySelectorAll: () => []},
+   URL: {createObjectURL: () => 'blob:live', revokeObjectURL() {}},
+   uid: () => String(++id),
+   $,
+   escapeHTML: value => String(value ?? ''),
+   photoBlob: () => new Blob(['x']),
+   store: async (name, mode, fn) => {
+    const staged = new Map(data);
+    const result = fn({
+     get: key => ({result: data.has(key) ? structuredClone(data.get(key)) : undefined}),
+     put: (value, key) => { staged.set(key, structuredClone(value)); return {}; },
+     delete: key => staged.delete(key),
+    });
+    if (fails) { fails--; throw new Error('disk full'); }
+    if (mode === 'readwrite') { data.clear(); for (const entry of staged) data.set(...entry); }
+    return result?.result;
+   },
+  });
+  vm.runInContext(fs.readFileSync('static/photos.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync('static/batches.js', 'utf8'), context);
+  vm.runInContext(`renderBatchPhotos=()=>{};locationOptions=()=>"";${restored ? '' : 'batchRestored=true;'}`, context);
+  vm.runInContext(fs.readFileSync('static/live-logic.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync('static/live.js', 'utf8'), context);
+  context.grabLiveFrame = async () => new Blob(['jpeg'], {type: 'image/jpeg'});
+  context.snapshotBatchPhoto = async () => ({name: 'still-' + (++shots), type: 'image/jpeg', bytes: new Uint8Array([shots]).buffer});
+ }
+ boot(false);
  const run = source => vm.runInContext(source, context);
  const lists = () => JSON.parse(run(`JSON.stringify({
   ui: livePhotos().map(photo => photo.name),
@@ -60,8 +63,17 @@ function harness() {
   location: batchUpload.location_id
  })`));
  return {
-  context, run, lists,
+  get context() { return context; },
+  reload() { boot(true); },
+  run, lists,
   manifest: () => (data.get('batch-upload')?.photos || []).map(photo => photo.name),
+  draftPhotos() {
+   return (data.get('batch-upload')?.photos || []).map(photo => ({
+    name: photo.name,
+    key: photo.draftKey,
+    byte: new Uint8Array(data.get(photo.draftKey).bytes)[0],
+   }));
+  },
   fail(times = 1) { fails += times; },
   status: () => $('live-status').textContent,
  };
@@ -254,4 +266,36 @@ test('a still that returns after finish does not enter the next draft', async ()
  assert.deepEqual(page.lists().ui, ['still-1']);
  assert.deepEqual(page.lists().memory, []);
  assert.deepEqual(page.manifest(), []);
+});
+
+test('a reloaded page keeps restored stills when a new one is captured, deleted, or rolled back', async () => {
+ const page = harness();
+ page.context.$('live-location').value = 'box';
+ await page.context.rememberLiveStill(hint);
+ await page.context.rememberLiveStill({...hint, action: '背面'});
+ assertAligned(page, ['still-1', 'still-2'], ['笔']);
+
+ page.reload();
+ await page.context.restoreLiveGroups();
+ page.context.$('live-location').value = 'box';
+ assertAligned(page, ['still-1', 'still-2'], ['笔']);
+
+ await page.context.rememberLiveStill({...hint, name: '夹子', action: '侧面'});
+ assertAligned(page, ['still-1', 'still-2', 'still-3'], ['笔', '夹子']);
+ const captured = page.draftPhotos();
+ assert.equal(new Set(captured.map(photo => photo.key)).size, captured.length);
+ assert.equal(captured.find(photo => photo.name === 'still-1').byte, 1);
+ assert.equal(captured.find(photo => photo.name === 'still-3').byte, 3);
+
+ await page.context.removeLivePhoto('笔', 0);
+ assertAligned(page, ['still-2', 'still-3'], ['笔', '夹子']);
+
+ page.fail();
+ await page.context.rememberLiveStill({...hint, name: '新的'});
+ assert.match(String(page.status()), /disk full/);
+ assertAligned(page, ['still-2', 'still-3'], ['笔', '夹子']);
+ const kept = page.draftPhotos();
+ assert.equal(new Set(kept.map(photo => photo.key)).size, kept.length);
+ assert.equal(kept.find(photo => photo.name === 'still-2').byte, 2);
+ assert.equal(kept.find(photo => photo.name === 'still-3').byte, 3);
 });

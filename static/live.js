@@ -3,7 +3,7 @@ const LIVE_SAMPLE_MS = (() => {
  const value = Number(new URLSearchParams(location.search).get('liveSample'));
  return value >= 200 && value <= 10000 ? value : 3000;
 })();
-let liveToken = 0, liveTimer = 0, liveHinting = false, liveGroups = [], liveURLs = [], livePendingStills = 0, liveStillEpoch = 0, liveDraftSerial = 0;
+let liveToken = 0, liveTimer = 0, liveHinting = false, liveGroups = [], liveURLs = [], livePendingStills = 0, liveStillEpoch = 0;
 let liveClosing = false, liveDraftQueue = Promise.resolve();
 let liveLastSpoken = '', liveLastAuto = '', liveHint = {name: '', model_visible: false, missing_evidence: '', action: ''};
 const liveVideo = () => $('live-video');
@@ -11,7 +11,7 @@ const liveVideo = () => $('live-video');
 function livePhotos() { return liveGroups.flatMap(group => group.photos); }
 function liveStillRoom() { return LiveLogic.canTakeStill(livePhotos().length + livePendingStills, BATCH_PHOTO_LIMIT); }
 function liveDraftKey(photo) {
- if (!photo.draftKey) photo.draftKey = 'batch-photo:live:' + (++liveDraftSerial);
+ if (!photo.draftKey) photo.draftKey = 'batch-photo:' + uid();
  return photo.draftKey;
 }
 function enqueueLiveDraft(task) {

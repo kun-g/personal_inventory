@@ -14,9 +14,10 @@ function harness(limit) {
   return elements.get(id);
  };
  const saved = [];
- let failNext = false;
+ let failNext = false, seq = 0;
  const context = vm.createContext({
   console, setTimeout, Blob, File, Promise, URLSearchParams,
+  uid: () => 'k' + (++seq),
   location: {search: ''},
   window: {addEventListener() {}},
   document: {querySelectorAll: () => []},
