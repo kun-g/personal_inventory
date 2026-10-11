@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 
 from inventory.context import Context
+from inventory.live.model import DEFAULT_MODEL, HINT_TIMEOUT_SECONDS, configured_live_model
 from inventory.models import anthropic
+from inventory.models.anthropic import AnthropicVisionModel
 from inventory.models.vision import complete_json
 from inventory.recognition.prompt import recognition_prompt
 from inventory.batches.prompt import grouping_prompt, SPLIT_FEEDBACK
@@ -46,4 +48,31 @@ def test_anthropic_request_matches_main_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(anthropic, '_open', wire)
     assert complete_json(Context(None), paths, '测试提示词', 5000) == {}
     assert (json.dumps(calls[0], ensure_ascii=False, indent=2) + '\n').encode('utf-8') == (SNAPSHOTS / 'anthropic-request.json').read_bytes()
+    assert 'thinking' not in calls[0]['body']
     assert len(calls) == 1
+
+
+def test_live_request_disables_thinking_and_other_requests_do_not(tmp_path, monkeypatch):
+    path = tmp_path / 'frame.jpg'
+    path.write_bytes(b'fake preview 0')
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'snapshot-fake-key')
+    monkeypatch.delenv('INVENTORY_LIVE_MODEL', raising=False)
+    monkeypatch.delenv('INVENTORY_VISION_MODEL', raising=False)
+    calls = []
+
+    def wire(req, timeout):
+        calls.append({'url': req.full_url, 'timeout': timeout,
+                      'headers': dict(req.header_items()), 'body': json.loads(req.data)})
+        return io.BytesIO(b'{"content":[{"type":"text","text":"{}"}]}')
+
+    monkeypatch.setattr(anthropic, '_open', wire)
+    assert AnthropicVisionModel().complete([path], '测试提示词', max_tokens=5000) == '{}'
+    assert configured_live_model().complete([path], '测试提示词', max_tokens=400) == '{}'
+    assert 'thinking' not in calls[0]['body']
+    assert calls[0]['body']['model'] != DEFAULT_MODEL
+    assert calls[1]['timeout'] == HINT_TIMEOUT_SECONDS
+    assert calls[1]['body']['model'] == DEFAULT_MODEL
+    assert calls[1]['body']['thinking'] == {'type': 'disabled'}
+    assert calls[1]['body']['max_tokens'] == 400
+    live = json.dumps(calls[1], ensure_ascii=False, indent=2) + '\n'
+    assert live.encode('utf-8') == (SNAPSHOTS / 'anthropic-live-request.json').read_bytes()

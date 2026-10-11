@@ -1,0 +1,37 @@
+{
+  "url": "https://api.concertcalendar.cloud/v1/messages",
+  "timeout": 8,
+  "headers": {
+    "Content-type": "application/json",
+    "X-api-key": "snapshot-fake-key",
+    "Anthropic-version": "2023-06-01"
+  },
+  "body": {
+    "model": "claude-haiku-5-5",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "测试提示词"
+          },
+          {
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/jpeg",
+              "data": "ZmFrZSBwcmV2aWV3IDA="
+            }
+          }
+        ]
+      }
+    ],
+    "max_tokens": 400,
+    "temperature": 0.1,
+    "stream": false,
+    "thinking": {
+      "type": "disabled"
+    }
+  }
+}
