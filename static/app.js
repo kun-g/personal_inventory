@@ -136,7 +136,7 @@ async function processQueue(){if(working)return;working=true;try{
   }catch(e){q.error=e.message;q.locationRepairNeeded=e.code==='location_missing';await store('queue','readwrite',s=>s.put(q));if(q.locationRepairNeeded){try{await refresh();}catch{}}if(!serverReachable)break;}
  }
 }finally{working=false;await renderQueue();}}
-function showLogin(){$('login').classList.remove('hidden');$('shell').classList.add('hidden');}
+function showLogin(){if(typeof stopLiveCapture==='function')stopLiveCapture();$('login').classList.remove('hidden');$('shell').classList.add('hidden');}
 async function start(){await refresh();$('login').classList.add('hidden');$('shell').classList.remove('hidden');const saved=await store('draft','readonly',s=>s.get('active'));applyDraft(saved);const queryLoc=new URLSearchParams(location.search).get('location');if(queryLoc&&locations.some(l=>l.id===queryLoc)){$('filter-location').value=queryLoc;if(!saved?.photos?.length&&!saved?.data?.name)$('capture-location').value=queryLoc;switchView('find');renderItems();}await renderQueue();await initBatchView();if(!queryLoc){const view=new URLSearchParams(location.search).get('view');switchView(['collect','batch','find','locations','consumables','live'].includes(view)?view:'batch');}processQueue().catch(e=>toast(e.message));}
 $('login-form').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await api('/api/login',{method:'POST',body:{password:$('password').value}});$('password').value='';if(!resumeDialogsAfterLogin())await start();}catch(err){toast(err.message);}finally{b.disabled=false;}};
 $('logout').onclick=async()=>{try{await draftChain;await api('/api/logout',{method:'POST'});showLogin();}catch(e){toast(e.message);}};

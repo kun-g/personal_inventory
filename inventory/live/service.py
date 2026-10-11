@@ -1,17 +1,14 @@
-"""Turn one JPEG frame into a hint. The frame is not stored."""
+"""Turn one JPEG frame into a hint. The frame stays in memory and is not stored."""
 import io
 import json
-import os
-import tempfile
 import threading
-from pathlib import Path
 
 from PIL import Image
 
 from inventory.errors import DomainError
 from inventory.items.service import find_similar_items
 from inventory.live.prompt import MAX_TOKENS, PROMPT
-from inventory.models.errors import ModelError, message_for
+from inventory.models.errors import ModelError
 from inventory.models.vision import parse_json_text
 
 MAX_HINT_BYTES = 512 * 1024
@@ -40,16 +37,28 @@ def _empty(action, degraded):
     }
 
 
+# Live overlay copy. Recognition messages.json stays on the recognition path.
+LIVE_ACTIONS = {
+    'timeout': '这一帧超时了，已跳过',
+    'not_configured': '缺少云端模型密钥，这一帧已跳过',
+    'truncated': '这一帧的提示被截断了，已跳过',
+    'unparseable': '这一帧没看清，已跳过',
+    'unavailable': '这一帧暂时无法识别，已跳过',
+}
+
+
 def _degraded(problem):
     if problem == 'timeout':
-        return _empty('这一帧超时了，已跳过', 'timeout')
+        return _empty(LIVE_ACTIONS['timeout'], 'timeout')
     if isinstance(problem, ModelError) and problem.details.get('reason') == 'not_configured':
-        return _empty(message_for('not_configured'), 'not_configured')
+        return _empty(LIVE_ACTIONS['not_configured'], 'not_configured')
+    if isinstance(problem, ModelError) and problem.details.get('reason') == 'truncated':
+        return _empty(LIVE_ACTIONS['truncated'], 'unavailable')
     if isinstance(problem, ModelError):
-        return _empty(message_for(problem.details.get('reason') or 'unknown'), 'unavailable')
+        return _empty(LIVE_ACTIONS['unavailable'], 'unavailable')
     if problem == 'unparseable':
-        return _empty(message_for('unparseable'), 'unparseable')
-    return _empty(message_for('unknown'), 'unavailable')
+        return _empty(LIVE_ACTIONS['unparseable'], 'unparseable')
+    return _empty(LIVE_ACTIONS['unavailable'], 'unavailable')
 
 
 def read_frame(data):
@@ -71,12 +80,22 @@ def read_frame(data):
     return bytes(data)
 
 
-def _ask(model, path, timeout):
+class _MemoryJPEG:
+    """Frame bytes for AnthropicVisionModel.complete, which only calls read_bytes()."""
+
+    def __init__(self, data):
+        self._data = data
+
+    def read_bytes(self):
+        return self._data
+
+
+def _ask(model, image, timeout):
     outcome = {}
 
     def run():
         try:
-            outcome['text'] = model.complete([path], PROMPT, max_tokens=MAX_TOKENS)
+            outcome['text'] = model.complete([image], PROMPT, max_tokens=MAX_TOKENS)
         except Exception as exc:
             outcome['error'] = exc
 
@@ -111,23 +130,13 @@ def _normalize(payload, conn):
 
 
 def describe(conn, data, *, model, timeout):
-    """Return a hint dict. Model failures degrade; the JPEG is deleted before returning."""
+    """Return a hint dict. The JPEG stays in memory; model failures degrade."""
     frame = read_frame(data)
-    fd, name = tempfile.mkstemp(suffix='.jpg')
-    path = Path(name)
+    text, problem = _ask(model, _MemoryJPEG(frame), timeout)
+    if problem is not None:
+        return _degraded(problem)
     try:
-        os.write(fd, frame)
-        os.close(fd)
-        fd = None
-        text, problem = _ask(model, path, timeout)
-        if problem is not None:
-            return _degraded(problem)
-        try:
-            payload = parse_json_text(text or '')
-        except (json.JSONDecodeError, TypeError, AttributeError):
-            return _degraded('unparseable')
-        return _normalize(payload, conn)
-    finally:
-        if fd is not None:
-            os.close(fd)
-        path.unlink(missing_ok=True)
+        payload = parse_json_text(text or '')
+    except (json.JSONDecodeError, TypeError, AttributeError):
+        return _degraded('unparseable')
+    return _normalize(payload, conn)

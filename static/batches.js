@@ -1,4 +1,7 @@
 'use strict';
+// Keep in lockstep with inventory.batches.service.BATCH_PHOTO_LIMIT.
+const BATCH_PHOTO_LIMIT = 20;
+function batchPhotoLimit(){return BATCH_PHOTO_LIMIT;}
 let batchUpload={id:uid(),photos:[],location_id:'',note:''},batchBusy=false,batchURLs=[],batchLocalChain=Promise.resolve();
 const batchMessage=text=>$('batch-feedback').textContent=text;
 // Store each photo once; the manifest contains metadata and keys, never all image bytes.
@@ -71,9 +74,9 @@ function renderBatchPhotos(){
  $('batch-photo-draft').innerHTML=batchUpload.photos.map((p,n)=>{const src=p.id?'/photos/'+p.id:URL.createObjectURL(photoBlob(p));if(!p.id)batchURLs.push(src);return `<div class="photo-wrap" data-batch-photo="${n}"><img src="${escapeHTML(src)}" alt="批次照片 ${n+1}" loading="lazy" decoding="async"><span class="photo-transfer-state">${p.id?'✓ 已保存':n===batchCurrentPhoto?'上传中':'本机'}</span><button type="button" data-batch-remove="${n}" aria-label="移除批次照片 ${n+1}" ${batchBusy?'disabled':''}>×</button></div>`;}).join('');
  $('collect-photos').classList.toggle('has-photos',!!batchUpload.photos.length);
  $('batch-picker-label').textContent=batchUpload.photos.length?'相册':'从相册添加';$('batch-clear').classList.toggle('hidden',!batchUpload.photos.length);
- $('collect-photo-count').textContent=`${batchUpload.photos.length} / 20 张 · 重复照片会跳过`;
+ $('collect-photo-count').textContent=`${batchUpload.photos.length} / ${BATCH_PHOTO_LIMIT} 张 · 重复照片会跳过`;
  document.querySelectorAll('[data-batch-remove]').forEach(button=>button.onclick=async()=>{if(batchBusy||!batchRestored)return;clearBatchConflict();batchUpload.photos.splice(Number(button.dataset.batchRemove),1);renderBatchPhotos();try{await persistBatchUpload();}catch{batchDraftError('移除照片尚未保存，请重试保存草稿');}});
- $('batch-upload-status').textContent=`已选 ${batchUpload.photos.length} / 20 张，照片草稿保留在本机`;
+ $('batch-upload-status').textContent=`已选 ${batchUpload.photos.length} / ${BATCH_PHOTO_LIMIT} 张，照片草稿保留在本机`;
  $('global-draft').textContent=batchUpload.photos.length?`${batchUpload.photos.length} 张草稿`:'';
  $('global-draft').classList.toggle('hidden',!batchUpload.photos.length);
 }
@@ -95,7 +98,7 @@ async function addBatchPhotos(e){
    await new Promise(resolve=>setTimeout(resolve,0));
    const photo=await snapshotBatchPhoto(files[n]);
    if(batchUpload.photos.some(p=>samePhotoBytes(p,photo))){duplicates++;continue;}
-   if(batchUpload.photos.length>=20)throw new Error('每批最多保留 20 张照片，请先保存这一批');
+   if(batchUpload.photos.length>=BATCH_PHOTO_LIMIT)throw new Error(`每批最多保留 ${BATCH_PHOTO_LIMIT} 张照片，请先保存这一批`);
    clearBatchConflict();batchUpload.photos.push(photo);
    try{await persistBatchUpload();}catch(error){batchUpload.photos.pop();throw new Error('本机存储不足或不可用。前面已保存的照片仍保留，请先上传这一批');}
   }

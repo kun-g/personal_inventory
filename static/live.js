@@ -26,6 +26,7 @@ function renderLiveGroups() {
   return `<figure><img src="${src}" alt="${escapeHTML(group.label || '抓拍')}"><button type="button" data-live-group="${escapeHTML(group.key)}" data-live-index="${index}" aria-label="删除这张抓拍">×</button></figure>`;
  }).join('')}</div></section>`).join('');
  document.querySelectorAll('[data-live-index]').forEach(button => button.onclick = () => removeLivePhoto(button.dataset.liveGroup, Number(button.dataset.liveIndex)));
+ $('live-shutter').disabled = !LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT);
 }
 
 function renderLiveMatches(matches) {
@@ -33,12 +34,14 @@ function renderLiveMatches(matches) {
 }
 
 async function removeLivePhoto(key, index) {
- const group = liveGroups.find(item => item.key === key);
- if (!group || !group.photos[index]) return;
- group.photos.splice(index, 1);
- if (!group.photos.length) liveGroups = liveGroups.filter(item => item !== group);
+ const drop = LiveLogic.dropPhoto(liveGroups, key, index);
+ if (!drop) return;
+ liveGroups = drop.groups;
  try { await stageLivePhotos(livePhotos(), $('live-location').value); }
- catch (error) { $('live-status').textContent = error.message; }
+ catch (error) {
+  liveGroups = LiveLogic.restorePhoto(liveGroups, drop);
+  $('live-status').textContent = error.message;
+ }
  renderLiveGroups();
 }
 
@@ -55,6 +58,11 @@ function grabLiveFrame(maxEdge, quality) {
 }
 
 async function rememberLiveStill(hint) {
+ if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
+  $('live-status').textContent = LiveLogic.FULL_BATCH;
+  $('live-shutter').disabled = true;
+  return;
+ }
  const blob = await grabLiveFrame(null, 0.92);
  if (!blob) return;
  const photo = await snapshotBatchPhoto(new File([blob], 'live.jpg', {type: 'image/jpeg'}));
@@ -91,8 +99,14 @@ function showLiveHint(hint) {
   speechSynthesis.speak(utterance);
  }
  if (hint.capture_suggested && !hint.degraded) {
-  const key = LiveLogic.hintKey(hint);
-  if (key !== liveLastAuto) { liveLastAuto = key; rememberLiveStill(hint); }
+  const key = LiveLogic.autoCaptureKey(hint);
+  if (key !== liveLastAuto) {
+   if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
+    $('live-status').textContent = LiveLogic.FULL_BATCH;
+    $('live-shutter').disabled = true;
+   }
+   else { liveLastAuto = key; rememberLiveStill(hint); }
+  }
  }
 }
 
@@ -101,33 +115,44 @@ function scheduleLiveSample(delay = LIVE_SAMPLE_MS) {
  liveTimer = setTimeout(sampleLiveFrame, delay);
 }
 
-async function sampleLiveFrame() {
+function liveFrameCurrent(token) {
  const video = liveVideo();
- if ($('view-live').classList.contains('hidden') || !video.srcObject) return;
+ return LiveLogic.acceptHint(token, liveToken, $('view-live').classList.contains('hidden'), !!(video && video.srcObject));
+}
+
+async function sampleLiveFrame() {
+ const token = liveToken;
+ const video = liveVideo();
+ if (!liveFrameCurrent(token)) return;
  if (!liveHinting && video.videoWidth) {
   liveHinting = true;
   try {
    const blob = await grabLiveFrame(480, 0.7);
-   if (blob) {
+   if (blob && liveFrameCurrent(token)) {
     const form = new FormData();
     form.append('frame', blob, 'frame.jpg');
-    showLiveHint(await api('/api/live/hints', {method: 'POST', body: form, timeout: 10000, background: true}));
+    const hint = await api('/api/live/hints', {method: 'POST', body: form, timeout: 10000, background: true});
+    if (liveFrameCurrent(token)) showLiveHint(hint);
    }
   } catch (error) {
-   $('live-status').textContent = error.message || '这一帧已跳过';
+   if (liveFrameCurrent(token)) $('live-status').textContent = error.message || '这一帧已跳过';
   } finally { liveHinting = false; }
  }
- if (!$('view-live').classList.contains('hidden') && liveVideo().srcObject) scheduleLiveSample();
+ if (liveFrameCurrent(token)) scheduleLiveSample();
+}
+
+function releaseLiveStream() {
+ const video = liveVideo();
+ const stream = video && video.srcObject;
+ if (stream) stream.getTracks().forEach(track => track.stop());
+ if (video) video.srcObject = null;
 }
 
 function stopLiveCapture() {
  liveToken++;
  clearTimeout(liveTimer);
  liveTimer = 0;
- const video = liveVideo();
- const stream = video && video.srcObject;
- if (stream) stream.getTracks().forEach(track => track.stop());
- if (video) video.srcObject = null;
+ releaseLiveStream();
 }
 
 async function restoreLiveGroups() {
@@ -145,6 +170,7 @@ async function restoreLiveGroups() {
 async function openLiveCapture() {
  const current = ++liveToken;
  clearTimeout(liveTimer);
+ releaseLiveStream();
  const params = new URLSearchParams(location.search);
  if (params.get('liveSpeech') === '1') $('live-speech').checked = true;
  $('live-status').textContent = '正在打开摄像头…';

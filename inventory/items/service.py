@@ -420,7 +420,7 @@ def revert_candidate_merge(ctx, record, *, reason):
 
 
 def _overlap(query, field):
-    """Casefold containment, the same comparison search_items uses for one field."""
+    """Query contained in the field, the same direction as search_items name/model filters."""
     query = (query or '').strip()
     field = (field or '').strip()
     if len(query) < 2 or len(field) < 2:
@@ -428,7 +428,7 @@ def _overlap(query, field):
     left, right = query.casefold(), field.casefold()
     if left == right:
         return 2
-    if left in right or right in left:
+    if left in right:
         return 1
     return 0
 
@@ -436,8 +436,9 @@ def _overlap(query, field):
 def find_similar_items(conn, name='', model='', limit=3):
     """Closest stock rows for a live hint.
 
-    Name and model use the casefold containment of MCP search_items. Model matches
-    rank above name matches. There is no vector index. At most `limit` rows.
+    Name and model use the one-way casefold containment of MCP search_items.
+    Notes are not searched. Model matches rank above name matches.
+    There is no vector index. At most `limit` rows.
     """
     from inventory.locations.service import path_labels
     name = (name or '').strip()
@@ -451,13 +452,6 @@ def find_similar_items(conn, name='', model='', limit=3):
         model_score = _overlap(model, item['model'])
         name_score = _overlap(name, item['name'])
         points = model_score * 2 + name_score
-        if not points:
-            haystack = ' '.join(item[key] or '' for key in ('name', 'model', 'category', 'notes')).casefold()
-            for query in (name, model):
-                token = query.strip().casefold()
-                if len(token) >= 2 and token in haystack:
-                    points = 1
-                    break
         if points:
             ranked.append((-points, item['name'].casefold(), item['id'], item))
     ranked.sort()

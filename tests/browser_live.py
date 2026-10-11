@@ -83,6 +83,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert page.evaluate('window.__spoken.length') == 1
         assert '读写器' in page.evaluate('window.__spoken[0]')
         expect(page.locator('#live-groups img')).to_have_count(1)
+        app.live_model.response = {**HINT, 'action': '再拍侧面'}
+        expect(page.locator('#live-overlay')).to_contain_text('再拍侧面', timeout=8000)
+        expect(page.locator('#live-groups img')).to_have_count(1)
         page.locator('#live-shutter').click()
         expect(page.locator('#live-groups img')).to_have_count(2)
         page.locator('#live-groups button').first.click()
@@ -128,6 +131,39 @@ with tempfile.TemporaryDirectory() as temp:
           note: batch.note, photo_notes: batch.photo_notes}})""", batches[0])
         assert replay['id'] == batches[0]['id']
         assert len(page.evaluate('() => api("/api/batches")')) == 1
+        assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
+        page.evaluate('switchView("live")')
+        page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+        page.evaluate("""async () => {
+          const hint = {name: '螺丝', model_visible: false, missing_evidence: '', action: '拍全', degraded: '', capture_suggested: false};
+          while (livePhotos().length < batchPhotoLimit()) {
+            const before = livePhotos().length;
+            await rememberLiveStill(hint);
+            if (livePhotos().length === before) throw new Error('抓拍没有增加');
+          }
+        }""")
+        limit = page.evaluate('batchPhotoLimit()')
+        assert page.evaluate('livePhotos().length') == limit
+        page.evaluate("""() => rememberLiveStill({name: '螺丝', model_visible: false, missing_evidence: '', action: '再来一张', degraded: '', capture_suggested: false})""")
+        expect(page.locator('#live-status')).to_contain_text('已经满了')
+        assert page.evaluate('livePhotos().length') == limit
+        app.live_model.response = {**HINT, 'name': '新零件', 'action': '拍标签', 'capture_suggested': True}
+        expect(page.locator('#live-overlay')).to_contain_text('新零件', timeout=8000)
+        expect(page.locator('#live-status')).to_contain_text('已经满了')
+        assert page.evaluate('livePhotos().length') == limit
+        page.locator('#logout').click()
+        expect(page.locator('#login')).to_be_visible()
+        assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
+
+        def deny_hint(route):
+            route.fulfill(status=401, content_type='application/json',
+                          body='{"error":"请重新登录","code":"auth_required","retry":"refresh","details":{}}')
+
+        page.route('**/api/live/hints', deny_hint)
+        page.locator('#password').fill('live-test')
+        page.locator('#login-form button').click()
+        page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+        expect(page.locator('#login')).to_be_visible(timeout=10000)
         assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         assert errors == [], errors

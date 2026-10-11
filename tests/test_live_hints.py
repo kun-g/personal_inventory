@@ -1,6 +1,7 @@
-"""Live hints use a fake model. Frames are not stored and failures stay readable."""
+"""Live hints use a fake model. Frames stay in memory and failures stay readable."""
 import io
 import json
+import re
 import threading
 import time
 import uuid
@@ -10,11 +11,12 @@ import pytest
 from PIL import Image
 
 from app import create_app
+from inventory.batches.service import BATCH_PHOTO_LIMIT
 from inventory.errors import DomainError
 from inventory.live.gate import INTERVAL_SECONDS, HintGate
 from inventory.live.model import DEFAULT_MODEL, HINT_TIMEOUT_SECONDS, configured_live_model
 from inventory.live.prompt import PROMPT
-from inventory.live.service import describe
+from inventory.live.service import LIVE_ACTIONS, describe
 from inventory.models.anthropic import MODEL, AnthropicVisionModel
 from inventory.models.errors import ModelError, message_for
 from inventory.models.fake import FakeVisionModel
@@ -114,9 +116,9 @@ def test_hint_reports_name_evidence_and_closest_stock(client, app):
     assert photo.status_code == 200
     photo_id = photo.json['id']
 
-    def stock(name, model, location):
+    def stock(name, model, location, notes=''):
         body = dict(id=uid(), operation_id=uid(), name=name, model=model, location_id=location,
-                    precision='exact', quantity=1, unit='件', photos=[photo_id])
+                    precision='exact', quantity=1, unit='件', photos=[photo_id], notes=notes)
         created = client.post('/api/items', json=body, headers=H)
         assert created.status_code == 201, created.json
         return created.json
@@ -125,6 +127,8 @@ def test_hint_reports_name_evidence_and_closest_stock(client, app):
     stock('读写器模块', '', child['id'])
     stock('转接板', 'PN532-MINI', parent['id'])
     stock('马克杯', '', parent['id'])
+    stock('读写', '', child['id'])
+    stock('记号笔', '', child['id'], notes='内部序列号 PN532-SECRET-999')
     before = {path.name for path in (app.config['DATA_DIR'] / 'photos').iterdir()}
     item_count = len(client.get('/api/items').json)
     response = post_frame(client)
@@ -140,10 +144,14 @@ def test_hint_reports_name_evidence_and_closest_stock(client, app):
     assert body['possible_matches'][0]['id'] == exact['id']
     assert body['possible_matches'][0]['location'] == '抽屉 / 元件盒'
     assert body['possible_matches'][0]['thumbnail'] == '/photos/' + photo_id
-    assert '马克杯' not in {match['name'] for match in body['possible_matches']}
+    names = {match['name'] for match in body['possible_matches']}
+    assert '马克杯' not in names
+    assert '读写' not in names
+    assert '记号笔' not in names
+    assert 'PN532-SECRET' not in response.get_data(as_text=True)
     assert len(body['possible_matches']) == 3
     assert app.live_model.calls[0].prompt == PROMPT
-    assert app.live_model.calls[0].images[0].exists() is False
+    assert app.live_model.calls[0].images[0].read_bytes()[:2] == b'\xff\xd8'
     assert {path.name for path in (app.config['DATA_DIR'] / 'photos').iterdir()} == before
     assert not (app.config['DATA_DIR'] / 'model-output.jsonl').exists()
     assert len(client.get('/api/items').json) == item_count
@@ -152,9 +160,10 @@ def test_hint_reports_name_evidence_and_closest_stock(client, app):
 
 def test_model_failures_degrade_without_calling_storage(client, app, monkeypatch):
     cases = [
-        (ModelError('not_configured', retryable=False), 'not_configured', message_for('not_configured')),
-        (ModelError('http_500'), 'unavailable', message_for('http_500')),
-        ('不是 JSON', 'unparseable', message_for('unparseable')),
+        (ModelError('not_configured', retryable=False), 'not_configured', LIVE_ACTIONS['not_configured']),
+        (ModelError('http_500'), 'unavailable', LIVE_ACTIONS['unavailable']),
+        (ModelError('truncated', retryable=False), 'unavailable', LIVE_ACTIONS['truncated']),
+        ('不是 JSON', 'unparseable', LIVE_ACTIONS['unparseable']),
         ('```json\n' + json.dumps({**HINT, 'model': '', 'model_visible': True, 'capture_suggested': 'yes'}) + '\n```',
          '', ''),
     ]
@@ -168,6 +177,7 @@ def test_model_failures_degrade_without_calling_storage(client, app, monkeypatch
         if degraded:
             assert response.json['degraded'] == degraded
             assert response.json['action'] == action
+            assert '原照片已保留' not in response.json['action']
             assert response.json['capture_suggested'] is False
             assert response.json['possible_matches'] == []
         else:
@@ -187,6 +197,8 @@ def test_timeout_discards_the_frame_instead_of_waiting(app):
         result = describe(app.db(), jpeg(), model=FakeVisionModel(slow), timeout=0.05)
     assert time.monotonic() - started < 0.25
     assert result['degraded'] == 'timeout'
+    assert result['action'] == LIVE_ACTIONS['timeout']
+    assert '原照片已保留' not in result['action']
     assert result['capture_suggested'] is False
     assert result['possible_matches'] == []
 
@@ -254,3 +266,45 @@ def test_bad_frames_are_rejected_and_not_sent_to_the_model(client, app):
     assert app.live_model.calls == []
     anonymous = app.test_client()
     assert post_frame(anonymous).status_code == 401
+
+
+def test_describe_keeps_the_frame_in_memory(app, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError('hint frame was written to a temp file')
+
+    monkeypatch.setattr('tempfile.mkstemp', forbidden)
+    with app.app_context():
+        result = describe(app.db(), jpeg(), model=app.live_model, timeout=2)
+    assert result['name'] == '读写器'
+    assert result['degraded'] == ''
+    assert app.live_model.calls[0].images[0].read_bytes()[:2] == b'\xff\xd8'
+
+
+def test_truncated_hint_does_not_reuse_recognition_copy(app):
+    assert '原照片已保留' in message_for('truncated')
+    with app.app_context():
+        result = describe(app.db(), jpeg(), model=FakeVisionModel(ModelError('truncated', retryable=False)), timeout=2)
+    assert result['degraded'] == 'unavailable'
+    assert result['action'] == LIVE_ACTIONS['truncated']
+    assert '原照片已保留' not in result['action']
+    assert result['capture_suggested'] is False
+
+
+def test_live_capture_uses_the_batch_photo_limit():
+    source = Path('static/batches.js').read_text(encoding='utf-8')
+    match = re.search(r'const BATCH_PHOTO_LIMIT = (\d+);', source)
+    assert match and int(match.group(1)) == BATCH_PHOTO_LIMIT
+    live = Path('static/live.js').read_text(encoding='utf-8')
+    assert 'BATCH_PHOTO_LIMIT' in live and 'canTakeStill' in live
+    assert re.search(r'>=\s*20\b', live) is None
+
+
+def test_live_disclosure_describes_cloud_and_memory():
+    page = Path('static/index.html').read_text(encoding='utf-8')
+    live = page.split('id="view-live"', 1)[1].split('</section>', 1)[0]
+    assert '云端模型' in live and '内存' in live and '不落盘' not in live
+    readme = Path('README.md').read_text(encoding='utf-8')
+    start = readme.index('边拍边录')
+    paragraph = readme[start:readme.index('模型实现位于', start)]
+    assert '云端模型' in paragraph and '内存' in paragraph
+    assert '不写入库存照片' in paragraph and '不落盘' not in paragraph

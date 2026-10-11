@@ -13,6 +13,7 @@ from inventory.quantities import quantity_locked
 
 NOTE_LIMIT = 1000
 NOTES_TOTAL_LIMIT = 3000
+BATCH_PHOTO_LIMIT = 20
 
 def public(conn, row):
     value=public_failure(row)
@@ -47,7 +48,7 @@ def _collect(ctx, b):
     try:bid=str(uuid.UUID(b.get('id','')))
     except (ValueError,TypeError,AttributeError):raise DomainError('invalid','批次编号无效')
     photos=b.get('photos');loc=b.get('location_id');source=b.get('source_item_id')
-    if not isinstance(photos,list) or not 1<=len(photos)<=20 or any(not isinstance(p,str) for p in photos) or len(set(photos))!=len(photos):raise DomainError('invalid','每批选择 1–20 张不同照片')
+    if not isinstance(photos,list) or not 1<=len(photos)<=BATCH_PHOTO_LIMIT or any(not isinstance(p,str) for p in photos) or len(set(photos))!=len(photos):raise DomainError('invalid',f'每批选择 1–{BATCH_PHOTO_LIMIT} 张不同照片')
     note=b.get('note','');photo_notes=b.get('photo_notes',{})
     if not isinstance(note,str) or len(note)>NOTE_LIMIT:raise DomainError('invalid','整批说明需为文本，最多 1000 字')
     if not isinstance(photo_notes,dict) or any(p not in photos or not isinstance(v,str) or len(v)>NOTE_LIMIT for p,v in photo_notes.items()):raise DomainError('invalid','单张说明需对应本批次照片，每段最多 1000 字')
