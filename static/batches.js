@@ -193,7 +193,7 @@ async function stageLivePhotos(photos, locationId){
  if(batchBusy) throw new Error('正在保存上一批，请稍后再拍');
  if(liveDraftBlocked()) throw new Error('收集页还有未提交的照片，请先保存或清空后再边拍边录');
  if(photos.length>BATCH_PHOTO_LIMIT) throw new Error(`每批最多保留 ${BATCH_PHOTO_LIMIT} 张照片，请先保存这一批`);
- const previousPhotos=batchUpload.photos, previousLocation=batchUpload.location_id;
+ const previousLocation=batchUpload.location_id;
  batchUpload.photos=photos;
  if(locationId){
   batchUpload.location_id=locationId;
@@ -203,9 +203,9 @@ async function stageLivePhotos(photos, locationId){
  }
  try{await persistBatchUpload();}
  catch(error){
-  batchUpload.photos=previousPhotos;
-  batchUpload.location_id=previousLocation;
+  // A failed still removes itself by draftKey. Putting this whole list back would also drop a later still.
   if(locationId){
+   batchUpload.location_id=previousLocation;
    $('batch-location').innerHTML=locationOptions('选择统一位置',{activeOnly:true,selected:previousLocation});
    $('batch-location').value=previousLocation||'';
    if(typeof enhanceLocationSelect==='function') enhanceLocationSelect('batch-location');
@@ -214,11 +214,15 @@ async function stageLivePhotos(photos, locationId){
  }
  renderBatchPhotos();
 }
-async function finishLiveBatch({note, locationId}){
+async function finishLiveBatch({note, locationId}={}){
+ let closing=false;
+ try{
+ if(typeof settleLiveDraft==='function'){await settleLiveDraft();closing=true;}
  await restoreBatchUpload();
  if(liveDraftBlocked()) throw new Error('收集页还有未提交的照片，请先保存或清空后再结束边拍边录');
  if(!batchUpload.photos.length) throw new Error('还没有抓到照片');
  if(!locationId) throw new Error('请先选择存放位置');
+ if(note==null&&typeof LiveLogic!=='undefined') note=LiveLogic.batchText(liveGroups).note;
  batchUpload.note=note;
  batchUpload.location_id=locationId;
  $('batch-location').innerHTML=locationOptions('选择统一位置',{activeOnly:true,selected:locationId});
@@ -227,5 +231,8 @@ async function finishLiveBatch({note, locationId}){
  if(typeof enhanceLocationSelect==='function') enhanceLocationSelect('batch-location');
  await persistBatchUpload();
  renderBatchPhotos();
- return submitBatchUpload();
+ return await submitBatchUpload();
+ }finally{
+  if(closing&&typeof releaseLiveDraft==='function') releaseLiveDraft();
+ }
 }

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 
 function harness() {
  const data = new Map();
- let id = 0, fail = false, shots = 0;
+ let id = 0, fails = 0, shots = 0;
  const elements = new Map();
  const element = () => {
   const classes = new Set();
@@ -24,7 +24,7 @@ function harness() {
   return elements.get(elementId);
  };
  const context = vm.createContext({
-  ArrayBuffer, Uint8Array, Blob, File, Error, Set, Promise, console, setTimeout, URLSearchParams,
+  ArrayBuffer, Uint8Array, Blob, File, Error, Set, Promise, console, setTimeout, clearTimeout, URLSearchParams,
   location: {search: ''},
   window: {addEventListener() {}},
   document: {querySelectorAll: () => []},
@@ -40,7 +40,7 @@ function harness() {
     put: (value, key) => { staged.set(key, structuredClone(value)); return {}; },
     delete: key => staged.delete(key),
    });
-   if (fail) { fail = false; throw new Error('disk full'); }
+   if (fails) { fails--; throw new Error('disk full'); }
    if (mode === 'readwrite') { data.clear(); for (const entry of staged) data.set(...entry); }
    return result?.result;
   },
@@ -56,12 +56,13 @@ function harness() {
  const lists = () => JSON.parse(run(`JSON.stringify({
   ui: livePhotos().map(photo => photo.name),
   memory: batchUpload.photos.map(photo => photo.name),
+  groups: liveGroups.map(group => group.key),
   location: batchUpload.location_id
  })`));
  return {
   context, run, lists,
   manifest: () => (data.get('batch-upload')?.photos || []).map(photo => photo.name),
-  fail() { fail = true; },
+  fail(times = 1) { fails += times; },
   status: () => $('live-status').textContent,
  };
 }
@@ -133,4 +134,124 @@ test('an oversized list is refused before the draft is saved or any photo is upl
  assert.equal(posts, 0);
  assert.match(page.context.$('batch-upload-status').textContent, /最多保留/);
  assert.deepEqual(page.manifest(), ['still-1']);
+});
+
+function assertAligned(page, names, groups) {
+ const lists = page.lists();
+ assert.deepEqual(lists.ui, names);
+ assert.deepEqual(lists.memory, names);
+ assert.deepEqual(page.manifest(), names);
+ if (groups) assert.deepEqual(lists.groups, groups);
+}
+
+async function overlap(page, hints, fails) {
+ const waiting = [];
+ page.context.grabLiveFrame = () => new Promise(resolve => waiting.push(resolve));
+ const pending = hints.map(item => page.context.rememberLiveStill(item));
+ assert.equal(waiting.length, hints.length);
+ if (fails) page.fail(fails);
+ for (const release of waiting) release(new Blob(['jpeg'], {type: 'image/jpeg'}));
+ await Promise.all(pending);
+}
+
+function watchSubmit(page) {
+ const uploaded = [];
+ page.context.FormData = class { append() {} };
+ page.context.photoBytes = async photo => { uploaded.push(photo.name); return photo.bytes; };
+ page.context.uploadPhotoWithProgress = () => ({promise: Promise.resolve({id: 'server-' + uploaded.length})});
+ page.context.api = async (_path, options) => ({id: 'batch', photos: options.body.photos.slice()});
+ page.context.loadBatchList = async () => {};
+ page.context.switchView = () => {};
+ return uploaded;
+}
+
+test('an earlier overlapping save failure keeps the later still', async () => {
+ const page = harness();
+ page.context.$('live-location').value = 'box';
+ await page.context.rememberLiveStill(hint);
+ await overlap(page, [
+  {...hint, name: '夹子', action: '侧面'},
+  {...hint, name: '新的', action: '正面'},
+ ], 1);
+ assertAligned(page, ['still-1', 'still-3'], ['笔', '新的']);
+ const uploaded = watchSubmit(page);
+ await page.run(`finishLiveBatch({note:'边拍边录', locationId:'box'})`);
+ assert.deepEqual(uploaded, ['still-1', 'still-3']);
+});
+
+test('two overlapping saves that both fail leave the earlier still only', async () => {
+ const page = harness();
+ page.context.$('live-location').value = 'box';
+ await page.context.rememberLiveStill(hint);
+ await overlap(page, [
+  {...hint, name: '夹子', action: '侧面'},
+  {...hint, name: '新的', action: '正面'},
+ ], 2);
+ assertAligned(page, ['still-1'], ['笔']);
+ const uploaded = watchSubmit(page);
+ await page.run(`finishLiveBatch({note:'边拍边录', locationId:'box'})`);
+ assert.deepEqual(uploaded, ['still-1']);
+});
+
+test('two overlapping stills in one group roll back the failed one by identity', async () => {
+ const page = harness();
+ page.context.$('live-location').value = 'box';
+ await page.context.rememberLiveStill(hint);
+ await overlap(page, [
+  {...hint, action: '背面'},
+  {...hint, action: '侧面'},
+ ], 1);
+ assertAligned(page, ['still-1', 'still-3'], ['笔']);
+ const uploaded = watchSubmit(page);
+ await page.run(`finishLiveBatch({note:'边拍边录', locationId:'box'})`);
+ assert.deepEqual(uploaded, ['still-1', 'still-3']);
+});
+
+test('a failed delete does not drop a still that was already waiting', async () => {
+ const page = harness();
+ page.context.$('live-location').value = 'box';
+ await page.context.rememberLiveStill(hint);
+ await page.context.rememberLiveStill({...hint, action: '背面'});
+ const waiting = [];
+ page.context.grabLiveFrame = () => new Promise(resolve => waiting.push(resolve));
+ const pendingStill = page.context.rememberLiveStill({...hint, name: '夹子', action: '侧面'});
+ assert.equal(waiting.length, 1);
+ page.fail();
+ const pendingDelete = page.context.removeLivePhoto('笔', 0);
+ waiting[0](new Blob(['jpeg'], {type: 'image/jpeg'}));
+ await pendingDelete;
+ await pendingStill;
+ assertAligned(page, ['still-1', 'still-2', 'still-3'], ['笔', '夹子']);
+});
+
+test('a still that returns after the camera stops is not written', async () => {
+ const page = harness();
+ page.context.$('live-location').value = 'box';
+ await page.context.rememberLiveStill(hint);
+ const waiting = [];
+ page.context.grabLiveFrame = () => new Promise(resolve => waiting.push(resolve));
+ const pending = page.context.rememberLiveStill({...hint, name: '夹子'});
+ assert.equal(waiting.length, 1);
+ page.context.stopLiveCapture();
+ waiting[0](new Blob(['jpeg'], {type: 'image/jpeg'}));
+ await pending;
+ assertAligned(page, ['still-1'], ['笔']);
+});
+
+test('a still that returns after finish does not enter the next draft', async () => {
+ const page = harness();
+ page.context.$('live-location').value = 'box';
+ await page.context.rememberLiveStill(hint);
+ const waiting = [];
+ page.context.grabLiveFrame = () => new Promise(resolve => waiting.push(resolve));
+ const pending = page.context.rememberLiveStill({...hint, name: '夹子'});
+ assert.equal(waiting.length, 1);
+ const uploaded = watchSubmit(page);
+ await page.run(`finishLiveBatch({note:'边拍边录', locationId:'box'})`);
+ assert.deepEqual(uploaded, ['still-1']);
+ waiting[0](new Blob(['jpeg'], {type: 'image/jpeg'}));
+ await pending;
+ assert.deepEqual(page.lists().ui, ['still-1']);
+ assert.deepEqual(page.lists().memory, []);
+ assert.deepEqual(page.manifest(), []);
 });

@@ -3,12 +3,28 @@ const LIVE_SAMPLE_MS = (() => {
  const value = Number(new URLSearchParams(location.search).get('liveSample'));
  return value >= 200 && value <= 10000 ? value : 3000;
 })();
-let liveToken = 0, liveTimer = 0, liveHinting = false, liveGroups = [], liveURLs = [], livePendingStills = 0;
+let liveToken = 0, liveTimer = 0, liveHinting = false, liveGroups = [], liveURLs = [], livePendingStills = 0, liveStillEpoch = 0, liveDraftSerial = 0;
+let liveClosing = false, liveDraftQueue = Promise.resolve();
 let liveLastSpoken = '', liveLastAuto = '', liveHint = {name: '', model_visible: false, missing_evidence: '', action: ''};
 const liveVideo = () => $('live-video');
 
 function livePhotos() { return liveGroups.flatMap(group => group.photos); }
 function liveStillRoom() { return LiveLogic.canTakeStill(livePhotos().length + livePendingStills, BATCH_PHOTO_LIMIT); }
+function liveDraftKey(photo) {
+ if (!photo.draftKey) photo.draftKey = 'batch-photo:live:' + (++liveDraftSerial);
+ return photo.draftKey;
+}
+function enqueueLiveDraft(task) {
+ const run = liveDraftQueue.then(task, task);
+ liveDraftQueue = run.then(() => {}, () => {});
+ return run;
+}
+async function settleLiveDraft() {
+ liveStillEpoch++;
+ liveClosing = true;
+ await liveDraftQueue;
+}
+function releaseLiveDraft() { liveClosing = false; }
 function liveForeignDraft() { return batchUpload.photos.some(photo => photo.source !== 'live'); }
 
 function fillLiveLocation() {
@@ -35,15 +51,30 @@ function renderLiveMatches(matches) {
 }
 
 async function removeLivePhoto(key, index) {
- const drop = LiveLogic.dropPhoto(liveGroups, key, index);
- if (!drop) return;
- liveGroups = drop.groups;
- try { await stageLivePhotos(livePhotos(), $('live-location').value); }
- catch (error) {
-  liveGroups = LiveLogic.restorePhoto(liveGroups, drop);
-  $('live-status').textContent = error.message;
- }
- renderLiveGroups();
+ if (liveClosing) return;
+ const group = liveGroups.find(item => item.key === key);
+ const photo = group && group.photos[index];
+ if (!photo) return;
+ const draftKey = liveDraftKey(photo);
+ await enqueueLiveDraft(async () => {
+  const current = liveGroups.find(item => item.key === key);
+  const photoIndex = current ? current.photos.findIndex(item => item.draftKey === draftKey) : -1;
+  if (photoIndex < 0) return;
+  const drop = LiveLogic.dropPhoto(liveGroups, key, photoIndex);
+  try {
+   await stageLivePhotos(drop.groups.flatMap(item => item.photos), $('live-location').value);
+   liveGroups = drop.groups;
+  } catch (error) {
+   if (!batchUpload.photos.some(item => item.draftKey === draftKey)) {
+    const photos = batchUpload.photos.slice();
+    const at = livePhotos().findIndex(item => item.draftKey === draftKey);
+    photos.splice(at < 0 ? photos.length : at, 0, photo);
+    batchUpload.photos = photos;
+   }
+   $('live-status').textContent = error.message;
+  }
+  renderLiveGroups();
+ });
 }
 
 function grabLiveFrame(maxEdge, quality) {
@@ -59,45 +90,46 @@ function grabLiveFrame(maxEdge, quality) {
 }
 
 async function rememberLiveStill(hint) {
+ if (liveClosing) return;
  if (!liveStillRoom()) {
   $('live-status').textContent = LiveLogic.FULL_BATCH;
   $('live-shutter').disabled = true;
   return;
  }
  livePendingStills++;
- let holding = true;
+ const epoch = liveStillEpoch;
  $('live-shutter').disabled = !liveStillRoom();
  try {
   const blob = await grabLiveFrame(null, 0.92);
-  if (!blob) return;
+  if (!blob || liveClosing || epoch !== liveStillEpoch) return;
   const photo = await snapshotBatchPhoto(new File([blob], 'live.jpg', {type: 'image/jpeg'}));
-  if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
-   $('live-status').textContent = LiveLogic.FULL_BATCH;
-   $('live-shutter').disabled = true;
-   return;
-  }
-  const key = LiveLogic.groupKey(hint);
+  if (liveClosing || epoch !== liveStillEpoch) return;
   photo.source = 'live';
-  photo.liveGroup = key;
+  photo.liveGroup = LiveLogic.groupKey(hint);
   photo.liveLabel = LiveLogic.overlayText(hint);
   photo.liveNote = photo.liveLabel;
-  let group = liveGroups.find(item => item.key === key);
-  if (!group) liveGroups.push(group = {key, label: photo.liveLabel, photos: []});
-  group.label = photo.liveLabel;
-  group.photos.push(photo);
-  livePendingStills--;
-  holding = false;
-  try { await stageLivePhotos(livePhotos(), $('live-location').value); }
-  catch (error) {
-   group.photos.pop();
-   if (!group.photos.length) liveGroups = liveGroups.filter(item => item !== group);
-   $('live-status').textContent = error.message;
-   return;
-  }
-  renderLiveGroups();
-  $('live-status').textContent = `已抓到 ${livePhotos().length} 张，结束时提交到待整理。`;
+  liveDraftKey(photo);
+  await enqueueLiveDraft(async () => {
+   if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
+    $('live-status').textContent = LiveLogic.FULL_BATCH;
+    $('live-shutter').disabled = true;
+    return;
+   }
+   try { await stageLivePhotos(livePhotos().concat([photo]), $('live-location').value); }
+   catch (error) {
+    batchUpload.photos = batchUpload.photos.filter(item => item.draftKey !== photo.draftKey);
+    $('live-status').textContent = error.message;
+    return;
+   }
+   let group = liveGroups.find(item => item.key === photo.liveGroup);
+   if (!group) liveGroups.push(group = {key: photo.liveGroup, label: photo.liveLabel, photos: []});
+   group.label = photo.liveLabel;
+   group.photos.push(photo);
+   renderLiveGroups();
+   $('live-status').textContent = `已抓到 ${livePhotos().length} 张，结束时提交到待整理。`;
+  });
  } finally {
-  if (holding) livePendingStills--;
+  livePendingStills--;
   $('live-shutter').disabled = !liveStillRoom();
  }
 }
@@ -166,6 +198,7 @@ function releaseLiveStream() {
 
 function stopLiveCapture() {
  liveToken++;
+ liveStillEpoch++;
  clearTimeout(liveTimer);
  liveTimer = 0;
  releaseLiveStream();
@@ -214,16 +247,16 @@ $('open-live').onclick = () => switchView('live');
 $('live-shutter').onclick = () => rememberLiveStill(liveHint);
 $('live-close').onclick = () => switchView('collect');
 $('live-location').onchange = async () => {
- if (!livePhotos().length || liveForeignDraft()) return;
- try { await stageLivePhotos(livePhotos(), $('live-location').value); }
+ if (liveClosing || !livePhotos().length || liveForeignDraft()) return;
+ const locationId = $('live-location').value;
+ try { await enqueueLiveDraft(() => stageLivePhotos(livePhotos(), locationId)); }
  catch (error) { $('live-status').textContent = error.message; }
 };
 $('live-finish').onclick = async () => {
  const button = $('live-finish');
  button.disabled = true;
  try {
-  const packed = LiveLogic.batchText(liveGroups);
-  await finishLiveBatch({note: packed.note, locationId: $('live-location').value});
+  await finishLiveBatch({locationId: $('live-location').value});
   if ($('view-batch').classList.contains('hidden')) $('live-status').textContent = $('batch-upload-status').textContent;
  } catch (error) {
   $('live-status').textContent = error.message;
