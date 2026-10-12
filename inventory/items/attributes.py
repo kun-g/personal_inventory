@@ -94,7 +94,7 @@ def replace_document(ctx, item_id, document, version, reason):
                           reason=operations._reason(ctx, reason))
 
 
-def set_attributes(ctx, item_id, payload, *, reason):
+def set_attributes(ctx, item_id, payload, *, reason, user_adoption=False):
     from inventory.items.attribute_schema import AttributesInvalid
     version = payload.get('version')
     if type(version) is not int or version < 0:
@@ -105,10 +105,11 @@ def set_attributes(ctx, item_id, payload, *, reason):
     try:
         from inventory.items.attribute_schema import keep_masked_originals, normalize_document
         document = keep_masked_originals(
-            normalize_document(item['category'], payload.get('document'), item['model']), current)
+            normalize_document(item['category'], payload.get('document'), item['model'], stored=current), current)
     except AttributesInvalid as exc:
         raise DomainError('invalid', str(exc)) from None
-    _reject_agent_confirmation(ctx.actor, document, current)
+    if not user_adoption:
+        _reject_agent_confirmation(ctx.actor, document, current)
     history_id = _record(ctx.conn, item_id, None if current_version == 0 else current, document, reason)
     stored = json.dumps(document, ensure_ascii=False, sort_keys=True)
     stamp = now()

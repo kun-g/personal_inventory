@@ -24,9 +24,10 @@ def upload(client, seed=1):
     return result.json['id']
 
 
-def setup(client, location, *, quantity=3, precision='exact', attributes=None, item_photos=1):
-    photos = [upload(client, seed) for seed in range(1, item_photos + 2)]
-    fields = dict(name='Apple Watch Ultra', model='A2622', category='数码设备/可穿戴',
+def setup(client, location, *, quantity=3, precision='exact', attributes=None, item_photos=1,
+         category='数码设备/可穿戴', seed=1):
+    photos = [upload(client, seed + offset) for offset in range(item_photos + 1)]
+    fields = dict(name='Apple Watch Ultra', model='A2622', category=category,
                   location_id=location, quantity=quantity, precision=precision, unit='件',
                   condition='usable', identity='confirmed', notes='', photos=photos[:-1])
     item = client.post('/api/items', headers=H, json={**fields, 'id': uid(), 'operation_id': uid()}).json
@@ -46,10 +47,12 @@ def setup(client, location, *, quantity=3, precision='exact', attributes=None, i
 
 
 def payload(item, batch, **extra):
-    return dict(operation_id=uid(), version=batch['version'], candidate_id=batch['candidates'][0]['id'],
+    body = dict(operation_id=uid(), version=batch['version'], candidate_id=batch['candidates'][0]['id'],
                 item_id=item['id'], item_version=item['version'], attribute_version=0,
                 photos=item['photos'] + batch['candidates'][0]['photos'], quantity_mode='same_item',
-                reason='用户核对后合并', **extra)
+                reason='用户核对后合并')
+    body.update(extra)
+    return body
 
 
 def submit(client, batch, body):
@@ -307,6 +310,53 @@ def test_merge_receipt_reuse_and_later_attribute_edit_block_undo(client, locatio
         version=result['version'], operation_id=uid(), reason='撤销'))
     assert rejected.status_code == 409 and rejected.json['code'] == 'version_conflict'
     assert client.get(f"/api/batches/{batch['id']}").json['candidates'][0]['saved']
+
+
+def test_untyped_item_inherits_candidate_type_and_skips_incompatible_fields(client, location):
+    mouse_item, mouse_batch = setup(client, location, category='电脑与配件/外设', attributes={
+        'capabilities': [], 'item_type': '鼠标',
+        'parameters': {'connection': {'value': '蓝牙', 'source': 'photo', 'confidence': 'read', 'evidence': '蓝牙'}},
+    })
+    merged = submit(client, mouse_batch, payload(mouse_item, mouse_batch))
+    assert merged.status_code == 200, merged.json
+    mouse = client.get(f"/api/items/{mouse_item['id']}/attributes?reveal=1").json['document']
+    assert mouse['item_type'] == '鼠标' and mouse['parameters']['connection']['value'] == '蓝牙'
+
+    keyboard_item, keyboard_batch = setup(client, location, category='电脑与配件/外设', seed=10, attributes={
+        'capabilities': [], 'item_type': '键盘',
+        'parameters': {'layout': {'value': '87键', 'source': 'photo', 'confidence': 'read', 'evidence': '87键'}},
+    })
+    saved = submit(client, keyboard_batch, payload(keyboard_item, keyboard_batch))
+    assert saved.status_code == 200, saved.json
+    keyboard = client.get(f"/api/items/{keyboard_item['id']}/attributes?reveal=1").json['document']
+    assert keyboard['item_type'] == '键盘' and keyboard['parameters']['layout']['value'] == '87键'
+
+    typed, incompatible = setup(client, location, category='电脑与配件/外设', seed=20)
+    written = client.put(f"/api/items/{typed['id']}/attributes", headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '已是鼠标',
+        'document': {'capabilities': [], 'item_type': '鼠标', 'parameters': {
+            'connection': {'value': '有线', 'source': 'user', 'confidence': 'confirmed', 'evidence': ''}}}})
+    assert written.status_code == 200, written.json
+    with client.application.app_context():
+        row = incompatible['candidates'][0]
+        row['attributes'] = {
+            'capabilities': [], 'item_type': '键盘',
+            'parameters': {'layout': {'value': '87键', 'source': 'photo', 'confidence': 'read', 'evidence': '87键'}},
+        }
+        conn = client.application.db()
+        conn.execute('UPDATE batches SET candidates=? WHERE id=?', (json.dumps(incompatible['candidates']), incompatible['id']))
+        conn.commit()
+    plan = client.get(
+        f"/api/batches/{incompatible['id']}/candidates/{incompatible['candidates'][0]['id']}/duplicates",
+        query_string={'item_id': typed['id']}).json['merge_plan']
+    assert any('布局' in warning for warning in plan['warnings'])
+    assert any(conflict['field'] == 'attributes.item_type' for conflict in plan['conflicts'])
+    kept = submit(client, incompatible, payload(typed, incompatible, attribute_version=written.json['version']))
+    assert kept.status_code == 200, kept.json
+    after = client.get(f"/api/items/{typed['id']}/attributes?reveal=1").json['document']
+    assert after['item_type'] == '鼠标'
+    assert after['parameters']['connection']['value'] == '有线'
+    assert 'layout' not in after['parameters']
 
 
 @pytest.mark.parametrize('corrupt_quantity', ['Infinity', '-Infinity', 'NaN', 'sNaN', 'not-a-number'])

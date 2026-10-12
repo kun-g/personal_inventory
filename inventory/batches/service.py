@@ -8,7 +8,8 @@ from inventory.errors import DomainError, NOT_FOUND_MESSAGE
 from inventory.models.errors import public_failure
 from inventory.jobs import job_ref
 from inventory.items.service import (
-    ITEM_FIELDS, adopt_candidate_attributes, create_candidate, parse_attribute_selection, validate_candidate)
+    ITEM_FIELDS, adopt_candidate_attributes, create_candidate, parse_attribute_selection,
+    seal_attribute_selection, validate_candidate)
 from inventory.values import now, photo_id as validate_photo_id
 from inventory.quantities import quantity_locked
 
@@ -123,7 +124,7 @@ def validate_candidates(ctx, b, rows):
         # Keep the server extraction. A client document is not trusted; adoption is a separate selection.
         if isinstance(original.get(rid, {}).get('attributes'), dict):
             trusted['attributes']=original[rid]['attributes']
-        selection = parse_attribute_selection(r.get('attribute_selection'))
+        selection = seal_attribute_selection(ctx.actor, parse_attribute_selection(r.get('attribute_selection')))
         if selection is not None:
             trusted['attribute_selection'] = selection
         checked.append({**fields,**trusted,'feedback_history':original.get(rid,{}).get('feedback_history',[]),'id':rid,'photos':photos,'selected':r.get('selected') is True,'saved':False})

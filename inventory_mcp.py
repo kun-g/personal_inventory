@@ -620,26 +620,9 @@ def resolve_photo_notes(notes, photo_ids):
 
 
 def _mask_queue(batch):
-    """Hide masked attribute values and evidence before they enter an agent transcript."""
-    import copy
-
-    from attributes import mask_document
-    masked = copy.deepcopy(batch)
-
-    def walk(node):
-        if isinstance(node, dict):
-            document = node.get('attributes')
-            if isinstance(document, dict) and ('parameters' in document or 'capabilities' in document):
-                node['attributes'] = mask_document(document)
-            for key, value in node.items():
-                if key != 'attributes':
-                    walk(value)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-
-    walk(masked)
-    return masked
+    """Hide masked attribute values before they enter an agent transcript."""
+    from attributes import mask_agent_batch
+    return mask_agent_batch(batch)
 
 
 def create_server(client, *, host='127.0.0.1', port=MCP_PORT):

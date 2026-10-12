@@ -146,7 +146,7 @@ def parse_attribute_selection(raw):
     """Normalize an explicit adoption. Absent or empty selections write nothing."""
     if raw is None:
         return None
-    if not isinstance(raw, dict) or set(raw) - {ITEM_TYPE, 'parameters', 'capabilities'}:
+    if not isinstance(raw, dict) or set(raw) - {ITEM_TYPE, 'parameters', 'capabilities', 'adopted_by'}:
         raise DomainError('invalid', '属性采用的格式无效')
     item_type = raw.get(ITEM_TYPE, '')
     parameters = raw.get('parameters', {})
@@ -172,6 +172,15 @@ def parse_attribute_selection(raw):
     return cleaned
 
 
+def seal_attribute_selection(actor, selection):
+    """Remember that a person adopted these fields. An agent cannot create that record."""
+    if selection is None:
+        return None
+    if actor == 'mcp':
+        raise DomainError('invalid', '代理不能代为采用属性')
+    return {**selection, 'adopted_by': 'web'}
+
+
 def adopt_candidate_attributes(ctx, row, *, reason):
     """Write attributes the reviewer adopted, in the batch transaction."""
     selection = row.get('attribute_selection')
@@ -183,7 +192,9 @@ def adopt_candidate_attributes(ctx, row, *, reason):
         raise DomainError('invalid', str(exc)) from None
     if document is None:
         return None
-    return set_attributes(ctx, row['id'], {'document': document, 'version': 0}, reason=reason)
+    return set_attributes(
+        ctx, row['id'], {'document': document, 'version': 0}, reason=reason,
+        user_adoption=selection.get('adopted_by') == 'web')
 
 
 def validate_candidate(ctx, row, batch_photos):

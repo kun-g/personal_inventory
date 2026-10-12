@@ -128,7 +128,7 @@ function renderAttributes() {
     return `<label class="check-line"><input type="checkbox" data-capability="${escapeHTML(name)}"${checked}> ${escapeHTML(name)}</label>`;
   }).join('');
   const retained = typeAllowsCustom(schema, itemType) ? [] : Object.keys(previous.parameters || {}).filter(key => !specs[key]);
-  const extras = retained.length ? `<div class="attribute-retained"><p class="small">这些参数不属于当前类型，仍会随保存提交；移除后才不再保留。</p>${retained.map(key => `<label>${escapeHTML(key)}<input data-retained-key="${escapeHTML(key)}" value="${escapeHTML(previous.parameters[key]?.value || '')}" maxlength="120"></label>`).join('')}<button type="button" class="text-button" id="drop-retained-attributes">移除这些参数</button></div>` : '';
+  const extras = retained.length ? `<div class="attribute-retained"><p class="small">这些参数不属于当前类型，保存时会原样保留；移除后才不再保留。</p>${retained.map(key => `<label>${escapeHTML(key)}<input data-retained-key="${escapeHTML(key)}" value="${escapeHTML(previous.parameters[key]?.value || '')}" maxlength="120" readonly></label>`).join('')}<button type="button" class="text-button" id="drop-retained-attributes">移除这些参数</button></div>` : '';
   const custom = typeAllowsCustom(schema, itemType) ? customRows(previous, specs) : '';
   box.innerHTML = typeField + fields + custom + caps + extras;
   applyCandidateAttributes();
@@ -193,12 +193,12 @@ function attributeDocumentFromForm() {
   }
   for (const input of box.querySelectorAll('[data-retained-key]')) {
     const key = input.getAttribute('data-retained-key');
-    const value = input.value.trim();
-    if (!key || !value || parameters[key]) continue;
+    if (!key || parameters[key]) continue;
     const old = previous.parameters?.[key];
-    parameters[key] = old && old.value === value ? old : {value, source: 'user', confidence: 'confirmed', evidence: ''};
+    if (!old || !old.value) continue;
+    parameters[key] = old;
   }
-  if (typeAllowsCustom(schema, itemType)) Object.assign(parameters, customParameters(previous, specs));
+  Object.assign(parameters, customParameters(previous, specs));
   const capabilities = [];
   for (const name of schema.capabilities || []) {
     const input = box.querySelector(`[data-capability="${CSS.escape(name)}"]`);
@@ -348,13 +348,22 @@ function captureAttributeSelection(candidate) {
   }
   const adoptType = box.querySelector('[data-adopt-type]')?.checked;
   const itemType = (box.querySelector('#review-attribute-type')?.value || '').trim();
-  if (adoptType || adopted) {
-    candidate.attribute_selection = {item_type: (adoptType || adopted) ? itemType : '', parameters, capabilities};
-    if (!candidate.attribute_selection.item_type && !Object.keys(parameters).length && !capabilities.length) delete candidate.attribute_selection;
-  } else {
+  if (!adoptType && !adopted) {
     delete candidate.attribute_selection;
+    return;
   }
+  const selection = {parameters, capabilities};
+  if (adoptType) selection.item_type = itemType;
+  if (!selection.item_type && !Object.keys(parameters).length && !capabilities.length) delete candidate.attribute_selection;
+  else candidate.attribute_selection = selection;
 }
+
+globalThis.attributeDocumentFromForm = attributeDocumentFromForm;
+globalThis.captureAttributeSelection = captureAttributeSelection;
+globalThis.bindAttributeState = (view, schemas) => {
+  attributeView = view;
+  attributeSchemas = schemas;
+};
 
 if (typeof api === 'function' && !attributeSchemas) {
   api('/api/attribute-schemas').then(schemas => { attributeSchemas = schemas; }).catch(() => {});

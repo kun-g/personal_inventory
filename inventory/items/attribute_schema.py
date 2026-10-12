@@ -43,6 +43,7 @@ ITEM_TYPE = 'item_type'
 _MAX_CAPABILITIES = 12
 _MAX_PARAMETERS = 24
 _CUSTOM_KEY_LIMIT = 32
+_SERIAL_ALIASES = frozenset({'sn', 's/n', 'serial', '序列号'})
 
 
 class AttributesInvalid(ValueError):
@@ -361,6 +362,21 @@ def _custom_key(key):
     return not any(character.isspace() for character in key) and '•' not in key
 
 
+def _schema_parameter_keys(schema):
+    keys = set((schema or {}).get('parameters') or {})
+    keys.update(((schema or {}).get('legacy_parameters') or {}))
+    for spec in ((schema or {}).get('types') or {}).values():
+        keys.update((spec.get('parameters') or {}))
+    return keys
+
+
+def _reject_custom_key(schema, key):
+    if key.casefold() in _SERIAL_ALIASES:
+        raise AttributesInvalid('序列号请使用 serial_number，不能写成自定义参数')
+    if key in _schema_parameter_keys(schema):
+        raise AttributesInvalid('自定义参数不能与该分类已有字段重名')
+
+
 def _stored_type(document):
     if not isinstance(document, dict):
         return ''
@@ -387,6 +403,16 @@ def _effective_parameters(schema, item_type):
     if spec is None or spec.get('inherit'):
         return shared
     return {**shared, **spec.get('parameters', {})}
+
+
+def parameter_allowed(category, item_type, key):
+    """Whether a new parameter may be stored for this category and type."""
+    schema = schema_for(category)
+    if schema is None or allows_custom(category, item_type):
+        return True
+    if item_type not in (schema.get('types') or {}):
+        item_type = ''
+    return key in _writable_specs(schema, item_type)
 
 
 def parameter_specs(category, document=None):
@@ -515,7 +541,33 @@ def _normalize_capabilities(schema, capabilities):
     return normalized
 
 
-def _normalize_parameters(specs, parameters, *, custom):
+def _same_stored_fact(fact, previous):
+    if not isinstance(previous, dict):
+        return False
+    return fact == {
+        'value': previous.get('value'),
+        'source': previous.get('source'),
+        'confidence': previous.get('confidence'),
+        'evidence': previous.get('evidence') or '',
+    }
+
+
+def _preserved_parameters(specs, parameters, stored):
+    """Keep facts the current type does not list when they are written back unchanged."""
+    stored_parameters = (stored or {}).get('parameters') or {}
+    rest, preserved = {}, {}
+    for key, raw in parameters.items():
+        if key in specs:
+            rest[key] = raw
+            continue
+        fact = _fact(raw)
+        if not _same_stored_fact(fact, stored_parameters.get(key)):
+            raise AttributesInvalid('该分类没有这个参数')
+        preserved[key] = fact
+    return rest, preserved
+
+
+def _normalize_parameters(specs, parameters, *, custom, schema=None):
     if not isinstance(parameters, dict) or len(parameters) > _MAX_PARAMETERS:
         raise AttributesInvalid('参数最多 24 项')
     normalized = {}
@@ -523,8 +575,10 @@ def _normalize_parameters(specs, parameters, *, custom):
         spec = specs.get(key) if specs is not None else None
         if spec is None and not custom:
             raise AttributesInvalid('该分类没有这个参数')
-        if spec is None and not _custom_key(key):
-            raise AttributesInvalid('自定义参数名需为 1–32 字且不含空白')
+        if spec is None:
+            _reject_custom_key(schema, key)
+            if not _custom_key(key):
+                raise AttributesInvalid('自定义参数名需为 1–32 字且不含空白')
         fact = _fact(raw)
         if spec is not None and (not consumable_value_ok(key, fact['value']) or not _choice_ok(spec, fact['value'])):
             raise AttributesInvalid(f'{spec["label"]}的写法无效')
@@ -532,7 +586,7 @@ def _normalize_parameters(specs, parameters, *, custom):
     return normalized
 
 
-def normalize_document(category, document, model):
+def normalize_document(category, document, model, *, stored=None):
     schema = schema_for(category)
     if not isinstance(document, dict) or set(document) - {'capabilities', 'parameters', ITEM_TYPE}:
         raise AttributesInvalid('属性只接受 capabilities、parameters 和 item_type')
@@ -546,8 +600,14 @@ def normalize_document(category, document, model):
         raise AttributesInvalid('该分类还没有属性模式')
     normalized_capabilities = _normalize_capabilities(schema, capabilities) if schema is not None else []
     specs = None if schema is None else _writable_specs(schema, item_type)
+    raw_parameters = document['parameters']
+    preserved = {}
+    if (schema is not None and item_type and not allows_custom(category, item_type)
+            and isinstance(raw_parameters, dict)):
+        raw_parameters, preserved = _preserved_parameters(specs, raw_parameters, stored)
     normalized_parameters = _normalize_parameters(
-        specs, document['parameters'], custom=allows_custom(category, item_type))
+        specs, raw_parameters, custom=allows_custom(category, item_type), schema=schema)
+    normalized_parameters.update(preserved)
     facts = normalized_capabilities + list(normalized_parameters.values())
     # Books use their validated ISBN as the edition identifier, without duplicating it in model.
     book_isbn = False
@@ -568,7 +628,7 @@ def normalize_document(category, document, model):
 
 def adopted_document(category, extracted, selection, model=''):
     """Turn an explicit review selection into a document. None means nothing was adopted."""
-    if not isinstance(selection, dict) or set(selection) - {ITEM_TYPE, 'parameters', 'capabilities'}:
+    if not isinstance(selection, dict) or set(selection) - {ITEM_TYPE, 'parameters', 'capabilities', 'adopted_by'}:
         raise AttributesInvalid('属性采用的格式无效')
     extracted = extracted if isinstance(extracted, dict) else empty_document()
     if ITEM_TYPE in selection:
@@ -687,6 +747,41 @@ def mask_flags():
         for spec in (schema.get('types') or {}).values():
             absorb(spec.get('parameters'))
     return flags
+
+
+def mask_selection(selection):
+    """Hide masked parameter values inside an adoption record. Other keys stay put."""
+    if not isinstance(selection, dict) or not isinstance(selection.get('parameters'), dict):
+        return selection
+    flags = mask_flags()
+    masked = dict(selection)
+    masked['parameters'] = {
+        key: masked_serial(value) if flags.get(key) and isinstance(value, str) else value
+        for key, value in selection['parameters'].items()
+    }
+    return masked
+
+
+def mask_agent_batch(batch):
+    """Copy a batch view and hide serials in extracted documents and adopted selections."""
+    masked = copy.deepcopy(batch)
+
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get('attribute_selection'), dict):
+                node['attribute_selection'] = mask_selection(node['attribute_selection'])
+            document = node.get('attributes')
+            if isinstance(document, dict) and ('parameters' in document or 'capabilities' in document):
+                node['attributes'] = mask_document(document)
+            for key, value in node.items():
+                if key not in ('attributes', 'attribute_selection'):
+                    walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(masked)
+    return masked
 
 
 def mask_document(document):

@@ -12,7 +12,7 @@ from inventory.items.attribute_schema import (
     extraction_prompt, extraction_instructions, public_schemas, threshold_parts,
     consumable_value_ok, consumable_traits, source_texts, accept_extraction,
     normalize_document, gap_report, matches, masked_serial,
-    mask_flags, mask_document, keep_masked_originals, empty_document,
+    mask_flags, mask_document, mask_agent_batch, keep_masked_originals, empty_document,
 )
 
 

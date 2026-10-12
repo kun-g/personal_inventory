@@ -48,6 +48,16 @@ def test_each_type_keeps_its_own_fields_and_legacy_documents_still_round_trip():
         normalize_document('配饰', {
             'capabilities': [fact('联网')], 'parameters': {},
         }, '帽子')
+    with pytest_raises(AttributesInvalid, match='已有字段重名'):
+        normalize_document('电脑与配件/外设', {
+            'capabilities': [], ITEM_TYPE: '扩展坞',
+            'parameters': {'connection': fact('蓝牙', 'user', 'confirmed', '')},
+        }, '')
+    with pytest_raises(AttributesInvalid, match='serial_number'):
+        normalize_document('配饰', {
+            'capabilities': [],
+            'parameters': {'SN': fact('ABC12345', 'user', 'confirmed', '')},
+        }, '')
     assert suggest_item_type('电脑与配件/外设', name='罗技鼠标', document=legacy) == '鼠标'
     assert suggest_item_type('电脑与配件/外设', name='键鼠套装', document={
         'parameters': {'connection': {}}}) == ''
@@ -72,14 +82,21 @@ def test_saved_types_are_searchable_and_preview_does_not_write(client, location)
     typed = {'capabilities': [], ITEM_TYPE: '鼠标', 'parameters': {
         'processor': fact('M1', 'user', 'confirmed', ''),
         'connection': fact('蓝牙', 'user', 'confirmed', '')}}
-    saved = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
+    changed = {'capabilities': [], ITEM_TYPE: '鼠标', 'parameters': {
+        'processor': fact('M2', 'user', 'confirmed', ''),
+        'connection': fact('蓝牙', 'user', 'confirmed', '')}}
+    refused = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
+        'operation_id': uid(), 'version': 1, 'reason': '改掉旧字段', 'document': changed})
+    assert refused.status_code == 400 and '没有这个参数' in refused.json['error']
+    kept = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
         'operation_id': uid(), 'version': 1, 'reason': '改成鼠标', 'document': typed})
-    assert saved.status_code == 400 and '没有这个参数' in saved.json['error']
+    assert kept.status_code == 200, kept.json
+    assert kept.json['document']['parameters']['processor']['value'] == 'M1'
     cleared = {'capabilities': [], ITEM_TYPE: '鼠标', 'parameters': {
         'connection': fact('蓝牙', 'user', 'confirmed', '')}}
-    # The stored processor is not part of the mouse type, so the replacement must omit it explicitly.
+    # Omitting the retained processor is what removes it.
     replaced = client.put(f'/api/items/{item["id"]}/attributes', headers=H, json={
-        'operation_id': uid(), 'version': 1, 'reason': '改成鼠标', 'document': cleared})
+        'operation_id': uid(), 'version': 2, 'reason': '去掉旧字段', 'document': cleared})
     assert replaced.status_code == 200, replaced.json
     assert replaced.json['document'][ITEM_TYPE] == '鼠标'
     assert 'processor' not in {slot['key'] for slot in replaced.json['missing'] + replaced.json['optional_missing']}
@@ -224,6 +241,51 @@ def test_batch_adoption_is_atomic_and_retry_does_not_write_twice(app, client, lo
     assert blocked.status_code == 409
     assert len(client.get('/api/items').json) == before
     assert client.get('/api/batches/' + fourth).json['version'] == conflicted['version']
+
+
+def test_web_adoption_survives_agent_commit_and_selection_serials_stay_masked(app, client, location):
+    MCP = {**H, 'X-Inventory-Actor': 'mcp'}
+    item, batch = __import__('test_candidate_merge', fromlist=['setup']).setup(
+        client, location, category='电脑与配件/外设', attributes={
+            'capabilities': [], ITEM_TYPE: '鼠标',
+            'parameters': {
+                'connection': _read('蓝牙', '连接方式蓝牙'),
+                'serial_number': _read('SECRET-MOUSE-1234', '序列号 SECRET-MOUSE-1234'),
+            },
+        })
+    del item
+    row = batch['candidates'][0]
+    row['attribute_selection'] = {
+        ITEM_TYPE: '鼠标', 'capabilities': [],
+        'parameters': {'connection': '有线', 'serial_number': 'SECRET-MOUSE-1234'},
+    }
+    saved = client.put(f"/api/batches/{batch['id']}", headers=H, json={
+        'version': batch['version'], 'candidates': [row]})
+    assert saved.status_code == 200, saved.json
+    stored = saved.json['candidates'][0]['attribute_selection']
+    assert stored['adopted_by'] == 'web'
+    assert stored['parameters']['serial_number'] == 'SECRET-MOUSE-1234'
+    hidden = client.get(f"/api/batches/{batch['id']}", headers=MCP)
+    assert hidden.status_code == 200
+    assert 'SECRET-MOUSE' not in hidden.get_data(as_text=True)
+    visible = client.get(f"/api/batches/{batch['id']}")
+    assert 'SECRET-MOUSE-1234' in visible.get_data(as_text=True)
+    forged = client.put(f"/api/batches/{batch['id']}", headers=MCP, json={
+        'version': saved.json['version'], 'candidates': [row], 'reason': '代理改采用'})
+    assert forged.status_code == 400 and '不能代为采用' in forged.json['error']
+    commit = client.post(f"/api/batches/{batch['id']}/commit", headers=MCP, json={
+        'operation_id': uid(), 'version': saved.json['version'], 'candidate_ids': [row['id']],
+        'changes': {row['id']: {'attribute_selection': {ITEM_TYPE: '键盘', 'parameters': {}, 'capabilities': []}}},
+        'reason': '伪造采用'})
+    assert commit.status_code == 400
+    adopted = client.post(f"/api/batches/{batch['id']}/commit", headers=MCP, json={
+        'operation_id': uid(), 'version': saved.json['version'], 'candidate_ids': [row['id']], 'reason': '确认用户采用'})
+    assert adopted.status_code == 200, adopted.json
+    view = client.get(f"/api/items/{row['id']}/attributes?reveal=1").json
+    assert view['document'][ITEM_TYPE] == '鼠标'
+    assert view['document']['parameters']['connection'] == {
+        'value': '有线', 'source': 'user', 'confidence': 'confirmed', 'evidence': ''}
+    assert view['document']['parameters']['serial_number']['source'] == 'photo'
 
 
 def _upload(client, color):
