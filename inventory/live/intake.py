@@ -193,7 +193,12 @@ def _signal_group(proc, pgid, sig):
 
 
 def _stop_group(proc):
-    """Stop a child and the grandchildren it started. Neither wait is unbounded."""
+    """Stop a child and the grandchildren it started. Neither wait is unbounded.
+
+    SIGKILL still goes to the whole group after the grace period, even when the
+    direct child has already exited. A grandchild that ignores SIGTERM would
+    otherwise keep the process group alive.
+    """
     pid = getattr(proc, 'pid', None)
     pgid = None
     if isinstance(pid, int) and pid > 0:
@@ -201,19 +206,22 @@ def _stop_group(proc):
             pgid = os.getpgid(pid)
         except OSError:
             pgid = None
-    if proc.poll() is not None:
+    if proc.poll() is None:
+        _signal_group(proc, pgid, signal.SIGTERM)
         try:
-            proc.wait(timeout=STOP_WAIT)
+            proc.wait(timeout=STOP_GRACE)
         except subprocess.TimeoutExpired:
             pass
-        return
-    _signal_group(proc, pgid, signal.SIGTERM)
-    try:
-        proc.wait(timeout=STOP_GRACE)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    _signal_group(proc, pgid, signal.SIGKILL)
+    if pgid is not None and pgid != os.getpgrp():
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    elif proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
     try:
         proc.wait(timeout=STOP_WAIT)
     except subprocess.TimeoutExpired:

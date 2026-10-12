@@ -496,6 +496,37 @@ def test_frame_read_times_out_and_kills_ffmpeg(monkeypatch):
     assert proc.killed is True
 
 
+def _orphan_script(path):
+    """Direct child accepts SIGTERM. The grandchild ignores it and must still die."""
+    path.write_text(
+        'import os, signal, sys, time\n'
+        'child = os.fork()\n'
+        'if child == 0:\n'
+        '    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+        '    with open(sys.argv[1], "w", encoding="utf-8") as handle:\n'
+        '        handle.write(str(os.getpid()))\n'
+        '    time.sleep(30)\n'
+        '    os._exit(0)\n'
+        'while True:\n'
+        '    time.sleep(30)\n',
+        encoding='utf-8')
+
+
+def test_transcribe_timeout_kills_a_grandchild_that_ignores_sigterm(tmp_path, monkeypatch):
+    script = tmp_path / 'orphan.py'
+    pidfile = tmp_path / 'grand.pid'
+    _orphan_script(script)
+    monkeypatch.setattr(intake, 'WHISPER_TIMEOUT', 0.4)
+    monkeypatch.setattr(intake, 'STOP_GRACE', 0.2)
+    monkeypatch.setattr(intake.shutil, 'which', lambda _name: sys.executable)
+    monkeypatch.setattr(intake, 'whisper_command', lambda *_args, **_kwargs: [sys.executable, str(script), str(pidfile)])
+    with pytest.raises(ModelError) as caught:
+        transcribe(tmp_path / 'clip.wav')
+    assert caught.value.details['reason'] == 'local_timeout'
+    assert pidfile.is_file()
+    _assert_dead(int(pidfile.read_text(encoding='utf-8')))
+
+
 def _hang_script(path):
     path.write_text(
         'import os, signal, sys, time\n'
@@ -590,8 +621,9 @@ def test_retry_success_recomputes_retention_and_a_waiting_video_does_not(tmp_pat
     assert failed['reviewed_at'] == failed_stamp
     assert recording in {item['id'] for item in removed}
     held, held_removed = _reviewed_row(app, waiting)
-    assert held['reviewed_at'] is None
-    assert waiting not in {item['id'] for item in held_removed}
+    assert held['reviewed_at'] == live_stamp
+    assert held['purge_after'] == '2026-08-31T00:00:00+00:00'
+    assert waiting in {item['id'] for item in held_removed}
 
     with app.app_context():
         app.db().execute("UPDATE live_backfill_jobs SET status='queued' WHERE id=?", (recording,))
@@ -627,3 +659,64 @@ def test_retry_success_recomputes_retention_and_a_waiting_video_does_not(tmp_pat
     assert saved['reviewed_at'] == supplement_stamp
     assert datetime.fromisoformat(saved['purge_after']) - datetime.fromisoformat(supplement_stamp) == timedelta(days=30)
     assert recording not in {item['id'] for item in saved_removed}
+
+
+def test_stale_awaiting_upload_keeps_an_existing_deadline(tmp_path):
+    app, _http = _client(tmp_path)
+    due_id, fresh_id, due_live, fresh_live = uid(), uid(), uid(), uid()
+    live_stamp = '2026-08-01T00:00:00+00:00'
+    recent = datetime.now(timezone.utc).isoformat()
+    with app.app_context():
+        conn = app.db()
+        _batch(conn, due_live, live_stamp)
+        _batch(conn, fresh_live, recent)
+        _recording(conn, due_id, due_live, status='awaiting_segments', video=False, stamp=live_stamp)
+        _recording(conn, fresh_id, fresh_live, status='awaiting_segments', video=False, stamp=recent)
+        conn.execute(
+            '''UPDATE live_recordings SET reviewed_at=?, purge_after=? WHERE id=?''',
+            (live_stamp, '2026-08-31T00:00:00+00:00', due_id))
+        conn.commit()
+    due, removed = _reviewed_row(app, due_id)
+    assert due['reviewed_at'] == live_stamp
+    assert due['purge_after'] == '2026-08-31T00:00:00+00:00'
+    assert due_id in {item['id'] for item in removed}
+    fresh, fresh_removed = _reviewed_row(app, fresh_id)
+    assert fresh['reviewed_at'] is None
+    assert fresh_id not in {item['id'] for item in fresh_removed}
+    with app.app_context():
+        status = app.db().execute('SELECT status FROM live_recordings WHERE id=?', (fresh_id,)).fetchone()['status']
+    assert status == 'awaiting_segments'
+
+
+def test_empty_ready_batches_start_retention_after_http_delete(tmp_path):
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    app.config['BACKFILL_ANALYZE'] = lambda _app, _job: _analyzed()
+    live = http.get(f"/api/batches/{batch['id']}", headers=H).json
+    cleared = http.put(
+        f"/api/batches/{batch['id']}", headers=H,
+        json={'version': live['version'], 'candidates': []})
+    assert cleared.status_code == 200 and cleared.json['candidates'] == []
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one(lane='backfill') is True
+    supplement_id = http.get(f'/api/live/recordings/{recording}', headers=H).json['backfill']['batch_ids'][0]
+    supplement = http.get(f'/api/batches/{supplement_id}', headers=H).json
+    assert supplement['candidates']
+    emptied = http.put(
+        f'/api/batches/{supplement_id}', headers=H,
+        json={'version': supplement['version'], 'candidates': []})
+    assert emptied.status_code == 200 and emptied.json['candidates'] == []
+
+    started, removed = _reviewed_row(app, recording)
+    assert started['purge_after']
+    assert recording not in {item['id'] for item in removed}
+    old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
+    with app.app_context():
+        app.db().execute('UPDATE batches SET updated_at=? WHERE id IN (?,?)', (old, batch['id'], supplement_id))
+        app.db().execute(
+            'UPDATE live_recordings SET reviewed_at=NULL, purge_after=NULL WHERE id=?', (recording,))
+        app.db().commit()
+    due, due_removed = _reviewed_row(app, recording)
+    assert due['reviewed_at'] == old
+    assert datetime.fromisoformat(due['purge_after']) - datetime.fromisoformat(old) == timedelta(days=30)
+    assert recording in {item['id'] for item in due_removed}

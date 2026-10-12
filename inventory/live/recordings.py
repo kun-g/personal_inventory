@@ -404,12 +404,13 @@ def discard_files(data_dir, removed):
 
 
 def _abandon_stale(conn):
-    """Give up on a recording that is still open and has had no segment for a day."""
+    """Give up when a recording or a paused upload has had no segment for a day."""
     clock = _parse_time(now())
     if clock is None:
         return
     limit = timedelta(hours=ABANDON_HOURS)
-    rows = conn.execute("SELECT * FROM live_recordings WHERE status='recording'")
+    rows = conn.execute(
+        "SELECT * FROM live_recordings WHERE status IN ('recording', 'awaiting_segments')")
     for row in rows:
         latest = conn.execute(
             'SELECT MAX(received_at) AS received_at FROM live_recording_segments WHERE recording_id=?',
@@ -424,15 +425,15 @@ def _abandon_stale(conn):
             conn.execute(
                 '''UPDATE live_recordings
                    SET status='abandoned', ended_at=?, error=?, updated_at=?
-                   WHERE id=? AND status='recording' ''',
-                (stamp, message, stamp, row['id']))
+                   WHERE id=? AND status=?''',
+                (stamp, message, stamp, row['id'], row['status']))
         else:
             purge_after = (clock + timedelta(days=RETENTION_DAYS)).isoformat()
             conn.execute(
                 '''UPDATE live_recordings
                    SET status='abandoned', ended_at=?, error=?, reviewed_at=?, purge_after=?, updated_at=?
-                   WHERE id=? AND status='recording' ''',
-                (stamp, message, stamp, purge_after, stamp, row['id']))
+                   WHERE id=? AND status=?''',
+                (stamp, message, stamp, purge_after, stamp, row['id'], row['status']))
 
 
 def _mark_reviewed(conn):
@@ -449,9 +450,9 @@ def _mark_reviewed(conn):
             candidates = json.loads(batch['candidates'] or '[]')
         except json.JSONDecodeError:
             continue
-        if not isinstance(candidates, list) or not candidates:
+        if not isinstance(candidates, list):
             continue
-        if not all(isinstance(candidate, dict) and candidate.get('saved') is True for candidate in candidates):
+        if any(not isinstance(candidate, dict) or candidate.get('saved') is not True for candidate in candidates):
             continue
         decision, anchor = _retention_decision(conn, row, batch['updated_at'])
         if decision == 'keep':
@@ -554,8 +555,10 @@ def _batch_fully_saved(conn, batch_id):
         candidates = json.loads(batch['candidates'] or '[]')
     except json.JSONDecodeError:
         return False
-    if not isinstance(candidates, list) or not candidates:
+    if not isinstance(candidates, list):
         return False
+    if not candidates:
+        return True
     return all(isinstance(candidate, dict) and candidate.get('saved') is True for candidate in candidates)
 
 
@@ -577,17 +580,18 @@ def _backfill_busy(conn, recording_id):
 def _retention_decision(conn, recording, live_stamp):
     """('set', stamp), ('clear', None), or ('keep', None).
 
-    A video still waiting for segments, or a backfill that is running again,
-    does not start the clock. A failure keeps the first deadline already
-    written, so another retry cannot push the 30 days out. Success replaces
-    that deadline with the later review time, and waits while supplement
-    batches are still open.
+    A recording still in progress keeps a deadline that was already written.
+    Waiting for another segment does not erase it; after a day with no segment
+    the recording is abandoned and that deadline can delete it. A backfill
+    that is running again does not start a new clock. A failure keeps the
+    first deadline already written. Success replaces it with the later review
+    time. An empty ready batch counts as reviewed.
     """
     live_time = _parse_time(live_stamp)
     if live_time is None:
         return 'keep', None
     if recording['status'] in ('recording', 'awaiting_segments'):
-        return 'clear', None
+        return 'keep', None
     if recording['status'] != 'ready' or not recording['video_relpath']:
         if recording['reviewed_at']:
             return 'keep', None
