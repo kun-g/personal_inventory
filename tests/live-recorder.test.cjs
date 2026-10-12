@@ -308,7 +308,89 @@ test('a missing batch waits instead of retrying the link', async () => {
  const link = [...indexedDB.stores.meta.values()].find(row => row.kind === 'link');
  assert.equal(link.linked, false);
  assert.equal(await live.resumeLinks(), false);
+ assert.equal(calls.length, 1);
+ const refreshed = loadRecorder(indexedDB, {api, setTimeout, clearTimeout});
+ assert.equal(await refreshed.resumeLinks(), false);
  assert.equal(calls.length, 2);
+ live.noteBatchReady('batch-missing');
+ assert.equal(await live.resumeLinks(), false);
+ assert.equal(calls.length, 3);
+});
+
+test('releasing a failed batch clears its capture tags and keeps a finished link', async () => {
+ const indexedDB = memoryIndexedDb();
+ const live = loadRecorder(indexedDB, {api: async () => ({})});
+ await live.notePendingLink('rec', 'BATCH');
+ await live.rememberCapture({sessionId: 'rec', draftKey: 'dA', offset: 3, itemIndex: 1, label: '杯子', photoId: 'pA', batchId: 'BATCH'});
+ await live.rememberCapture({sessionId: 'rec', draftKey: 'dB', offset: 4, itemIndex: 1, label: '杯子', batchId: 'BATCH'});
+ await live.rememberCapture({sessionId: 'rec', draftKey: 'dC', offset: 1, itemIndex: 1, label: '别的', photoId: 'pC', batchId: 'OTHER'});
+ await live.releaseFailedBatch('rec', 'BATCH');
+ const rows = [...indexedDB.stores.meta.values()];
+ assert.equal(rows.some(row => row.kind === 'link' && row.batchId === 'BATCH'), false);
+ const cleared = rows.filter(row => row.kind === 'capture' && (row.draftKey === 'dA' || row.draftKey === 'dB'));
+ assert.deepEqual(cleared.map(row => row.batchId), ['', '']);
+ assert.equal(cleared.find(row => row.draftKey === 'dA').photoId, 'pA');
+ assert.equal(cleared.find(row => row.draftKey === 'dA').offset, 3);
+ assert.equal(rows.find(row => row.draftKey === 'dC').batchId, 'OTHER');
+ await live.notePendingLink('rec', 'KEPT');
+ await live.markLinkDone('rec', 'KEPT');
+ await live.rememberCapture({sessionId: 'rec', draftKey: 'dK', offset: 2, itemIndex: 1, label: '留下', photoId: 'pK', batchId: 'KEPT'});
+ await live.releaseFailedBatch('rec', 'KEPT');
+ const kept = [...indexedDB.stores.meta.values()];
+ assert.equal(kept.find(row => row.kind === 'link' && row.batchId === 'KEPT').linked, true);
+ assert.equal(kept.find(row => row.draftKey === 'dK').batchId, 'KEPT');
+});
+
+test('segment retries wait instead of posting a batch that is not saved', async () => {
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ async function api(requestPath) {
+  const path = String(requestPath);
+  calls.push(path);
+  if (path.endsWith('/segments')) throw new Error('segment failed');
+  if (path.endsWith('/batch')) throw Object.assign(new Error('批次不存在'), {status: 404, code: 'not_found'});
+  return {status: 'recording'};
+ }
+ const queued = [];
+ const timers = {
+  setTimeout(fn) { queued.push(fn); return queued.length; },
+  clearTimeout(id) { if (id) queued[id - 1] = null; },
+ };
+ const live = loadRecorder(indexedDB, {
+  api, timers, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+  uid() { return '44444444-4444-4444-8444-444444444444'; },
+ });
+ await live.start({});
+ FakeRecorder.last.ondataavailable({data: new Blob([Uint8Array.from([1, 2, 3, 4])])});
+ await flush();
+ const sessionId = live.currentId();
+ live.holdBatchUntilSaved('BATCH');
+ await live.notePendingLink(sessionId, 'BATCH');
+ await live.rememberCapture({
+  sessionId, draftKey: 'dA', offset: 1, itemIndex: 1, label: '杯子', photoId: 'pA', batchId: 'BATCH',
+ });
+ await live.armFinish();
+ await flush();
+ const batchPosts = () => calls.filter(path => path.endsWith('/batch')).length;
+ assert.equal(batchPosts(), 0);
+ async function fireNext() {
+  const index = queued.findIndex(fn => typeof fn === 'function');
+  assert.notEqual(index, -1);
+  const fn = queued[index];
+  queued[index] = null;
+  fn();
+  await flush();
+ }
+ for (let step = 0; step < 3; step += 1) await fireNext();
+ assert.equal(batchPosts(), 0);
+ assert.ok(calls.filter(path => path.endsWith('/segments')).length >= 3);
+ live.noteBatchReady('BATCH');
+ assert.equal(await live.resumeLinks(), false);
+ assert.equal(batchPosts(), 1);
+ const held = [...indexedDB.stores.meta.values()].find(row => row.kind === 'link');
+ assert.equal(held.linked, false);
+ for (let step = 0; step < 3; step += 1) await fireNext();
+ assert.equal(batchPosts(), 1);
 });
 
 test('forgetting a pending link leaves a finished one in place', async () => {

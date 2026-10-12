@@ -427,6 +427,13 @@ const LiveRecorder = (() => {
   emit();
   return stopRecorder().catch(error => fail(error));
  }
+ const linkHold = new Map();
+ function holdBatchUntilSaved(batchId) {
+  if (batchId) linkHold.set(batchId, 'awaiting');
+ }
+ function noteBatchReady(batchId) {
+  if (batchId) linkHold.delete(batchId);
+ }
  function scheduleRetry() {
   clearTimeout(retryTimer);
   retryTimer = setTimeout(() => {
@@ -543,6 +550,17 @@ const LiveRecorder = (() => {
   if (!existing || existing.linked === true) return;
   await transact('meta', 'readwrite', store => store.delete(key));
  }
+ async function releaseFailedBatch(sessionId, batchId) {
+  if (!sessionId || !batchId) return;
+  const existing = await transact('meta', 'readonly', store => store.get(linkKey(sessionId, batchId)));
+  if (existing && existing.linked === true) return;
+  await forgetPendingLink(sessionId, batchId);
+  const rows = await transact('meta', 'readonly', store => store.getAll()).then(list => list || []);
+  for (const row of rows) {
+   if (!row || row.kind !== 'capture' || row.sessionId !== sessionId || row.batchId !== batchId) continue;
+   await transact('meta', 'readwrite', store => store.put(Object.assign({}, row, {batchId: ''}), captureKey(row.sessionId, row.draftKey)));
+  }
+ }
  async function markLinkDone(sessionId, batchId) {
   if (!sessionId || !batchId) return;
   await transact('meta', 'readwrite', store => store.put({
@@ -555,6 +573,7 @@ const LiveRecorder = (() => {
   let remaining = false;
   let waiting = false;
   for (const link of pending) {
+   if (linkHold.get(link.batchId)) { waiting = true; continue; }
    const captures = (rows || []).filter(row => row && row.kind === 'capture' && row.sessionId === link.sessionId);
    const assigned = captures.filter(row => row.batchId === link.batchId);
    const source = assigned.length ? assigned : captures.filter(row => !row.batchId);
@@ -581,6 +600,7 @@ const LiveRecorder = (() => {
     await markLinkDone(link.sessionId, link.batchId);
    } catch (error) {
     if (error && (error.status === 404 || error.code === 'not_found')) {
+     linkHold.set(link.batchId, 'missing');
      waiting = true;
      continue;
     }
@@ -639,7 +659,7 @@ const LiveRecorder = (() => {
   SLICE_MODE, SLICE_MS, BITS_PER_SECOND, BACKLOG_SEGMENTS, MAX_SEGMENT_BYTES, END_TIMEOUT_MS, configuredMode, configuredSliceMs,
   recordStatus, backlogSeconds, takeSequence, resumePlan, segmentTooLarge, handoff, pendingSessions, chunkPlan, pickMime, missingSequences,
   bindStatus, start, pause, armFinish, finish, linkBatch, resume, pendingCount,
-  rememberCapture, notePendingLink, forgetPendingLink, markLinkDone, resumeLinks,
+  rememberCapture, notePendingLink, forgetPendingLink, releaseFailedBatch, holdBatchUntilSaved, noteBatchReady, markLinkDone, resumeLinks,
   currentId, currentStartedAt, captureOffset, captureRecords, backfillStatus,
  };
 })();

@@ -500,9 +500,16 @@ async function stagePendingLinks(groups, batchId) {
   }
  }
 }
-async function dropPendingLinks(groups, batchId) {
- if (typeof LiveRecorder === 'undefined' || !LiveRecorder.forgetPendingLink || !batchId) return;
- for (const [sessionId] of groups) await LiveRecorder.forgetPendingLink(sessionId, batchId);
+async function releaseBatch(groups, batchId) {
+ if (typeof LiveRecorder === 'undefined' || !batchId) return;
+ for (const [sessionId] of groups) {
+  if (LiveRecorder.releaseFailedBatch) await LiveRecorder.releaseFailedBatch(sessionId, batchId);
+  else if (LiveRecorder.forgetPendingLink) await LiveRecorder.forgetPendingLink(sessionId, batchId);
+ }
+ if (LiveRecorder.noteBatchReady) LiveRecorder.noteBatchReady(batchId);
+}
+async function abandonFailedBatch(groups, batchId) {
+ await releaseBatch(groups, batchId);
 }
 async function commitLiveBatch(photos, options) {
  const stay = !!(options && options.stay);
@@ -513,22 +520,24 @@ async function commitLiveBatch(photos, options) {
  })).filter(group => group.photos.length);
  const note = typeof LiveLogic !== 'undefined' ? LiveLogic.batchText(noteGroups).note : undefined;
  const batchId = batchUpload.id;
+ if (typeof LiveRecorder !== 'undefined' && LiveRecorder.holdBatchUntilSaved) LiveRecorder.holdBatchUntilSaved(batchId);
  await stagePendingLinks(groups, batchId);
  let saved;
  try { saved = await finishLiveBatch({locationId, stay, note}); }
  catch (error) {
-  await dropPendingLinks(groups, batchId);
+  await abandonFailedBatch(groups, batchId);
   throw error;
  }
  if (!saved || !saved.id) {
-  await dropPendingLinks(groups, batchId);
+  await abandonFailedBatch(groups, batchId);
   throw new Error('这一批没有保存，草稿已保留，请重试');
  }
  const savedId = saved.id;
  if (savedId !== batchId) {
-  await dropPendingLinks(groups, batchId);
+  await releaseBatch(groups, batchId);
   await stagePendingLinks(groups, savedId);
  }
+ if (typeof LiveRecorder !== 'undefined' && LiveRecorder.noteBatchReady) LiveRecorder.noteBatchReady(savedId);
  dropSubmittedLivePhotos(photos);
  renderLiveGroups();
  updateLiveCount();

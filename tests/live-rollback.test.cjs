@@ -258,6 +258,9 @@ function recorderDouble(calls, linkResult) {
   currentId: () => 'NEW',
   notePendingLink: async (sessionId, batchId) => { calls.push(['note', sessionId, batchId]); },
   forgetPendingLink: async (sessionId, batchId) => { calls.push(['forget', sessionId, batchId]); },
+  releaseFailedBatch: async (sessionId, batchId) => { calls.push(['release', sessionId, batchId]); },
+  holdBatchUntilSaved(batchId) { calls.push(['hold', batchId]); },
+  noteBatchReady(batchId) { calls.push(['ready', batchId]); },
   rememberCapture: async record => { calls.push(['capture', record.sessionId, record.draftKey, record.offset, record.photoId]); },
   captureRecords(photos, sessionId) {
    return photos.filter(photo => photo.liveRecording === sessionId).map(photo => ({
@@ -301,10 +304,12 @@ test('commit links every recording with the capture time from that recording', a
  page.context.LiveRecorder = recorderDouble(calls, {ok: true});
  await page.context.commitLiveBatch([oldPhoto, newPhoto], {stay: true});
  assert.deepEqual(calls, [
+  ['hold', 'BATCH'],
   ['note', 'OLD', 'BATCH'],
   ['capture', 'OLD', 'dA', 300, 'pA'],
   ['note', 'NEW', 'BATCH'],
   ['capture', 'NEW', 'dB', 4, 'pB'],
+  ['ready', 'BATCH'],
   ['link', 'OLD', 'BATCH', [{photo_id: 'pA', offset_seconds: 300}]],
   ['done', 'OLD', 'BATCH'],
   ['link', 'NEW', 'BATCH', [{photo_id: 'pB', offset_seconds: 4}]],
@@ -329,10 +334,13 @@ test('a failed batch save is not reported as a recording link failure', async ()
   return true;
  });
  assert.deepEqual(calls, [
+  ['hold', 'BATCH'],
   ['note', 'OLD', 'BATCH'],
   ['capture', 'OLD', photo.draftKey, 3, 'pA'],
-  ['forget', 'OLD', 'BATCH'],
+  ['release', 'OLD', 'BATCH'],
+  ['ready', 'BATCH'],
  ]);
+ assert.equal(page.context.batchUpload.id, 'BATCH');
  assert.equal(page.context.livePhotos().length, 1);
 });
 
@@ -506,4 +514,95 @@ test('a tab killed after the server saves still links that recording on refresh'
  assert.equal([...indexedDB.stores.meta.values()].find(row => row && row.kind === 'link').linked, true);
  assert.equal(page.status(), '录像已关联');
  assert.equal(page.context.$('live-backfill').textContent, '');
+});
+
+function attachRecorder(page, indexedDB, calls) {
+ page.context.indexedDB = indexedDB;
+ page.context.crypto = crypto;
+ page.context.FormData = class { append() {} };
+ page.context.api = async (requestPath, options) => {
+  calls.push({path: String(requestPath), body: options && options.body});
+  if (String(requestPath).endsWith('/batch')) return {status: 'ready', batch_id: options && options.body && options.body.batch_id};
+  return {status: 'recording'};
+ };
+ vm.runInContext(fs.readFileSync('static/live-recorder.js', 'utf8') + '\nglobalThis.LiveRecorder = LiveRecorder;\n', page.context);
+}
+
+function revivedRecorder(indexedDB, api) {
+ const revived = vm.createContext({
+  indexedDB, console, Blob, FormData: class { append() {} }, URLSearchParams, crypto,
+  window: {}, setTimeout, clearTimeout, api,
+ });
+ vm.runInContext(fs.readFileSync('static/live-recorder.js', 'utf8') + '\nglobalThis.LiveRecorder = LiveRecorder;\n', revived);
+ return revived.LiveRecorder;
+}
+
+test('a failed save clears the old batch tag so the next save can still link', async () => {
+ const page = harness(20);
+ const kept = {id: 'pA', draftKey: 'dA', liveRecording: 'OLD', liveOffset: 300, liveItem: 1, liveLabel: '杯子', source: 'live'};
+ const dropped = {draftKey: 'dB', liveRecording: 'OLD', liveOffset: 4, liveItem: 1, liveLabel: '杯子', source: 'live'};
+ page.context.liveGroups = [{key: '1', label: '杯子', photos: [kept, dropped]}];
+ page.context.batchUpload.id = 'BATCH';
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ attachRecorder(page, indexedDB, calls);
+ page.context.finishLiveBatch = async () => { throw new Error('第 1 张照片上传失败。草稿已保留，可再次点击重试。'); };
+ await assert.rejects(() => page.context.commitLiveBatch([kept, dropped], {stay: true}), /草稿已保留/);
+ const afterFailure = [...indexedDB.stores.meta.values()];
+ assert.equal(afterFailure.some(row => row && row.kind === 'link'), false);
+ assert.equal(afterFailure.filter(row => row && row.kind === 'capture' && row.batchId).length, 0);
+ assert.equal(page.context.batchUpload.id, 'BATCH');
+ const nextId = 'BATCH';
+
+ page.context.liveGroups = [{key: '1', label: '杯子', photos: [kept]}];
+ let serverSaved = false;
+ page.context.finishLiveBatch = () => {
+  serverSaved = true;
+  return new Promise(() => {});
+ };
+ const hanging = page.context.commitLiveBatch([kept], {stay: true});
+ hanging.catch(() => {});
+ await flush();
+ assert.equal(serverSaved, true);
+ const links = [...indexedDB.stores.meta.values()].filter(row => row && row.kind === 'link');
+ assert.equal(links.length, 1);
+ assert.equal(links[0].batchId, nextId);
+ const revived = revivedRecorder(indexedDB, page.context.api);
+ assert.equal(await revived.resumeLinks(), false);
+ const link = calls.find(call => String(call.path).endsWith('/batch'));
+ assert.equal(link.body.batch_id, nextId);
+ assert.equal(link.body.captures.length, 1);
+ assert.equal(link.body.captures[0].photo_id, 'pA');
+ assert.equal([...indexedDB.stores.meta.values()].find(row => row && row.kind === 'link').linked, true);
+});
+
+test('a deleted photo that already uploaded is not sent with the next batch', async () => {
+ const page = harness(20);
+ const kept = {id: 'pA', draftKey: 'dA', liveRecording: 'OLD', liveOffset: 300, liveItem: 1, liveLabel: '杯子', source: 'live'};
+ const gone = {id: 'pGone', draftKey: 'dB', liveRecording: 'OLD', liveOffset: 4, liveItem: 1, liveLabel: '杯子', source: 'live'};
+ page.context.liveGroups = [{key: '1', label: '杯子', photos: [kept, gone]}];
+ page.context.batchUpload.id = 'BATCH';
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ attachRecorder(page, indexedDB, calls);
+ page.context.finishLiveBatch = async () => { throw new Error('这一批没有保存。草稿已保留，可再次点击重试。'); };
+ await assert.rejects(() => page.context.commitLiveBatch([kept, gone], {stay: true}), /草稿已保留/);
+ page.context.liveGroups = [{key: '1', label: '杯子', photos: [kept]}];
+ const nextId = page.context.batchUpload.id;
+ let serverSaved = false;
+ page.context.finishLiveBatch = () => {
+  serverSaved = true;
+  return new Promise(() => {});
+ };
+ const hanging = page.context.commitLiveBatch([kept], {stay: true});
+ hanging.catch(() => {});
+ await flush();
+ assert.equal(serverSaved, true);
+ const revived = revivedRecorder(indexedDB, page.context.api);
+ assert.equal(await revived.resumeLinks(), false);
+ const link = calls.find(call => String(call.path).endsWith('/batch'));
+ assert.equal(link.body.batch_id, nextId);
+ assert.equal(link.body.captures.length, 1);
+ assert.equal(link.body.captures[0].photo_id, 'pA');
+ assert.equal([...indexedDB.stores.meta.values()].find(row => row && row.kind === 'link' && row.batchId === nextId).linked, true);
 });
