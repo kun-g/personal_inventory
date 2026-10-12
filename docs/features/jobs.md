@@ -9,11 +9,11 @@
 | `recognition` | job id / recognition_jobs | model | 一次失败后停住 |
 | `batch` | batch id / batches | model | 最多 3 次，退避 5 / 15 秒 |
 | `feedback` | feedback id / batch_feedback | model，优先于 batch | 一次失败后停住，保留意见与候选 |
-| `backfill` | recording id / live_backfill_jobs | model，排在反馈、批次和识别之后 | 最多 3 次，退避 5 / 15 秒；失败可手动重试，不影响实时批次 |
+| `backfill` | recording id / live_backfill_jobs | backfill，独立线程 | 最多 3 次，退避 5 / 15 秒；失败可手动重试，不影响实时批次 |
 
-三个通道各一个线程，展示图不会阻塞新照片预览，保持 main 原有的独立处理语义。model 通道优先领取 `feedback`；同优先级的 `batch` 与 `recognition` 按最近领取顺序轮转，单种任务内部保持 FIFO。没有反馈插队时，持续有批次积压也会在最多两轮内领取已就绪的单件识别。模型抽象中的调用锁继续保护同步书籍补全等非后台入口，避免它们与 model 通道并行调用模型。文件不存在或不可重试的模型错误不自动重试。展示图继续等待预览修复；识别和批次遇到已失败的预览则开始一次尝试，沿用缺图错误处理。
+四条通道各一个线程。录像整理走自己的 `backfill` 线程，转写和读帧不会占住识别、批次和反馈。展示图不会阻塞新照片预览，保持 main 原有的独立处理语义。model 通道优先领取 `feedback`；同优先级的 `batch` 与 `recognition` 按最近领取顺序轮转，单种任务内部保持 FIFO。没有反馈插队时，持续有批次积压也会在最多两轮内领取已就绪的单件识别。模型抽象中的调用锁继续保护同步书籍补全等非后台入口，避免它们与 model 通道并行调用模型。文件不存在或不可重试的模型错误不自动重试。展示图继续等待预览修复；识别和批次遇到已失败的预览则开始一次尝试，沿用缺图错误处理。
 
-服务在 `START_WORKERS=True` 时才恢复 running→queued；测试模式仍可以执行恢复，但不创建线程。普通连接、CLI 工厂和状态查询均不恢复任务。测试使用 `app.jobs.run_one(kind=None)`；可指定 kind，也可指定 `lane='preview'`、`lane='model'` 或 `lane='showcase'`。旧 `app.run_*_job()` 暂作转发，`run_batch_job()` 仍优先处理反馈。生产 worker 的异常日志包含任务 kind/id，只记录异常类型和栈帧，不记录异常原文。
+服务在 `START_WORKERS=True` 时才恢复 running→queued；测试模式仍可以执行恢复，但不创建线程。普通连接、CLI 工厂和状态查询均不恢复任务。测试使用 `app.jobs.run_one(kind=None)`；可指定 kind，也可指定 `lane='preview'`、`lane='model'`、`lane='showcase'` 或 `lane='backfill'`。旧 `app.run_*_job()` 暂作转发，`run_batch_job()` 仍优先处理反馈。生产 worker 的异常日志包含任务 kind/id，只记录异常类型和栈帧，不记录异常原文。
 
 ## 查询
 

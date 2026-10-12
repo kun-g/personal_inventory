@@ -8,12 +8,18 @@ def normalize_name(value):
 
 
 def relation(segment_name, label):
-    """same when the names clearly refer to one item; uncertain when a name is missing."""
+    """same only when the normalized names are equal.
+
+    A name that merely contains the other is uncertain: the candidate stays,
+    with a note, instead of being dropped as a duplicate.
+    """
     left, right = normalize_name(segment_name), normalize_name(label)
     if len(left) < 2 or len(right) < 2:
         return 'uncertain'
-    if left == right or left in right or right in left:
+    if left == right:
         return 'same'
+    if left in right or right in left:
+        return 'uncertain'
     return 'different'
 
 

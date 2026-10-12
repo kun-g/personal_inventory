@@ -10,7 +10,8 @@ from app import create_app
 from test_app import H, payload, uid
 
 
-@pytest.mark.parametrize('worker_name', ['inventory-preview', 'inventory-model', 'inventory-showcase'])
+@pytest.mark.parametrize('worker_name', [
+    'inventory-preview', 'inventory-model', 'inventory-showcase', 'inventory-backfill'])
 @pytest.mark.parametrize('error_type', [sqlite3.OperationalError, RuntimeError])
 def test_worker_logs_database_failure_and_continues(tmp_path, monkeypatch, caplog, worker_name, error_type):
     targets = {}
@@ -102,6 +103,11 @@ def test_cli_factory_preserves_running_tasks_and_starts_no_workers(tmp_path, mon
         conn.execute("INSERT INTO batches(id,photos,location_id,status,created_at,updated_at) VALUES('batch','[]','location','running','now','now')")
         conn.execute("INSERT INTO batch_feedback VALUES('feedback','batch','[]','opinion','running','{}',NULL,NULL,'now','now')")
         conn.execute("INSERT INTO showcase_jobs(photo_id,status,background,started_at) VALUES('photo','running','studio',0)")
+        conn.execute("""INSERT INTO live_recordings(
+            id,status,slice_mode,started_at,error,created_at,updated_at)
+            VALUES('recording','ready','A','now','','now','now')""")
+        conn.execute("""INSERT INTO live_backfill_jobs(id,status,created_at,updated_at)
+            VALUES('recording','running','now','now')""")
     started = []
     class CapturedThread:
         def __init__(self, *, name, **kwargs):
@@ -112,10 +118,10 @@ def test_cli_factory_preserves_running_tasks_and_starts_no_workers(tmp_path, mon
     cli = create_app(tmp_path / 'data', password='test')
     assert started == []
     with cli.app_context():
-        for table in ('photo_jobs', 'recognition_jobs', 'batches', 'batch_feedback', 'showcase_jobs'):
+        for table in ('photo_jobs', 'recognition_jobs', 'batches', 'batch_feedback', 'showcase_jobs', 'live_backfill_jobs'):
             assert cli.db().execute(f'SELECT status FROM {table}').fetchone()[0] == 'running'
     service = create_app(tmp_path / 'data', password='test', start_workers=True)
-    assert set(started) == {'inventory-preview', 'inventory-model', 'inventory-showcase'}
+    assert set(started) == {'inventory-preview', 'inventory-model', 'inventory-showcase', 'inventory-backfill'}
     with service.app_context():
-        for table in ('photo_jobs', 'recognition_jobs', 'batches', 'batch_feedback', 'showcase_jobs'):
+        for table in ('photo_jobs', 'recognition_jobs', 'batches', 'batch_feedback', 'showcase_jobs', 'live_backfill_jobs'):
             assert service.db().execute(f'SELECT status FROM {table}').fetchone()[0] == 'queued'

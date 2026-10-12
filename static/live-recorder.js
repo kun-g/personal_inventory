@@ -418,9 +418,9 @@ const LiveRecorder = (() => {
   if (!Number.isFinite(start) || !Number.isFinite(atMs)) return null;
   return Math.max(0, Math.round((atMs - start) / 10) / 100);
  }
- function captureRecords(photos) {
-  if (!Array.isArray(photos)) return [];
-  return photos.filter(photo => photo && photo.id && typeof photo.liveOffset === 'number' && photo.liveOffset >= 0).map(photo => ({
+ function captureRecords(photos, recordingId) {
+  if (!Array.isArray(photos) || !recordingId) return [];
+  return photos.filter(photo => photo && photo.id && photo.liveRecording === recordingId && typeof photo.liveOffset === 'number' && photo.liveOffset >= 0).map(photo => ({
    photo_id: photo.id,
    offset_seconds: photo.liveOffset,
    item_index: Number.isInteger(photo.liveItem) && photo.liveItem > 0 ? photo.liveItem : 1,

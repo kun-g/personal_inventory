@@ -180,8 +180,12 @@ test('backfill status and capture alignment stay explicit', () => {
  assert.equal(recorder.captureOffset('2026-10-12T00:00:00.000Z', Date.parse('2026-10-12T00:00:01.234Z')), 1.23);
  assert.equal(recorder.captureOffset('2026-10-12T00:00:01.000Z', Date.parse('2026-10-12T00:00:00.000Z')), 0);
  assert.deepEqual(recorder.captureRecords([
-  {id: 'a.jpg', liveOffset: 1.2, liveItem: 2, liveLabel: '杯子'},
-  {liveOffset: 0, liveLabel: '没有编号'},
-  {id: 'b.jpg', liveLabel: '没有时间'},
- ]), [{photo_id: 'a.jpg', offset_seconds: 1.2, item_index: 2, label: '杯子'}]);
+  {id: 'a.jpg', liveOffset: 1.2, liveItem: 2, liveLabel: '杯子', liveRecording: 'rec-1'},
+  {id: 'old.jpg', liveOffset: 3, liveItem: 1, liveLabel: '旧录像', liveRecording: 'rec-0'},
+  {liveOffset: 0, liveLabel: '没有编号', liveRecording: 'rec-1'},
+  {id: 'b.jpg', liveLabel: '没有时间', liveRecording: 'rec-1'},
+ ], 'rec-1'), [{photo_id: 'a.jpg', offset_seconds: 1.2, item_index: 2, label: '杯子'}]);
+ assert.deepEqual(recorder.captureRecords([
+  {id: 'a.jpg', liveOffset: 1, liveRecording: 'rec-1'},
+ ], ''), []);
 });

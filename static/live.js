@@ -123,6 +123,7 @@ async function rememberLiveStill(hint, shot) {
   photo.liveLabel = label;
   photo.liveNote = note;
   photo.liveItem = Number(itemId) || liveItemSeq;
+  if (typeof LiveRecorder !== 'undefined' && LiveRecorder.currentId) photo.liveRecording = LiveRecorder.currentId();
   if (typeof LiveRecorder !== 'undefined' && LiveRecorder.captureOffset) {
    const offset = LiveRecorder.captureOffset(LiveRecorder.currentStartedAt(), Date.now());
    if (offset != null) photo.liveOffset = offset;
@@ -444,7 +445,7 @@ $('live-finish').onclick = async () => {
   if (typeof LiveRecorder !== 'undefined') await LiveRecorder.finish();
   await finishLiveBatch({locationId: $('live-location').value});
   if (!$('view-batch').classList.contains('hidden') && typeof LiveRecorder !== 'undefined') {
-   await LiveRecorder.linkBatch(batchId, LiveRecorder.captureRecords(livePhotos()));
+   await LiveRecorder.linkBatch(batchId, LiveRecorder.captureRecords(livePhotos(), LiveRecorder.currentId()));
    pollLiveBackfill(LiveRecorder.currentId());
   }
   if ($('view-batch').classList.contains('hidden')) $('live-status').textContent = $('batch-upload-status').textContent;

@@ -91,7 +91,7 @@ class Runner:
         self.log_error = log_error
         self.clock = clock or (lambda: time.time())
         self.kinds = {}
-        self.events = {lane: threading.Event() for lane in ('preview', 'model', 'showcase')}
+        self.events = {lane: threading.Event() for lane in ('preview', 'model', 'showcase', 'backfill')}
         self._claim_sequence = 0
         self._last_claim = {}
         self._claim_lock = threading.Lock()

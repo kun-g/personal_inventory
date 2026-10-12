@@ -1,8 +1,15 @@
 """Recording backfill proposes missed items without touching the live batch."""
 import io
 import json
+import os
+import shutil
+import subprocess
+import sys
 import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from app import create_app
@@ -10,6 +17,10 @@ from inventory.context import Context
 from inventory.db import connect
 from inventory.errors import DomainError
 from inventory.live.align import coverage
+from inventory.live import intake
+from inventory.live.intake import (
+    classify_items, frame_stats, saved_segments, transcribe, whisper_command,
+)
 from inventory.live.recordings import PurgeRecordings
 from inventory.models.errors import ModelError
 from inventory.operations import apply
@@ -41,6 +52,9 @@ def test_uncertain_overlap_is_kept_and_a_clear_match_is_not():
     outside = coverage({'start': 0, 'end': 2}, '红色杯子', [
         {'offset_seconds': 2.01, 'item_index': 1, 'label': '红色杯子'}])
     assert outside == {'covered': False, 'note': ''}
+    contained = coverage({'start': 0, 'end': 2}, '键盘膜', [
+        {'offset_seconds': 1, 'item_index': 4, 'label': '键盘'}])
+    assert contained == {'covered': False, 'note': '可能和实时抓拍第 4 件重复'}
 
 
 def _client(tmp_path):
@@ -119,7 +133,8 @@ def test_backfill_adds_a_separate_batch_and_can_be_rerun(tmp_path):
     with app.app_context():
         jobs = app.db().execute('SELECT COUNT(*) AS n FROM live_backfill_jobs').fetchone()['n']
     assert jobs == 1
-    assert app.jobs.run_one('backfill') is True
+    assert app.jobs.run_one(lane='model') is False
+    assert app.jobs.run_one(lane='backfill') is True
     assert app.jobs.run_one('backfill') is False
 
     view = http.get(f'/api/live/recordings/{recording}', headers=H).json
@@ -147,6 +162,7 @@ def test_backfill_adds_a_separate_batch_and_can_be_rerun(tmp_path):
     assert job['progress'] == {'completed': 4, 'total': 4}
     assert job['result_ref'] == f'/api/live/recordings/{recording}'
 
+    first_ids = [row['id'] for row in supplement['candidates']]
     with app.app_context():
         app.db().execute(
             "UPDATE live_backfill_jobs SET status='queued', attempts=0, error=NULL WHERE id=?", (recording,))
@@ -155,6 +171,8 @@ def test_backfill_adds_a_separate_batch_and_can_be_rerun(tmp_path):
     with app.app_context():
         extra = app.db().execute('SELECT COUNT(*) AS n FROM batches WHERE id!=?', (batch['id'],)).fetchone()['n']
     assert extra == 1
+    again_ids = [row['id'] for row in http.get(f'/api/batches/{supplement_id}', headers=H).json['candidates']]
+    assert again_ids == first_ids
     assert http.get(f"/api/batches/{batch['id']}", headers=H).json['photos'] == photos
 
 
@@ -264,3 +282,210 @@ def test_retention_waits_until_backfill_and_its_batches_are_saved(tmp_path):
         app.db().execute('UPDATE batches SET candidates=? WHERE id=?', (saved, supplement_id))
         app.db().commit()
     assert reviewed() == stamp
+
+
+def _recording(conn, recording, live_id, *, status='ready', video=True, stamp='2026-08-01T00:00:00+00:00'):
+    conn.execute(
+        '''INSERT INTO live_recordings(
+               id,batch_id,status,slice_mode,started_at,video_relpath,error,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?)''',
+        (recording, live_id, status, 'A', stamp, f'{recording}/video.webm' if video else '', '', stamp, stamp))
+
+
+def _batch(conn, batch_id, stamp, *, saved=True):
+    candidates = '[{"id":"c","saved":true}]' if saved else '[{"id":"c","saved":false}]'
+    conn.execute(
+        '''INSERT INTO batches(id,photos,location_id,status,candidates,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?)''',
+        (batch_id, '[]', 'loc', 'ready', candidates, stamp, stamp))
+
+
+def _reviewed_row(app, recording):
+    conn = connect(app.config['DATA_DIR'] / 'inventory.sqlite3')
+    try:
+        result = apply(Context(conn, actor='cli', data_dir=app.config['DATA_DIR']), PurgeRecordings({}))
+        row = conn.execute(
+            'SELECT reviewed_at, purge_after FROM live_recordings WHERE id=?', (recording,)).fetchone()
+        return row, result['removed']
+    finally:
+        conn.close()
+
+
+def test_retention_uses_the_later_review_time(tmp_path):
+    app, _http = _client(tmp_path)
+    recording, live_id, supplement_id = uid(), uid(), uid()
+    live_stamp, supplement_stamp = '2026-08-01T00:00:00+00:00', '2026-10-11T00:00:00+00:00'
+    with app.app_context():
+        conn = app.db()
+        _batch(conn, live_id, live_stamp)
+        _batch(conn, supplement_id, supplement_stamp)
+        _recording(conn, recording, live_id, stamp=live_stamp)
+        conn.execute(
+            '''INSERT INTO live_backfill_jobs(id,status,progress,found_count,result,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?)''',
+            (recording, 'ready', 4, 1, json.dumps({'batch_ids': [supplement_id]}), live_stamp, live_stamp))
+        conn.commit()
+    row, removed = _reviewed_row(app, recording)
+    assert row['reviewed_at'] == supplement_stamp
+    assert datetime.fromisoformat(row['purge_after']) - datetime.fromisoformat(supplement_stamp) == timedelta(days=30)
+    assert recording not in {item['id'] for item in removed}
+
+
+def test_failed_or_missing_backfill_still_starts_retention(tmp_path):
+    app, _http = _client(tmp_path)
+    failed_id, missing_id = uid(), uid()
+    live_stamp, failed_stamp = '2026-08-01T00:00:00+00:00', '2026-10-01T00:00:00+00:00'
+    old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
+    with app.app_context():
+        conn = app.db()
+        failed_live, missing_live, partial = uid(), uid(), uid()
+        _batch(conn, failed_live, live_stamp)
+        _batch(conn, partial, live_stamp, saved=False)
+        _batch(conn, missing_live, old)
+        _recording(conn, failed_id, failed_live, stamp=live_stamp)
+        _recording(conn, missing_id, missing_live, stamp=old)
+        conn.execute(
+            '''INSERT INTO live_backfill_jobs(id,status,progress,found_count,result,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?)''',
+            (failed_id, 'failed', 1, 0, json.dumps({'batch_ids': [partial]}), live_stamp, failed_stamp))
+        conn.commit()
+    failed, _removed = _reviewed_row(app, failed_id)
+    assert failed['reviewed_at'] == failed_stamp
+    missing, removed = _reviewed_row(app, missing_id)
+    assert missing['reviewed_at'] == old
+    assert missing_id in {item['id'] for item in removed}
+    with app.app_context():
+        app.db().execute(
+            "UPDATE live_backfill_jobs SET status='retrying', retry_at=? WHERE id=?",
+            ('2099-01-01T00:00:00+00:00', failed_id))
+        app.db().execute(
+            'UPDATE live_recordings SET reviewed_at=NULL, purge_after=NULL WHERE id=?', (failed_id,))
+        app.db().commit()
+    waiting, _ = _reviewed_row(app, failed_id)
+    assert waiting['reviewed_at'] is None
+
+
+def test_retry_keeps_the_first_segmentation_and_drops_a_stale_classification(tmp_path, monkeypatch):
+    segments = [{'id': 'S01', 'start': 0, 'end': 1, 'label': '杯子'}]
+    (tmp_path / 'segments.json').write_text(json.dumps(segments), encoding='utf-8')
+    (tmp_path / 'segment_response.txt').write_text('{"segments":[]}', encoding='utf-8')
+    (tmp_path / 'candidates.json').write_text(
+        json.dumps([{'segment': 'S01', 'name': '杯子'}]), encoding='utf-8')
+    (tmp_path / 'frames.json').write_text(json.dumps({'frames': []}), encoding='utf-8')
+    assert saved_segments(tmp_path) == segments
+    assert (tmp_path / 'candidates.json').is_file()
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError('model')
+
+    kept = classify_items(tmp_path / 'video.mp4', tmp_path, complete=fail)
+    assert kept[0]['name'] == '杯子'
+
+    seen = []
+
+    def classify_one(_video, _out, segment, _system, _existing, _frames, _complete):
+        seen.append(segment['id'])
+        return {'segment': segment['id'], 'name': '键盘'}
+
+    monkeypatch.setattr(intake, 'classify_segment', classify_one)
+    (tmp_path / 'segments.json').write_text(json.dumps([
+        *segments, {'id': 'S02', 'start': 1, 'end': 2, 'label': '键盘'},
+    ]), encoding='utf-8')
+    continued = classify_items(tmp_path / 'video.mp4', tmp_path, complete=fail)
+    assert seen == ['S02']
+    assert [item['name'] for item in continued] == ['杯子', '键盘']
+
+    (tmp_path / 'segment_response.txt').unlink()
+    assert saved_segments(tmp_path) is None
+    assert not (tmp_path / 'candidates.json').exists()
+
+
+def test_whisper_command_is_isolated_and_transcribe_is_not_stubbed(tmp_path, monkeypatch):
+    audio = tmp_path / 'clip.wav'
+    output = tmp_path / 'clip.whisper.json'
+    command = whisper_command(audio, output, model='demo', prompt='测')
+    assert command[:4] == ['uv', 'run', '--with', 'mlx-whisper']
+    assert command[4] == 'python'
+    assert command[5].endswith('whisper_worker.py')
+    assert command[6:] == [str(audio), str(output), '--model', 'demo', '--prompt', '测']
+    assert all(isinstance(part, str) for part in command)
+    probe = subprocess.run(
+        [sys.executable, '-c',
+         'import inventory.live.intake, sys; '
+         'raise SystemExit("mlx_whisper" in sys.modules or "numpy" in sys.modules)'],
+        capture_output=True, text=True, timeout=30)
+    assert probe.returncode == 0, probe.stderr
+
+    monkeypatch.setattr(intake.shutil, 'which', lambda _name: None)
+    with pytest.raises(ModelError) as missing:
+        transcribe(audio)
+    assert missing.value.retryable is True
+    assert missing.value.details['reason'] == 'whisper_missing'
+    assert 'uv' in missing.value.to_dict()['error']
+
+    payload = {'language': 'zh', 'model': 'demo', 'segments': []}
+
+    class Finished:
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            assert timeout == intake.WHISPER_TIMEOUT
+            output.write_text(json.dumps(payload), encoding='utf-8')
+            return b'', b''
+
+    recorded = {}
+
+    def popen(argv, **_kwargs):
+        recorded['argv'] = argv
+        return Finished()
+
+    monkeypatch.setattr(intake.shutil, 'which', lambda _name: '/usr/bin/uv')
+    monkeypatch.setattr(intake.subprocess, 'Popen', popen)
+    assert transcribe(audio, model='demo') == payload
+    assert recorded['argv'] == whisper_command(audio, output, model='demo', prompt=intake.WHISPER_PROMPT)
+
+
+def test_real_whisper_worker_skips_without_mlx():
+    if shutil.which('uv') is None:
+        pytest.skip('uv is not installed')
+    probe = subprocess.run(
+        ['uv', 'run', '--offline', '--with', 'mlx-whisper', 'python', '-c', 'import mlx_whisper'],
+        capture_output=True, text=True, timeout=60)
+    if probe.returncode != 0:
+        pytest.skip('mlx-whisper is not available offline')
+    worker = Path(intake.WHISPER_WORKER)
+    ran = subprocess.run(
+        ['uv', 'run', '--offline', '--with', 'mlx-whisper', 'python', str(worker), '--help'],
+        capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0
+
+
+def test_frame_read_times_out_and_kills_ffmpeg(monkeypatch):
+    read_fd, write_fd = os.pipe()
+
+    class Proc:
+        def __init__(self):
+            self.stdout = os.fdopen(read_fd, 'rb', buffering=0)
+            self.killed = False
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+            os.close(write_fd)
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    proc = Proc()
+    monkeypatch.setattr(intake.subprocess, 'Popen', lambda *_args, **_kwargs: proc)
+    monkeypatch.setattr(intake, 'FFMPEG_TIMEOUT', 0.2)
+    info = {'streams': [{'codec_type': 'video', 'width': 16, 'height': 16}]}
+    with pytest.raises(ModelError) as caught:
+        frame_stats(Path('clip.mp4'), info)
+    assert caught.value.retryable is True
+    assert caught.value.details['reason'] == 'timeout'
+    assert proc.killed is True

@@ -441,8 +441,6 @@ def _mark_reviewed(conn):
         '''SELECT * FROM live_recordings
            WHERE batch_id IS NOT NULL AND reviewed_at IS NULL AND status != 'deleted' ''')
     for row in rows:
-        if not _backfill_settled(conn, row):
-            continue
         batch = conn.execute(
             'SELECT status, candidates, updated_at FROM batches WHERE id=?', (row['batch_id'],)).fetchone()
         if batch is None or batch['status'] != 'ready':
@@ -455,13 +453,14 @@ def _mark_reviewed(conn):
             continue
         if not all(isinstance(candidate, dict) and candidate.get('saved') is True for candidate in candidates):
             continue
-        reviewed = _parse_time(batch['updated_at'])
+        anchor = _backfill_anchor(conn, row, batch['updated_at'])
+        reviewed = _parse_time(anchor)
         if reviewed is None:
             continue
         purge_after = (reviewed + timedelta(days=RETENTION_DAYS)).isoformat()
         conn.execute(
             'UPDATE live_recordings SET reviewed_at=?, purge_after=?, updated_at=? WHERE id=?',
-            (batch['updated_at'], purge_after, now(), row['id']))
+            (anchor, purge_after, now(), row['id']))
         marked += 1
     return marked
 
@@ -548,21 +547,60 @@ def _batch_fully_saved(conn, batch_id):
     return all(isinstance(candidate, dict) and candidate.get('saved') is True for candidate in candidates)
 
 
-def _backfill_settled(conn, recording):
-    """A finished video waits until its supplement batches are reviewed too."""
+def _batch_review_time(conn, batch_id):
+    if not _batch_fully_saved(conn, batch_id):
+        return None
+    batch = conn.execute('SELECT updated_at FROM batches WHERE id=?', (batch_id,)).fetchone()
+    parsed = _parse_time(batch['updated_at']) if batch else None
+    if parsed is None:
+        return None
+    return parsed, batch['updated_at']
+
+
+def _backfill_anchor(conn, recording, live_stamp):
+    """When the 30-day clock may start, and from which review time.
+
+    A queued or running backfill waits. A failed job, or a recording with no
+    job, does not wait forever. The clock uses the later of the live batch and
+    any supplement batches that had to be reviewed.
+    """
+    live_time = _parse_time(live_stamp)
+    if live_time is None:
+        return None
     if recording['status'] != 'ready' or not recording['video_relpath']:
-        return True
-    job = conn.execute('SELECT status, result FROM live_backfill_jobs WHERE id=?', (recording['id'],)).fetchone()
-    if job is None or job['status'] != 'ready':
-        return False
+        return live_stamp
+    job = conn.execute(
+        'SELECT status, result, updated_at FROM live_backfill_jobs WHERE id=?',
+        (recording['id'],)).fetchone()
+    if job is None:
+        return live_stamp
+    if job['status'] in ('queued', 'running', 'retrying'):
+        return None
+    moments = [(live_time, live_stamp)]
+    if job['status'] == 'failed':
+        failed = _parse_time(job['updated_at'])
+        if failed is not None:
+            moments.append((failed, job['updated_at']))
+        return max(moments)[1]
+    if job['status'] != 'ready':
+        return None
     try:
         payload = json.loads(job['result'] or '{}')
     except json.JSONDecodeError:
-        return False
+        return None
     batch_ids = payload.get('batch_ids') if isinstance(payload, dict) else None
     if not isinstance(batch_ids, list):
-        return False
-    return all(_batch_fully_saved(conn, batch_id) for batch_id in batch_ids)
+        return None
+    for batch_id in batch_ids:
+        reviewed = _batch_review_time(conn, batch_id)
+        if reviewed is None:
+            return None
+        moments.append(reviewed)
+    if not batch_ids:
+        finished = _parse_time(job['updated_at'])
+        if finished is not None:
+            moments.append((finished, job['updated_at']))
+    return max(moments)[1]
 
 
 def _find(conn, recording_id):

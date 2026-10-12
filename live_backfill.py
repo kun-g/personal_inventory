@@ -18,7 +18,7 @@ def install(app):
         return _process(app, job)
 
     app.jobs.register(JobKind(
-        'backfill', 'model', process,
+        'backfill', 'backfill', process,
         retry=Retry(max_attempts=3, delays=(5, 15)), priority=30, lease_seconds=900))
 
 
