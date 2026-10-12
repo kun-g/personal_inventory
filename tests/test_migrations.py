@@ -15,7 +15,13 @@ import pytest
 from app import create_app
 from inventory.db import connect, migrate
 from inventory.migrations import runner
+from inventory.migrations.schema import compare_baseline
 from manage import backup, import_from_directory, restore
+
+CURRENT_MIGRATIONS = ['0001_baseline.sql', '0002_live_recordings.sql']
+LATER_OBJECTS = {
+    'live_recordings', 'live_recording_segments', 'live_recordings_batch', 'live_recordings_purge',
+}
 
 # Captured from origin/main 1961c7e's unmodified create_app, before this refactor.
 OLD_SCHEMA = Path(__file__).parent / 'fixtures' / 'pre_versioned_schema.sql'
@@ -30,9 +36,16 @@ def state(database):
 
 
 def assert_baseline(database):
+    """Fully migrated stores keep the baseline objects and add later migrations."""
     with closing(connect(database, readonly=True)) as conn:
-        assert runner.baseline_problems(conn, runner.migration_files()[0]) == []
-        assert conn.execute('PRAGMA user_version').fetchone()[0] == 1
+        report = compare_baseline(conn, runner.migration_files()[0])
+        assert set(report['problems']) == LATER_OBJECTS
+        assert conn.execute('PRAGMA user_version').fetchone()[0] == len(runner.migration_files())
+
+
+def assert_previous_rows(before, after):
+    for name, rows in before[1].items():
+        assert after[1][name] == rows, name
 
 
 def assert_rejected_unchanged(data):
@@ -79,7 +92,9 @@ def test_baseline_matches_pre_refactor_schema_and_preserves_all_rows(old_store, 
     before = state(old_store)
     result = migrate(old_store)
     after = state(old_store)
-    assert after[:2] == before[:2] and after[2] == 1
+    assert after[2] == len(CURRENT_MIGRATIONS)
+    assert_previous_rows(before, after)
+    assert after[1]['live_recordings'] == [] and after[1]['live_recording_segments'] == []
     assert state(Path(result['backup'])) == before
     assert Path(result['backup']).stat().st_mode & 0o777 == 0o600
     fresh = tmp_path / 'fresh.sqlite3'
@@ -97,10 +112,10 @@ def test_baseline_matches_pre_refactor_schema_and_preserves_all_rows(old_store, 
 def test_dry_run_and_readonly_connections_have_no_side_effects(old_store, tmp_path):
     before = state(old_store)
     plan = migrate(old_store, dry_run=True)
-    assert plan['pending'] == ['0001_baseline.sql'] and plan['applied'] == []
+    assert plan['pending'] == CURRENT_MIGRATIONS and plan['applied'] == []
     assert state(old_store) == before and not (old_store.parent / 'backups').exists()
     missing = tmp_path / 'absent' / 'inventory.sqlite3'
-    assert migrate(missing, dry_run=True)['pending'] == ['0001_baseline.sql']
+    assert migrate(missing, dry_run=True)['pending'] == CURRENT_MIGRATIONS
     assert not missing.parent.exists()
     with closing(connect(old_store, readonly=True)) as conn:
         with pytest.raises(sqlite3.OperationalError, match='readonly'):
@@ -332,7 +347,7 @@ def test_legacy_preview_cli_reports_failed_rehearsal_and_returns_nonzero(old_sto
 def test_legacy_preview_of_absent_database_does_not_create_directory(tmp_path):
     database = tmp_path / 'absent' / 'inventory.sqlite3'
     result = migrate(database, legacy=True, dry_run=True)
-    assert result['rehearsal'] == dict(success=True, applied=['0001_baseline.sql'], error=None)
+    assert result['rehearsal'] == dict(success=True, applied=CURRENT_MIGRATIONS, error=None)
     assert not database.parent.exists()
 
 
@@ -397,11 +412,13 @@ def test_cli_migrate_lists_then_applies_without_app_or_job_recovery(old_store):
     command = [sys.executable, 'manage.py', 'migrate', '--data', str(old_store.parent)]
     before = state(old_store)
     plan = subprocess.run(command + ['--dry-run'], text=True, capture_output=True, check=True)
-    assert json.loads(plan.stdout)['pending'] == ['0001_baseline.sql']
+    assert json.loads(plan.stdout)['pending'] == CURRENT_MIGRATIONS
     assert state(old_store) == before
     run = subprocess.run(command, text=True, capture_output=True, check=True)
-    assert json.loads(run.stdout)['applied'] == ['0001_baseline.sql']
-    assert state(old_store)[:2] == before[:2]
+    assert json.loads(run.stdout)['applied'] == CURRENT_MIGRATIONS
+    after = state(old_store)
+    assert_previous_rows(before, after)
+    assert after[2] == len(CURRENT_MIGRATIONS)
     assert not (old_store.parent / 'secret.key').exists()
 
 
@@ -421,7 +438,7 @@ def test_backup_manifest_and_restore_check_schema_version(old_store, tmp_path):
     migrate(old_store)
     target = backup(old_store.parent, tmp_path / 'backup.zip')
     with zipfile.ZipFile(target) as archive:
-        assert json.loads(archive.read('backup.json'))['schema_version'] == 1
+        assert json.loads(archive.read('backup.json'))['schema_version'] == len(CURRENT_MIGRATIONS)
     restored = restore(target, tmp_path / 'restored')
     assert state(restored / 'inventory.sqlite3') == state(old_store)
 
@@ -493,7 +510,7 @@ def test_meta_reports_database_version_and_keeps_authentication(tmp_path):
     client = app.test_client()
     assert client.get('/api/meta').status_code == 401
     client.post('/api/login', json={'password': 'test'}, headers={'X-Inventory-Client': 'web'})
-    assert client.get('/api/meta').json['schema_version'] == 1
+    assert client.get('/api/meta').json['schema_version'] == len(CURRENT_MIGRATIONS)
     assert client.get('/api/meta').json['model']['name'] == 'claude-sonnet-5-5'
 
 

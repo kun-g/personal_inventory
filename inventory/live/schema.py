@@ -21,6 +21,42 @@ class LiveMatch(WireModel):
     thumbnail: str | None = None
 
 
+class StartLiveRecording(WireModel):
+    id: str | None = None
+    slice_mode: Literal['A', 'B'] = 'A'
+    started_at: str = ''
+
+
+class FinishLiveRecording(WireModel):
+    segment_count: int
+    incomplete: bool = Field(default=False, description='有片段超过单次上传上限，已留在拍摄设备上。服务端不拼接，并标成拼接失败。')
+
+
+class LinkLiveRecording(WireModel):
+    batch_id: str
+
+
+class LiveSegmentUpload(WireModel):
+    sequence: str
+    segment: str = Field(json_schema_extra={'format': 'binary'})
+
+
+class LiveRecording(WireModel):
+    id: str
+    status: Literal['recording', 'awaiting_segments', 'ready', 'concat_failed', 'abandoned', 'deleted']
+    status_label: str
+    slice_mode: Literal['A', 'B']
+    segment_count: int | None = None
+    received: list[int]
+    missing: list[int]
+    started_at: str
+    ended_at: str | None = None
+    duration_seconds: float | None = None
+    batch_id: str | None = None
+    video_ready: bool
+    error: str = ''
+
+
 class LiveHint(WireModel):
     name: str
     model_visible: bool

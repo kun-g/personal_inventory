@@ -4219,6 +4219,26 @@
         "title": "FindingsResult",
         "type": "object"
       },
+      "FinishLiveRecording": {
+        "additionalProperties": true,
+        "properties": {
+          "incomplete": {
+            "default": false,
+            "description": "有片段超过单次上传上限，已留在拍摄设备上。服务端不拼接，并标成拼接失败。",
+            "title": "Incomplete",
+            "type": "boolean"
+          },
+          "segment_count": {
+            "title": "Segment Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "segment_count"
+        ],
+        "title": "FinishLiveRecording",
+        "type": "object"
+      },
       "FoundItemPlaced": {
         "additionalProperties": true,
         "properties": {
@@ -4885,6 +4905,20 @@
         "type": "object"
       },
       "JsonValue": {},
+      "LinkLiveRecording": {
+        "additionalProperties": true,
+        "properties": {
+          "batch_id": {
+            "title": "Batch Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "batch_id"
+        ],
+        "title": "LinkLiveRecording",
+        "type": "object"
+      },
       "LinkedItem": {
         "additionalProperties": true,
         "properties": {
@@ -5023,6 +5057,146 @@
           "location"
         ],
         "title": "LiveMatch",
+        "type": "object"
+      },
+      "LiveRecording": {
+        "additionalProperties": true,
+        "properties": {
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Batch Id"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Duration Seconds"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ended At"
+          },
+          "error": {
+            "default": "",
+            "title": "Error",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "missing": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "received": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Received",
+            "type": "array"
+          },
+          "segment_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Segment Count"
+          },
+          "slice_mode": {
+            "enum": [
+              "A",
+              "B"
+            ],
+            "title": "Slice Mode",
+            "type": "string"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "recording",
+              "awaiting_segments",
+              "ready",
+              "concat_failed",
+              "abandoned",
+              "deleted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "status_label": {
+            "title": "Status Label",
+            "type": "string"
+          },
+          "video_ready": {
+            "title": "Video Ready",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "status_label",
+          "slice_mode",
+          "received",
+          "missing",
+          "started_at",
+          "video_ready"
+        ],
+        "title": "LiveRecording",
+        "type": "object"
+      },
+      "LiveSegmentUpload": {
+        "additionalProperties": true,
+        "properties": {
+          "segment": {
+            "format": "binary",
+            "title": "Segment",
+            "type": "string"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "segment"
+        ],
+        "title": "LiveSegmentUpload",
         "type": "object"
       },
       "LocatedFinding": {
@@ -7326,6 +7500,39 @@
         },
         "title": "ShowcasesResult",
         "type": "array"
+      },
+      "StartLiveRecording": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "slice_mode": {
+            "default": "A",
+            "enum": [
+              "A",
+              "B"
+            ],
+            "title": "Slice Mode",
+            "type": "string"
+          },
+          "started_at": {
+            "default": "",
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "title": "StartLiveRecording",
+        "type": "object"
       },
       "StockMoved": {
         "additionalProperties": true,
@@ -16811,6 +17018,1316 @@
         "x-inventory-alias-of": {
           "method": "post",
           "path": "/api/live/hints"
+        }
+      }
+    },
+    "/api/agent/live/recordings": {
+      "post": {
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
+        "operationId": "agent_start_live_recording",
+        "parameters": [
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartLiveRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict",
+                            "invalid_state"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict, invalid_state",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "invalid_state": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "agent start live recording",
+        "tags": [
+          "live"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "invalid_state",
+          "payload_too_large",
+          "unsupported_media_type"
+        ],
+        "x-inventory-alias-of": {
+          "method": "post",
+          "path": "/api/live/recordings"
+        }
+      }
+    },
+    "/api/agent/live/recordings/{recording_id}/batch": {
+      "post": {
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
+        "operationId": "agent_link_live_recording",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkLiveRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict",
+                            "invalid_state"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict, invalid_state",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "invalid_state": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "agent link live recording",
+        "tags": [
+          "live"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "invalid_state",
+          "not_found",
+          "payload_too_large",
+          "unsupported_media_type"
+        ],
+        "x-inventory-alias-of": {
+          "method": "post",
+          "path": "/api/live/recordings/{recording_id}/batch"
+        }
+      }
+    },
+    "/api/agent/live/recordings/{recording_id}/end": {
+      "post": {
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
+        "operationId": "agent_end_live_recording",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinishLiveRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict",
+                            "invalid_state"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict, invalid_state",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "invalid_state": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "agent end live recording",
+        "tags": [
+          "live"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "invalid_state",
+          "not_found",
+          "payload_too_large",
+          "unsupported_media_type"
+        ],
+        "x-inventory-alias-of": {
+          "method": "post",
+          "path": "/api/live/recordings/{recording_id}/end"
+        }
+      }
+    },
+    "/api/agent/live/recordings/{recording_id}/segments": {
+      "post": {
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
+        "operationId": "agent_upload_live_segment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveSegmentUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict",
+                            "invalid_state"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict, invalid_state",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "invalid_state": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "agent upload live segment",
+        "tags": [
+          "live"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "invalid_state",
+          "not_found",
+          "payload_too_large",
+          "unsupported_media_type"
+        ],
+        "x-inventory-alias-of": {
+          "method": "post",
+          "path": "/api/live/recordings/{recording_id}/segments"
         }
       }
     },
@@ -33509,6 +35026,1506 @@
           "invalid",
           "payload_too_large",
           "rate_limited",
+          "unsupported_media_type"
+        ]
+      }
+    },
+    "/api/live/recordings": {
+      "post": {
+        "operationId": "start_live_recording",
+        "parameters": [
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartLiveRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict",
+                            "invalid_state"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict, invalid_state",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "invalid_state": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "start live recording",
+        "tags": [
+          "live"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "invalid_state",
+          "payload_too_large",
+          "unsupported_media_type"
+        ]
+      }
+    },
+    "/api/live/recordings/{recording_id}": {
+      "get": {
+        "operationId": "live_recording",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "live recording",
+        "tags": [
+          "live"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found"
+        ]
+      }
+    },
+    "/api/live/recordings/{recording_id}/batch": {
+      "post": {
+        "operationId": "link_live_recording",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkLiveRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict",
+                            "invalid_state"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict, invalid_state",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "invalid_state": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "link live recording",
+        "tags": [
+          "live"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "invalid_state",
+          "not_found",
+          "payload_too_large",
+          "unsupported_media_type"
+        ]
+      }
+    },
+    "/api/live/recordings/{recording_id}/end": {
+      "post": {
+        "operationId": "end_live_recording",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinishLiveRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict",
+                            "invalid_state"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict, invalid_state",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "invalid_state": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "end live recording",
+        "tags": [
+          "live"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "invalid_state",
+          "not_found",
+          "payload_too_large",
+          "unsupported_media_type"
+        ]
+      }
+    },
+    "/api/live/recordings/{recording_id}/segments": {
+      "post": {
+        "operationId": "upload_live_segment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveSegmentUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveRecording"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict",
+                            "invalid_state"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict, invalid_state",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "invalid_state": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "upload live segment",
+        "tags": [
+          "live"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "invalid_state",
+          "not_found",
+          "payload_too_large",
           "unsupported_media_type"
         ]
       }

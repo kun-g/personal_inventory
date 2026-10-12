@@ -1,6 +1,6 @@
 # API 契约
 
-[openapi.json](openapi.json) 是当前 HTTP API 的 OpenAPI 3.1 描述；登录后的 `GET /api/openapi.json` 返回相同字节。覆盖全部 104 个 `/api/*` 操作及需要登录的 `GET /photos/<name>` 文件服务，共 105 个操作。位置二维码 PNG、照片 multipart 上传、照片原图/预览/抠图和处理中的 SVG 占位图均在契约中。照片文件按文件名决定媒体类型，列出 JPEG、PNG、WebP、HEIC、SVG，并用 `*/*` 保留文件服务既有的其他类型；包括 Range 的 206/416、条件请求的无正文 304、未登录 401 和不存在 404。
+[openapi.json](openapi.json) 是当前 HTTP API 的 OpenAPI 3.1 描述；登录后的 `GET /api/openapi.json` 返回相同字节。覆盖全部 115 个 `/api/*` 操作及需要登录的 `GET /photos/<name>` 文件服务，共 116 个操作。位置二维码 PNG、照片 multipart 上传、照片原图/预览/抠图和处理中的 SVG 占位图均在契约中。照片文件按文件名决定媒体类型，列出 JPEG、PNG、WebP、HEIC、SVG，并用 `*/*` 保留文件服务既有的其他类型；包括 Range 的 206/416、条件请求的无正文 304、未登录 401 和不存在 404。
 
 路由检查遍历全部 Flask 路由。只把页面 `GET /` 和 Flask 静态文件 `GET /static/<path:filename>` 列在测试的 `EXCLUDED_ROUTES` 白名单中，因为它们交付应用界面资源；Flask 自动支持的 HEAD / OPTIONS 按协议处理。任何其他未登记路由（无论是否以 `/api/` 开头）或失效的白名单项都会让测试失败。
 

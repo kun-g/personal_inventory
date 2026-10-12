@@ -1,11 +1,39 @@
-"""HTTP adapter for one-frame live hints. Frames are not stored."""
+"""HTTP adapter for one-frame live hints and chunked live recordings."""
+import hashlib
+import threading
 import uuid
+from pathlib import Path
 
 from flask import jsonify, request, session
 
+from inventory.errors import DomainError
 from inventory.live.gate import HintGate
+from inventory.live.media import assemble
 from inventory.live.model import HINT_TIMEOUT_SECONDS, configured_live_model
+from inventory.live.recordings import (
+    MAX_SEGMENT_BYTES, AcceptSegment, LinkBatch, PlanFinish, StartRecording, StoreAssembly,
+    load, media_family, sniff_media,
+)
 from inventory.live.service import MAX_HINT_BYTES, describe
+from inventory.operations import apply
+from inventory.values import identifier
+from operation_http import context as operation_context, json_body, response as operation_response
+
+
+_SEGMENT_LOCKS = {}
+_SEGMENT_GUARD = threading.Lock()
+
+
+def _segment_lock(recording_id):
+    with _SEGMENT_GUARD:
+        return _SEGMENT_LOCKS.setdefault(recording_id, threading.Lock())
+
+
+def _recording_id(value):
+    try:
+        return identifier(value)
+    except DomainError:
+        raise DomainError('invalid', '录像编号无效') from None
 
 
 def install(app):
@@ -32,3 +60,107 @@ def install(app):
                 app.db(), data, model=app.live_model, timeout=app.live_timeout, context=context))
         finally:
             app.live_gate.release(key, generation)
+
+    @app.post('/api/live/recordings')
+    def start_live_recording():
+        body = json_body()
+        if not body.get('id'):
+            body['id'] = str(uuid.uuid4())
+        return operation_response(apply(operation_context(), StartRecording(body)))
+
+    @app.get('/api/live/recordings/<recording_id>')
+    def get_live_recording(recording_id):
+        return jsonify(load(app.db(), _recording_id(recording_id)))
+
+    @app.post('/api/live/recordings/<recording_id>/segments')
+    def upload_live_segment(recording_id):
+        recording_id = _recording_id(recording_id)
+        sequence = _sequence(request.form.get('sequence'))
+        upload = request.files.get('segment')
+        data = upload.read(MAX_SEGMENT_BYTES + 1) if upload is not None else b''
+        if len(data) > MAX_SEGMENT_BYTES:
+            raise DomainError('payload_too_large', '单个录像片段不能超过 10 MB')
+        if not data:
+            raise DomainError('invalid', '片段是空的')
+        family = media_family(upload.mimetype if upload is not None else '') or sniff_media(data)
+        if not family:
+            raise DomainError('invalid', '无法识别视频格式')
+        digest = hashlib.sha256(data).hexdigest()
+        extension = 'mp4' if family == 'video/mp4' else 'webm'
+        stored_name = f'{recording_id}/segments/{sequence:06d}.{extension}'
+        path = _segment_path(app.config['DATA_DIR'], stored_name)
+        created = False
+        with _segment_lock(recording_id):
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if path.is_file():
+                if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                    raise DomainError('invalid_state', '这一段的内容和已收到的不同')
+            else:
+                partial = path.with_name(path.name + '.partial')
+                partial.write_bytes(data)
+                partial.chmod(0o600)
+                partial.replace(path)
+                created = True
+            try:
+                result = apply(operation_context(), AcceptSegment({
+                    'sequence': sequence,
+                    'sha256': digest,
+                    'byte_size': len(data),
+                    'content_type': family,
+                    'stored_name': stored_name,
+                }, target=recording_id))
+            except Exception:
+                if created:
+                    path.unlink(missing_ok=True)
+                raise
+        return operation_response(result)
+
+    @app.post('/api/live/recordings/<recording_id>/end')
+    def end_live_recording(recording_id):
+        recording_id = _recording_id(recording_id)
+        body = json_body()
+        count = body.get('segment_count')
+        incomplete = body.get('incomplete') is True
+        with _segment_lock(recording_id):
+            ctx = operation_context()
+            for _attempt in range(2):
+                plan = apply(ctx, PlanFinish(
+                    {'segment_count': count, 'incomplete': incomplete}, target=recording_id))
+                if plan.value.get('assemble') is not True:
+                    return operation_response(plan)
+                outcome = assemble(app.config['DATA_DIR'], plan.value)
+                stored = apply(operation_context(), StoreAssembly({
+                    'segment_count': count,
+                    'digest': plan.value['digest'],
+                    'ok': outcome.ok,
+                    'duration_seconds': outcome.duration,
+                    'error': outcome.error,
+                    'video_relpath': outcome.video_relpath,
+                }, target=recording_id))
+                if not stored.value.get('stale'):
+                    return operation_response(stored)
+            stored.value.pop('stale', None)
+            return operation_response(stored)
+
+    @app.post('/api/live/recordings/<recording_id>/batch')
+    def link_live_recording(recording_id):
+        body = json_body()
+        return operation_response(apply(
+            operation_context(), LinkBatch({'batch_id': body.get('batch_id')}, target=_recording_id(recording_id))))
+
+
+def _sequence(value):
+    if not isinstance(value, str) or not value.isdigit() or value.startswith('0'):
+        raise DomainError('invalid', '片段序号无效')
+    sequence = int(value)
+    if sequence < 1:
+        raise DomainError('invalid', '片段序号无效')
+    return sequence
+
+
+def _segment_path(data_dir, stored_name):
+    root = (Path(data_dir) / 'live-recordings').resolve()
+    path = (root / stored_name).resolve()
+    if root not in path.parents:
+        raise DomainError('invalid', '片段路径无效')
+    return path

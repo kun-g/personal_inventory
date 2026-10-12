@@ -108,7 +108,7 @@ JWT 按请求验证，不建立 Flask 登录会话；JWT 缺失、过期、无�
 .venv/bin/python manage.py migrate --data /绝对路径/库存副本
 ```
 
-完整的旧库存首次升级只把 `PRAGMA user_version` 从 0 设为 1，表结构和内容保持原样。非空数据库升级前自动生成 `backups/pre-migration-<目标版本>-<时间>-<随机编号>.sqlite3`（权限 0600）；任一步失败，整次升级的表结构、数据和版本一起回滚，备份保留。此备份仅含数据库，照片未改动；完整库存备份仍用上面的 `backup` 命令。`backup.json` 记录 `schema_version`，恢复时拒绝超出程序支持范围或与数据库不一致的版本，旧版无该字段的备份仍可读取。
+完整的旧库存在 baseline 这一步只把 `PRAGMA user_version` 从 0 设为 1，原有表结构和内容保持原样；随后的编号迁移会继续执行。当前版本是 2，增加边拍边录的录像表。核对完成满 30 天后，用 `manage.py purge-live-recordings --data <目录>` 删除原始视频（删除前写入该目录的 `live-recordings/purge.log`）。非空数据库升级前自动生成 `backups/pre-migration-<目标版本>-<时间>-<随机编号>.sqlite3`（权限 0600）；任一步失败，整次升级的表结构、数据和版本一起回滚，备份保留。此备份仅含数据库，照片未改动；完整库存备份仍用上面的 `backup` 命令。`backup.json` 记录 `schema_version`，恢复时拒绝超出程序支持范围或与数据库不一致的版本，旧版无该字段的备份仍可读取。
 
 缺表、缺列或仍含已下线项目表的旧备份，正常启动会报错且不改库。普通 `migrate --dry-run` 对这类旧库仍输出 JSON，包含 `legacy_objects`、`extra_objects`、`retired_tables` 和 `validation_error`；需要人工处理时以非零码退出，不创建备份或改动源库。
 

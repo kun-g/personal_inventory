@@ -232,12 +232,31 @@ def main(argv=None):
     mode = retire.add_mutually_exclusive_group(required=True)
     mode.add_argument('--dry-run', action='store_true', help='只读列出待删除表及行数')
     mode.add_argument('--apply', action='store_true', help='自动备份数据库后事务删表')
+    purge = sub.add_parser('purge-live-recordings', help='批次核对完成满 30 天后删除原始录像；删除前写日志')
+    purge.add_argument('--data', required=True, help='显式指定数据目录，避免误删默认库存')
     mig = sub.add_parser('migrate', help='检查或执行版本化迁移；不启动应用或任务')
     mig.add_argument('--data', default=os.environ.get('INVENTORY_DATA', 'data'))
     mig.add_argument('--dry-run', action='store_true', help='只读列出待执行迁移')
     mig.add_argument('--legacy', action='store_true', help='显式补齐版本化之前的旧库，先备份再事务升级')
     args = parser.parse_args(argv)
-    if args.command == 'migrate':
+    if args.command == 'purge-live-recordings':
+        from inventory.context import Context
+        from inventory.live.recordings import ConfirmPurge, PurgeRecordings, discard_files
+        from inventory.operations import apply as apply_operation
+        data = Path(args.data).resolve()
+        database = data / 'inventory.sqlite3'
+        try:
+            migrate(database)
+            with closing(connect(database)) as conn:
+                result = apply_operation(Context(conn, actor='cli', data_dir=data), PurgeRecordings({}))
+                removed = discard_files(data, result.value['removed'])
+                confirmed = apply_operation(
+                    Context(conn, actor='cli', data_dir=data),
+                    ConfirmPurge({'ids': [item['id'] for item in result.value['removed']]}))
+        except (OSError, ValueError, sqlite3.Error, DomainError) as exc:
+            parser.error(str(exc))
+        print(json.dumps({**result.value, 'files': removed, 'confirmed': confirmed.value['confirmed']}, ensure_ascii=False, indent=2))
+    elif args.command == 'migrate':
         try:
             result = migrate(Path(args.data) / 'inventory.sqlite3', dry_run=args.dry_run, legacy=args.legacy)
         except (OSError, ValueError, sqlite3.Error) as exc:

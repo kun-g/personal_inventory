@@ -221,6 +221,7 @@ function liveFrameCurrent(token) {
 }
 
 async function sampleLiveFrame() {
+ if (liveFinishNotice) return;
  const token = liveToken;
  const video = liveVideo();
  if (!liveFrameCurrent(token)) return;
@@ -235,15 +236,20 @@ async function sampleLiveFrame() {
     const context = LiveLogic.contextText(liveMemory);
     if (context) form.append('context', context);
     const hint = await api('/api/live/hints', {method: 'POST', body: form, timeout: 10000, background: true});
-    if (liveFrameCurrent(token) && epoch === liveMemoryEpoch) applyLiveHint(hint, !!context);
+    if (!liveFinishNotice && liveFrameCurrent(token) && epoch === liveMemoryEpoch) applyLiveHint(hint, !!context);
    }
   } catch (error) {
-   if (liveFrameCurrent(token)) $('live-status').textContent = error.message || '这一帧已跳过';
+   if (!liveFinishNotice && liveFrameCurrent(token)) $('live-status').textContent = error.message || '这一帧已跳过';
   } finally { liveHinting = false; }
  }
- if (liveFrameCurrent(token)) scheduleLiveSample();
+ if (!liveFinishNotice && liveFrameCurrent(token)) scheduleLiveSample();
 }
 
+function renderRecordStatus(state) {
+ const node = $('live-record-status');
+ if (!node || typeof LiveRecorder === 'undefined') return;
+ node.textContent = LiveRecorder.recordStatus(state || {});
+}
 function releaseLiveStream() {
  const video = liveVideo();
  const stream = video && video.srcObject;
@@ -256,6 +262,7 @@ function stopLiveCapture() {
  liveStillEpoch++;
  clearTimeout(liveTimer);
  liveTimer = 0;
+ if (typeof LiveRecorder !== 'undefined') LiveRecorder.pause();
  releaseLiveStream();
 }
 
@@ -347,7 +354,10 @@ function resetLiveItem() {
  $('live-overlay').textContent = '下一件：把物品拿到画面中央';
 }
 
+let liveFinishNotice = false;
+
 async function openLiveCapture() {
+ liveFinishNotice = false;
  liveMemoryEpoch++;
  const current = ++liveToken;
  clearTimeout(liveTimer);
@@ -356,7 +366,7 @@ async function openLiveCapture() {
  if (params.get('liveSpeech') === '1') $('live-speech').checked = true;
  $('live-status').textContent = '正在打开摄像头…';
  // Start the permission request in the click turn. iOS drops it after an await.
- const streamPromise = navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}}, audio: false})
+ const streamPromise = navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}, height: {ideal: 720}}, audio: false})
   .catch(() => navigator.mediaDevices.getUserMedia({video: true, audio: false}));
  await restoreLiveGroups();
  resetLiveViewState();
@@ -374,6 +384,7 @@ async function openLiveCapture() {
  await video.play().catch(() => {});
  if (!$('live-status').textContent.startsWith('收集页')) $('live-status').textContent = '把物品拿到画面中央。认出一件就会自动抓一张，看到另一面再补一张。';
  scheduleLiveSample(Math.min(LIVE_SAMPLE_MS, 400));
+ if (typeof LiveRecorder !== 'undefined') LiveRecorder.start(stream);
 }
 
 $('open-live').onclick = () => switchView('live');
@@ -389,11 +400,18 @@ $('live-location').onchange = async () => {
 $('live-finish').onclick = async () => {
  const button = $('live-finish');
  button.disabled = true;
+ const batchId = batchUpload.id;
+ liveFinishNotice = true;
+ clearTimeout(liveTimer);
  try {
+  if (typeof LiveRecorder !== 'undefined') await LiveRecorder.finish();
   await finishLiveBatch({locationId: $('live-location').value});
+  if (!$('view-batch').classList.contains('hidden') && typeof LiveRecorder !== 'undefined') await LiveRecorder.linkBatch(batchId);
   if ($('view-batch').classList.contains('hidden')) $('live-status').textContent = $('batch-upload-status').textContent;
  } catch (error) {
   $('live-status').textContent = error.message;
  } finally { button.disabled = false; }
 };
+if (typeof LiveRecorder !== 'undefined') LiveRecorder.bindStatus(renderRecordStatus);
+if (typeof LiveRecorder !== 'undefined') LiveRecorder.resume();
 window.addEventListener('pagehide', stopLiveCapture);
