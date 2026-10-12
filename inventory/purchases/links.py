@@ -117,16 +117,17 @@ def _materialize(ctx, item_id, line_id, *, reason, preserve_manual, reactivate):
     reference, projected = _projection(ctx.conn, line_id, item_id)
     existing = ctx.conn.execute('SELECT * FROM item_purchases WHERE item_id=? AND line_id=?',
                                 (item_id, line_id)).fetchone()
-    if existing and not existing['active'] and not reactivate:
-        return existing
+    if existing is None and not reactivate:
+        return None
     current = json.loads(existing['document']) if existing else None
     document = keep_manual(current, projected) if preserve_manual else projected
-    if existing and json.loads(existing['document']) == document and existing['active']:
+    active = True if existing is None or reactivate or existing['active'] else False
+    if existing and json.loads(existing['document']) == document and bool(existing['active']) == active:
         return existing
     purchase_id = existing['id'] if existing else str(uuid.uuid5(uuid.UUID(ctx._operation_id), item_id + ':' + line_id))
     if existing is None and ctx.conn.execute('SELECT 1 FROM item_purchases WHERE id=?', (purchase_id,)).fetchone():
         raise DomainError('id_taken', '购买记录编号已使用')
-    return _save_record(ctx, purchase_id, item_id, line_id, document, active=True, previous=existing, reason=reason)
+    return _save_record(ctx, purchase_id, item_id, line_id, document, active=active, previous=existing, reason=reason)
 
 
 def _deactivate(ctx, item_id, line_id, reason):
@@ -138,16 +139,18 @@ def _deactivate(ctx, item_id, line_id, reason):
                         active=False, previous=existing, reason=reason)
 
 
-def _retarget_records(ctx, line_id, reason, *, reactivate):
+def _retarget_records(ctx, line_id, reason, *, reactivate_item_id=None):
+    """Reproject every confirmed item. Only reactivate_item_id may leave the inactive state."""
     rows = ctx.conn.execute("SELECT * FROM item_purchase_links WHERE line_id=? AND status='confirmed'", (line_id,))
     for link in rows:
-        _materialize(ctx, link['item_id'], line_id, reason=reason, preserve_manual=True, reactivate=reactivate)
+        _materialize(ctx, link['item_id'], line_id, reason=reason, preserve_manual=True,
+                     reactivate=link['item_id'] == reactivate_item_id)
 
 
 def refresh_imported_lines(ctx, line_ids):
     """Re-import refreshes order-sourced facts and does not revive a record the user revoked."""
     for line_id in line_ids:
-        _retarget_records(ctx, line_id, ctx._audit_reason or '导入购买参考资料', reactivate=False)
+        _retarget_records(ctx, line_id, ctx._audit_reason or '导入购买参考资料')
 
 
 def _present_record(row):
@@ -358,12 +361,12 @@ class DecidePurchaseLink(_ItemPurchaseCommand):
         reason_text = text(self.payload.get('reason'), required=True, limit=500)
         _save_link(ctx, link_id, item['id'], target_line, status, reason_text, evidence, source, existing, audit)
         if status == 'confirmed':
-            _retarget_records(ctx, target_line, audit, reactivate=True)
+            _retarget_records(ctx, target_line, audit, reactivate_item_id=item['id'])
         if action in ('reject', 'unlink'):
             _deactivate(ctx, item['id'], line_id, audit)
-            _retarget_records(ctx, line_id, audit, reactivate=False)
+            _retarget_records(ctx, line_id, audit)
         elif action == 'correct' and target_line != line_id:
-            _retarget_records(ctx, line_id, audit, reactivate=False)
+            _retarget_records(ctx, line_id, audit)
         return item_purchases(ctx.conn, item['id'])
 
 

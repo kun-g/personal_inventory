@@ -25,10 +25,10 @@ def _history(ctx, kind, key, before, after, reason):
 
 def _plan(conn, report, evidence_root, *, data_dir=None, copy_evidence=False):
     bundle = normalize_report(report, evidence_root)
-    missing = []
+    missing, skipped = [], []
     if data_dir is not None:
         from .evidence import relocate_bundle
-        missing = relocate_bundle(data_dir, evidence_root, bundle, copy=copy_evidence)
+        missing, skipped = relocate_bundle(data_dir, evidence_root, bundle, copy=copy_evidence)
     stored_orders = {r['id']: dict(r) for r in conn.execute('SELECT * FROM purchase_orders')} if conn else {}
     stored_lines = {r['id']: dict(r) for r in conn.execute('SELECT * FROM purchase_lines')} if conn else {}
     changes = []
@@ -57,13 +57,13 @@ def _plan(conn, report, evidence_root, *, data_dir=None, copy_evidence=False):
     incoming = {s['id'] for s in bundle['lines']}
     retired = [r for k, r in stored_lines.items() if r['active'] and r['source_order_id'] in included and k not in incoming]
     counts['lines_retired'] = len(retired)
-    return counts, changes, retired, missing
+    return counts, changes, retired, missing, skipped
 
 
 def preview_import(conn, report, *, evidence_root, data_dir=None):
     """No connections, migrations or files are created by preview."""
-    counts, _, _, missing = _plan(conn, report, evidence_root, data_dir=data_dir, copy_evidence=False)
-    return dict(counts, applied=False, evidence_missing=missing)
+    counts, _, _, missing, skipped = _plan(conn, report, evidence_root, data_dir=data_dir, copy_evidence=False)
+    return dict(counts, applied=False, evidence_missing=missing, evidence_skipped=skipped)
 
 
 class ImportReferences(Command):
@@ -72,8 +72,9 @@ class ImportReferences(Command):
     required_operation = False
 
     def _execute(self, ctx):
-        counts, changes, retired, missing = _plan(ctx.conn, self.payload.get('report'), self.payload.get('evidence_root'),
-                                                  data_dir=ctx.data_dir, copy_evidence=ctx.data_dir is not None)
+        counts, changes, retired, missing, skipped = _plan(
+            ctx.conn, self.payload.get('report'), self.payload.get('evidence_root'),
+            data_dir=ctx.data_dir, copy_evidence=ctx.data_dir is not None)
         reason = _reason(ctx, None, default='导入购买参考资料')
         for kind, doc, digest, old in changes:
             before = dict(old) if old else None
@@ -98,7 +99,7 @@ class ImportReferences(Command):
                 if line_id not in line_ids:
                     line_ids.append(line_id)
         refresh_imported_lines(ctx, line_ids)
-        return dict(counts, applied=True, evidence_missing=missing)
+        return dict(counts, applied=True, evidence_missing=missing, evidence_skipped=skipped)
 
 
 class CorrectReference(Command):

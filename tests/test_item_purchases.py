@@ -227,10 +227,11 @@ def test_backup_restores_purchase_facts_links_and_evidence(app, client, location
     item = make_item(client, location, name='带证据', model='XY-100')
     assert link(client, item, 'jd:100:main').status_code == 200
     stored = app.config['DATA_DIR'] / 'purchase-evidence' / 'details' / 'order.json'
-    assert stored.read_text(encoding='utf-8') == '{"synthetic":true}'
+    derived = '{"kind": "purchase-evidence"}'
+    assert stored.read_text(encoding='utf-8') == derived
     archive = backup(app.config['DATA_DIR'], tmp_path / 'backup.zip')
     restored = restore(archive, tmp_path / 'restored')
-    assert (restored / 'purchase-evidence' / 'details' / 'order.json').read_text(encoding='utf-8') == '{"synthetic":true}'
+    assert (restored / 'purchase-evidence' / 'details' / 'order.json').read_text(encoding='utf-8') == derived
     from inventory.db import connect
     from contextlib import closing
     with closing(connect(restored / 'inventory.sqlite3', readonly=True)) as conn:
@@ -357,7 +358,7 @@ def test_recapture_without_the_source_directory_keeps_stored_evidence(app, tmp_p
     (root / 'details' / 'order.json').write_text('{"synthetic":true}', encoding='utf-8')
     assert ingest(app, paid(), root=str(root))['evidence_missing'] == ['web/products/900.json']
     stored = app.config['DATA_DIR'] / 'purchase-evidence' / 'details' / 'order.json'
-    assert stored.read_text(encoding='utf-8') == '{"synthetic":true}'
+    assert stored.read_text(encoding='utf-8') == '{"kind": "purchase-evidence"}'
     shutil.rmtree(root)
     again = ingest(app, paid(), root=str(root))
     assert again['orders_unchanged'] == 1
@@ -367,22 +368,62 @@ def test_recapture_without_the_source_directory_keeps_stored_evidence(app, tmp_p
     assert document['evidence_root'] == 'purchase-evidence'
 
 
-def test_text_evidence_is_redacted_and_images_are_copied_unchanged(app, tmp_path):
+def test_text_evidence_keeps_only_purchase_facts_and_images_stay_unchanged(app, tmp_path):
     root = tmp_path / 'capture'
     (root / 'details').mkdir(parents=True)
+    page = '\n'.join([
+        '收 货 人：示例收件人',
+        '地    址：示例市示例路 1 号',
+        '手机：13800000000',
+        '联系方式：13800000000',
+        '地址 示例区某路',
+        '收货信息',
+        '示例收件人',
+        '示例收件人 13812345678',
+        '北京市朝阳区示例路',
+        '+86 13800000000',
+        '订单号：100',
+        '商品：小天才 电话 手表',
+        '商品总价 ¥1000',
+    ])
     (root / 'details' / 'order.json').write_text(json.dumps({
-        'url': 'https://example.test/order?PassKey=secret&orderid=100',
-        'text': '示例牌存储器\n收货人：示例收件人\n地址：示例市示例路\n电话：13800000000\n实付款 ¥800',
+        'url': 'https://shop.example.test/order/100?PassKey=secret#receiver',
+        'order_number': '100', 'platform': 'jd', 'shop': '示例店',
+        'address': '示例市示例路 1 号', 'receiver': '示例收件人', 'mobile': '13800000000',
+        'products': [{'title': '小天才 电话 手表', 'sku': '900', 'quantity': '1', 'unit_price': '1000.00'}],
+        'symbols': [{'text': '收货人 示例收件人 13800000000'}],
+        'text': page,
     }, ensure_ascii=False), encoding='utf-8')
+    (root / 'details' / 'page.txt').write_text(page, encoding='utf-8')
     (root / 'details' / 'shot.png').write_bytes(b'\x89PNG-synthetic')
+    (root / 'details' / 'bad.json').write_text('{not json', encoding='utf-8')
+    (root / 'details' / 'page.mhtml').write_text('收货人：示例收件人\n地址：示例市', encoding='utf-8')
     data = paid()
-    data['source_orders'][0]['evidence_files'] = ['details/order.json', 'details/shot.png']
-    ingest(app, data, root=str(root))
-    copied = json.loads((app.config['DATA_DIR'] / 'purchase-evidence' / 'details' / 'order.json').read_text(encoding='utf-8'))
-    assert copied['url'] == 'https://example.test/order'
-    assert '收货人' not in copied['text'] and '地址' not in copied['text'] and '电话' not in copied['text']
-    assert '实付款 ¥800' in copied['text']
-    assert (app.config['DATA_DIR'] / 'purchase-evidence' / 'details' / 'shot.png').read_bytes() == b'\x89PNG-synthetic'
+    data['source_orders'][0]['evidence_files'] = [
+        'details/order.json', 'details/page.txt', 'details/shot.png', 'details/bad.json', 'details/page.mhtml']
+    result = ingest(app, data, root=str(root))
+    skipped = {row['file']: row['reason'] for row in result['evidence_skipped']}
+    assert skipped['details/bad.json'] == '跳过（隐私）'
+    assert skipped['details/page.mhtml'] == '跳过（隐私）'
+    stored = app.config['DATA_DIR'] / 'purchase-evidence' / 'details'
+    assert not (stored / 'bad.json').exists()
+    assert not (stored / 'page.mhtml').exists()
+    assert (stored / 'shot.png').read_bytes() == b'\x89PNG-synthetic'
+    for name in ('order.json', 'page.txt'):
+        blob = (stored / name).read_text(encoding='utf-8')
+        for secret in ('PassKey', '示例收件人', '13800000000', '13812345678', '朝阳', '示例区',
+                       'address', 'receiver', 'mobile', 'symbols'):
+            assert secret not in blob
+        assert '小天才 电话 手表' in blob and '100' in blob
+    copied = json.loads((stored / 'order.json').read_text(encoding='utf-8'))
+    assert copied['source_url'] == 'https://shop.example.test/order/100'
+    assert copied['items'][0]['name'] == '小天才 电话 手表'
+    with app.app_context():
+        document = json.loads(app.db().execute('SELECT document FROM purchase_orders').fetchone()[0])
+    reasons = {row['file']: row['reason'] for row in document['evidence_skipped']}
+    assert reasons['details/bad.json'] == '跳过（隐私）'
+    assert 'details/page.mhtml' not in document['evidence_files']
+    assert 'purchase-evidence/details/order.json' in document['evidence_files']
 
 
 def test_note_text_is_not_a_backup_file_and_symlink_escape_is_rejected(app, client, location, tmp_path):
@@ -501,3 +542,25 @@ def test_revert_follows_the_link_and_reimport_does_not_revive_a_revoked_record(a
     revived = next(row for row in purchases(client, other)['records'] if row['id'] == other_record['id'])
     assert not revived['active']
     assert purchases(client, other)['links'][0]['status'] == 'confirmed'
+
+
+def test_confirming_another_item_does_not_reactivate_a_revoked_record(app, client, location):
+    ingest(app, paid())
+    first = make_item(client, location, name='已撤销', model='XY-100')
+    confirmed = link(client, first, 'jd:100:main')
+    record = next(row for row in confirmed.json['records'] if row['line_id'] == 'jd:100:main')
+    create_history = next(row['id'] for row in confirmed.json['history']
+                          if row['entity_id'] == record['id'] and row['before'] is None)
+    undone = client.post(f"/api/items/{first['id']}/purchases/{record['id']}/revert", headers=H, json=dict(
+        operation_id=uid(), version=record['version'], history_id=create_history, reason='撤销创建'))
+    assert undone.status_code == 200, undone.json
+    assert not next(row for row in undone.json['records'] if row['id'] == record['id'])['active']
+    assert undone.json['links'][0]['status'] == 'confirmed'
+
+    second = make_item(client, location, name='后来确认', model='XY-100')
+    again = link(client, second, 'jd:100:main')
+    assert again.status_code == 200, again.json
+    assert any(row['line_id'] == 'jd:100:main' and row['active'] for row in again.json['records'])
+    stayed = next(row for row in purchases(client, first)['records'] if row['id'] == record['id'])
+    assert not stayed['active']
+    assert purchases(client, first)['links'][0]['status'] == 'confirmed'

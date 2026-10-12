@@ -43,7 +43,7 @@ def import_report(data, source, evidence_root, *, commit=False):
 def configure(sub):
     imp = sub.add_parser('purchase-import', help='预览或导入结构化购买参考资料；不创建库存')
     imp.add_argument('source', help='schema_version=2 的 report.json')
-    imp.add_argument('--evidence-root', required=True, help='原始证据根目录；存在的文件会复制进数据目录的 purchase-evidence/')
+    imp.add_argument('--evidence-root', required=True, help='原始证据根目录；白名单文本写成派生证据，图片原样复制，其余文件跳过（隐私）')
     imp.add_argument('--data', required=True)
     imp.add_argument('--apply', action='store_true')
     query = sub.add_parser('purchase-match', help='用实物线索查询购买参考候选')
