@@ -227,11 +227,13 @@ def test_backup_restores_purchase_facts_links_and_evidence(app, client, location
     item = make_item(client, location, name='带证据', model='XY-100')
     assert link(client, item, 'jd:100:main').status_code == 200
     stored = app.config['DATA_DIR'] / 'purchase-evidence' / 'details' / 'order.json'
-    derived = '{"kind": "purchase-evidence"}'
-    assert stored.read_text(encoding='utf-8') == derived
+    derived = json.loads(stored.read_text(encoding='utf-8'))
+    assert derived['order_number'] == '100' and derived['shop'] == '示例店'
+    assert derived['items'][0]['name'] == '示例牌存储器 XY-100'
+    assert 'synthetic' not in stored.read_text(encoding='utf-8')
     archive = backup(app.config['DATA_DIR'], tmp_path / 'backup.zip')
     restored = restore(archive, tmp_path / 'restored')
-    assert (restored / 'purchase-evidence' / 'details' / 'order.json').read_text(encoding='utf-8') == derived
+    assert (restored / 'purchase-evidence' / 'details' / 'order.json').read_text(encoding='utf-8') == stored.read_text(encoding='utf-8')
     from inventory.db import connect
     from contextlib import closing
     with closing(connect(restored / 'inventory.sqlite3', readonly=True)) as conn:
@@ -358,7 +360,8 @@ def test_recapture_without_the_source_directory_keeps_stored_evidence(app, tmp_p
     (root / 'details' / 'order.json').write_text('{"synthetic":true}', encoding='utf-8')
     assert ingest(app, paid(), root=str(root))['evidence_missing'] == ['web/products/900.json']
     stored = app.config['DATA_DIR'] / 'purchase-evidence' / 'details' / 'order.json'
-    assert stored.read_text(encoding='utf-8') == '{"kind": "purchase-evidence"}'
+    derived = json.loads(stored.read_text(encoding='utf-8'))
+    assert derived['order_number'] == '100' and 'synthetic' not in stored.read_text(encoding='utf-8')
     shutil.rmtree(root)
     again = ingest(app, paid(), root=str(root))
     assert again['orders_unchanged'] == 1
@@ -368,37 +371,34 @@ def test_recapture_without_the_source_directory_keeps_stored_evidence(app, tmp_p
     assert document['evidence_root'] == 'purchase-evidence'
 
 
-def test_text_evidence_keeps_only_purchase_facts_and_images_stay_unchanged(app, tmp_path):
+def test_text_evidence_uses_structured_fields_and_images_stay_unchanged(app, tmp_path):
     root = tmp_path / 'capture'
     (root / 'details').mkdir(parents=True)
-    page = '\n'.join([
+    mixed = '\n'.join([
+        '店铺：示例店 收货人：示例收件人 地址：北京市朝阳区示例路 1 号 电话：13800000000',
+        '下单时间：2026-01-02 收件人：示例收件人 手机：13800000000',
+        '状态：已完成 联系方式：13812345678',
+        '商品：小天才 电话 手表 收货地址：示例市示例路',
         '收 货 人：示例收件人',
         '地    址：示例市示例路 1 号',
-        '手机：13800000000',
-        '联系方式：13800000000',
-        '地址 示例区某路',
         '收货信息',
-        '示例收件人',
         '示例收件人 13812345678',
-        '北京市朝阳区示例路',
         '+86 13800000000',
-        '订单号：100',
-        '商品：小天才 电话 手表',
-        '商品总价 ¥1000',
     ])
     (root / 'details' / 'order.json').write_text(json.dumps({
         'url': 'https://shop.example.test/order/100?PassKey=secret#receiver',
-        'order_number': '100', 'platform': 'jd', 'shop': '示例店',
+        'shop': '示例店 收货人：示例收件人 地址：北京市朝阳区示例路',
         'address': '示例市示例路 1 号', 'receiver': '示例收件人', 'mobile': '13800000000',
-        'products': [{'title': '小天才 电话 手表', 'sku': '900', 'quantity': '1', 'unit_price': '1000.00'}],
+        'products': [{'title': '小天才 电话 手表 收件人：示例收件人', 'sku': '900'}],
         'symbols': [{'text': '收货人 示例收件人 13800000000'}],
-        'text': page,
+        'text': mixed, 'innerText': mixed,
     }, ensure_ascii=False), encoding='utf-8')
-    (root / 'details' / 'page.txt').write_text(page, encoding='utf-8')
+    (root / 'details' / 'page.txt').write_text(mixed, encoding='utf-8')
     (root / 'details' / 'shot.png').write_bytes(b'\x89PNG-synthetic')
     (root / 'details' / 'bad.json').write_text('{not json', encoding='utf-8')
     (root / 'details' / 'page.mhtml').write_text('收货人：示例收件人\n地址：示例市', encoding='utf-8')
     data = paid()
+    data['items'][0]['name'] = '小天才 电话 手表'
     data['source_orders'][0]['evidence_files'] = [
         'details/order.json', 'details/page.txt', 'details/shot.png', 'details/bad.json', 'details/page.mhtml']
     result = ingest(app, data, root=str(root))
@@ -409,15 +409,25 @@ def test_text_evidence_keeps_only_purchase_facts_and_images_stay_unchanged(app, 
     assert not (stored / 'bad.json').exists()
     assert not (stored / 'page.mhtml').exists()
     assert (stored / 'shot.png').read_bytes() == b'\x89PNG-synthetic'
+    secrets = ('PassKey', '示例收件人', '13800000000', '13812345678', '朝阳', '示例路',
+               '收货地址', 'address', 'receiver', 'mobile', 'symbols', 'innerText')
     for name in ('order.json', 'page.txt'):
         blob = (stored / name).read_text(encoding='utf-8')
-        for secret in ('PassKey', '示例收件人', '13800000000', '13812345678', '朝阳', '示例区',
-                       'address', 'receiver', 'mobile', 'symbols'):
-            assert secret not in blob
-        assert '小天才 电话 手表' in blob and '100' in blob
+        for secret in secrets:
+            assert secret not in blob, name
+        assert '小天才 电话 手表' in blob and '"order_number": "100"' in blob
     copied = json.loads((stored / 'order.json').read_text(encoding='utf-8'))
-    assert copied['source_url'] == 'https://shop.example.test/order/100'
+    assert copied['shop'] == '示例店'
     assert copied['items'][0]['name'] == '小天才 电话 手表'
+    assert 'source_url' not in copied and 'text' not in copied
+    archive = backup(app.config['DATA_DIR'], tmp_path / 'backup.zip')
+    import zipfile
+    with zipfile.ZipFile(archive) as packed:
+        backed = '\n'.join(packed.read(name).decode('utf-8', 'replace')
+                           for name in packed.namelist() if name.startswith('purchase-evidence/'))
+    for secret in secrets:
+        assert secret not in backed
+    assert '小天才 电话 手表' in backed
     with app.app_context():
         document = json.loads(app.db().execute('SELECT document FROM purchase_orders').fetchone()[0])
     reasons = {row['file']: row['reason'] for row in document['evidence_skipped']}

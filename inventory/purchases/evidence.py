@@ -2,8 +2,6 @@
 from pathlib import Path
 import json
 import os
-import re
-from urllib.parse import urlsplit, urlunsplit
 
 from inventory.errors import DomainError
 
@@ -11,31 +9,12 @@ EVIDENCE_DIR = 'purchase-evidence'
 PRIVACY_SKIP = '跳过（隐私）'
 _IMAGE_SUFFIXES = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.avif'}
 _TEXT_SUFFIXES = {'.txt', '.md'}
-_SCALAR_KEYS = {
-    'platform': 'platform', 'platform_name': 'platform',
-    'order_number': 'order_number', 'ordernumber': 'order_number',
-    'shop': 'shop', 'shop_name': 'shop', 'merchant': 'shop', 'merchant_label': 'shop',
-    'ordered_at': 'ordered_at', 'placed_at': 'ordered_at',
-    'paid_at': 'paid_at', 'completed_at': 'completed_at', 'finished_at': 'completed_at',
-    'status': 'status', 'order_status': 'status',
-}
-_URL_KEYS = {'url', 'detail_url', 'source_url', 'href'}
-_ITEM_LISTS = {'products', 'items', 'lines'}
-_PAYMENT_OBJECTS = {'payment', 'money', 'amounts'}
+_ORDER_KEYS = ('platform', 'platform_name', 'order_number', 'shop', 'ordered_at', 'paid_at', 'status')
 _AMOUNT_KEYS = {
     'goods_total', 'fees', 'discount_total', 'stored_value_payment', 'cash_remainder',
     'order_payment_total', 'page_total', 'page_total_label', 'page_reduction', 'currency',
-    'status', 'formula',
+    'status', 'formula', 'cash_method',
 }
-_MONEY_LABEL = re.compile(r'^(商品总价|订单金额|优惠券|优惠|促销立减|实付款|实付|运费|E卡|京东E卡|礼品卡|礼品卡和领货码|现金)$')
-_ORDER_LINE = re.compile(r'订单(?:号|编号)\s*[:：]?\s*([A-Za-z0-9_-]+)')
-_SHOP_LINE = re.compile(r'店铺\s*[:：]\s*(\S.{0,149})')
-_TIME_LINE = re.compile(r'(下单时间|付款时间|完成时间|成交时间)\s*[:：]\s*(\S.{0,39})')
-_STATUS_LINE = re.compile(r'(?:订单)?状态\s*[:：]\s*(\S.{0,39})')
-_ITEM_LINE = re.compile(r'(?:商品名称|商品)\s*[:：]\s*(\S.{0,299})')
-_MONEY_LINE = re.compile(r'(商品总价|订单金额|优惠券|优惠|实付款|实付|E卡|礼品卡)\s*[:：]?\s*[¥￥]?\s*(\d+(?:\.\d+)?)')
-_MARKER_LINE = re.compile(r'^(赠品|退款|已退款|退款成功)$')
-_URL_LINE = re.compile(r'https?://\S+')
 
 
 def _relative(value):
@@ -63,15 +42,6 @@ def _files(document, kind):
     return found
 
 
-def _public_url(value):
-    if not isinstance(value, str):
-        return None
-    parts = urlsplit(value.strip())
-    if parts.scheme not in ('http', 'https') or not parts.netloc:
-        return None
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
-
-
 def _clip(value, limit):
     if isinstance(value, bool) or value is None:
         return None
@@ -85,151 +55,103 @@ def _clip(value, limit):
     return value[:limit]
 
 
-def _product(row):
-    if not isinstance(row, dict):
-        return None
-    item = {}
-    name = _clip(row.get('name') or row.get('title'), 300)
-    sku = _clip(row.get('sku') or row.get('商品编号'), 150)
-    variant = _clip(row.get('variant') or row.get('selected_variant') or row.get('spec'), 300)
-    quantity = row.get('quantity')
-    if name:
-        item['name'] = name
-    if sku:
-        item['sku'] = sku
-    if variant:
-        item['variant'] = variant
-    if isinstance(quantity, (str, int)) and not isinstance(quantity, bool) and str(quantity).strip():
-        item['quantity'] = str(quantity).strip()[:40]
-    unit_price = _clip(row.get('unit_price') if row.get('unit_price') is not None else row.get('price'), 40)
-    amount = _clip(row.get('amount'), 40)
-    if unit_price:
-        item['unit_price'] = unit_price
-    if amount:
-        item['amount'] = amount
-    return item or None
+def _remember(bucket, value):
+    clipped = _clip(value, 80)
+    if clipped and clipped not in bucket:
+        bucket.append(clipped)
 
 
-def _amounts(row):
-    if not isinstance(row, dict):
-        return None
-    kept = {}
-    for key, value in row.items():
-        if key in _AMOUNT_KEYS:
-            clipped = _clip(value, 80)
-            if clipped:
-                kept[key] = clipped
-        elif key == 'rows' and isinstance(value, list):
-            rows = []
-            for entry in value:
-                if not isinstance(entry, dict):
-                    continue
-                label = re.sub(r'\s+', '', _clip(entry.get('label'), 40) or '')
-                amount = _clip(entry.get('amount') if entry.get('amount') is not None else entry.get('value'), 40)
-                if label and amount and _MONEY_LABEL.match(label):
-                    rows.append({'label': label, 'amount': amount})
-            if rows:
-                kept['rows'] = rows
-    return kept or None
-
-
-def _merge_text(fields, text):
-    extracted = derive_from_text(text)
-    for key, value in extracted.items():
-        if key == 'kind':
-            continue
-        if key == 'items':
-            fields.setdefault('items', [])
-            known = {row.get('name') for row in fields['items']}
-            for row in value:
-                if row.get('name') not in known:
-                    fields['items'].append(row)
-            continue
-        if key == 'amounts':
-            target = fields.setdefault('amounts', {})
-            for name, amount in value.items():
-                target.setdefault(name, amount)
-            continue
-        fields.setdefault(key, value)
-
-
-def derive_from_text(text):
-    """Pull labeled purchase facts out of page text. Unlabeled lines are discarded."""
+def derive_from_records(orders, lines):
+    """Project stored order and line fields. Page text is not an input."""
     fields = {'kind': 'purchase-evidence'}
-    items, amounts, markers = [], {}, []
-    times = {'下单时间': 'ordered_at', '付款时间': 'paid_at', '完成时间': 'completed_at', '成交时间': 'completed_at'}
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        if match := _ORDER_LINE.search(line):
-            fields.setdefault('order_number', match.group(1))
-        elif match := _SHOP_LINE.search(line):
-            fields.setdefault('shop', match.group(1).strip())
-        elif match := _TIME_LINE.search(line):
-            fields.setdefault(times[match.group(1)], match.group(2).strip())
-        elif match := _STATUS_LINE.search(line):
-            fields.setdefault('status', match.group(1).strip())
-        elif match := _ITEM_LINE.search(line):
-            items.append({'name': match.group(1).strip()})
-        elif match := _MONEY_LINE.search(line):
-            amounts.setdefault(match.group(1), match.group(2))
-        elif _MARKER_LINE.match(line):
-            markers.append(line)
-        elif match := _URL_LINE.search(line):
-            url = _public_url(match.group(0).rstrip(').,，。'))
-            if url:
-                fields.setdefault('source_url', url)
-    if items:
-        fields['items'] = items
+    amounts, markers = {}, []
+    for order in orders:
+        for key in _ORDER_KEYS:
+            clipped = _clip(order.get(key), 300)
+            if clipped:
+                fields.setdefault(key, clipped)
+        for source in (order.get('money'), order.get('payment')):
+            if not isinstance(source, dict):
+                continue
+            for key, value in source.items():
+                if key in _AMOUNT_KEYS:
+                    clipped = _clip(value, 80)
+                    if clipped:
+                        amounts.setdefault(key, clipped)
+        excluded = order.get('excluded')
+        if isinstance(excluded, dict):
+            _remember(markers, excluded.get('kind'))
+    items = []
+    for line in lines:
+        item = {}
+        name = _clip(line.get('name'), 300)
+        sku = _clip(line.get('sku'), 150)
+        variant = _clip(line.get('selected_variant'), 300)
+        quantity = line.get('quantity') if isinstance(line.get('quantity'), dict) else {}
+        ordered = quantity.get('ordered')
+        if name:
+            item['name'] = name
+        if sku:
+            item['sku'] = sku
+        if variant:
+            item['variant'] = variant
+        if isinstance(ordered, (str, int)) and not isinstance(ordered, bool) and str(ordered).strip():
+            item['quantity'] = str(ordered).strip()[:40]
+        acquisition = line.get('acquisition')
+        if isinstance(acquisition, dict) and acquisition.get('kind') not in (None, 'purchase'):
+            _remember(markers, acquisition.get('kind'))
+        if item:
+            items.append(item)
     if amounts:
         fields['amounts'] = amounts
+    if items:
+        fields['items'] = items
     if markers:
         fields['markers'] = markers
     return fields
 
 
-def derive_document(value):
-    """Keep only purchase facts. Page text, addresses and unknown keys are not copied."""
-    fields = {'kind': 'purchase-evidence'}
-    if isinstance(value, list):
-        items = [item for row in value if (item := _product(row))]
-        if items:
-            fields['items'] = items
-        return fields
-    if not isinstance(value, dict):
-        return fields
-    for key, child in value.items():
-        name = key.lower() if isinstance(key, str) else ''
-        if name in _SCALAR_KEYS:
-            clipped = _clip(child, 300)
-            if clipped:
-                fields.setdefault(_SCALAR_KEYS[name], clipped)
-        elif name in _URL_KEYS:
-            url = _public_url(child)
-            if url:
-                fields.setdefault('source_url', url)
-        elif name in _ITEM_LISTS and isinstance(child, list):
-            items = [item for row in child if (item := _product(row))]
-            if items:
-                fields.setdefault('items', []).extend(items)
-        elif name in _PAYMENT_OBJECTS:
-            amounts = _amounts(child)
-            if amounts:
-                fields.setdefault('amounts', {}).update(amounts)
-        elif name in ('gift', 'is_gift', 'refund', 'refunded') and child:
-            fields.setdefault('markers', []).append(name)
-        elif name in ('text', 'innertext') and isinstance(child, str):
-            _merge_text(fields, child)
-        elif name == 'acquisition' and isinstance(child, dict):
-            kind = _clip(child.get('kind'), 80)
-            if kind:
-                fields.setdefault('markers', []).append(kind)
-    return fields
+def _records_for(bundle, relative):
+    """Orders and lines whose normalized fields may be written for this evidence path."""
+    orders_by_id = {row['id']: row for row in bundle['orders']}
+    lines_by_order = {}
+    for line in bundle['lines']:
+        lines_by_order.setdefault(line.get('source_order_id'), []).append(line)
+    orders, lines = [], []
+    seen_orders, seen_lines = set(), set()
+
+    def add_line(line):
+        if line['id'] in seen_lines:
+            return
+        seen_lines.add(line['id'])
+        lines.append(line)
+
+    def add_order(order, *, with_lines):
+        if order['id'] not in seen_orders:
+            seen_orders.add(order['id'])
+            orders.append(order)
+        if with_lines:
+            for line in lines_by_order.get(order['id'], []):
+                add_line(line)
+
+    for order in bundle['orders']:
+        if relative in _files(order, 'orders'):
+            add_order(order, with_lines=True)
+    for line in bundle['lines']:
+        if relative in _files(line, 'lines'):
+            parent = orders_by_id.get(line.get('source_order_id'))
+            if parent is not None:
+                add_order(parent, with_lines=False)
+            add_line(line)
+    return orders, lines
 
 
-def project_evidence(source):
-    """Return derived bytes, or a privacy-skip reason when the file cannot be projected."""
+def project_evidence(source, orders, lines):
+    """Return derived bytes, or a privacy-skip reason when the file cannot be projected.
+
+    JSON and text are recognized only so invalid files can be skipped. Their contents,
+    including innerText, are discarded. The stored document comes from normalized records.
+    """
     suffix = source.suffix.lower()
     if suffix in _IMAGE_SUFFIXES:
         return source.read_bytes(), None
@@ -240,16 +162,15 @@ def project_evidence(source):
             return None, PRIVACY_SKIP
         if not isinstance(parsed, (dict, list)):
             return None, PRIVACY_SKIP
-        body = json.dumps(derive_document(parsed), ensure_ascii=False, sort_keys=True).encode('utf-8')
-        return body, None
-    if suffix in _TEXT_SUFFIXES:
+    elif suffix in _TEXT_SUFFIXES:
         try:
-            text = source.read_text(encoding='utf-8')
+            source.read_text(encoding='utf-8')
         except UnicodeDecodeError:
             return None, PRIVACY_SKIP
-        body = json.dumps(derive_from_text(text), ensure_ascii=False, sort_keys=True).encode('utf-8')
-        return body, None
-    return None, PRIVACY_SKIP
+    else:
+        return None, PRIVACY_SKIP
+    body = json.dumps(derive_from_records(orders, lines), ensure_ascii=False, sort_keys=True).encode('utf-8')
+    return body, None
 
 
 def _inside(data_dir, path):
@@ -342,7 +263,7 @@ def relocate_bundle(data_dir, evidence_root, bundle, *, copy):
                 stored = f'{EVIDENCE_DIR}/{relative}'
                 source_ok = source.is_file() and source.is_relative_to(root)
                 if source_ok:
-                    payload, reason = project_evidence(source)
+                    payload, reason = project_evidence(source, *_records_for(bundle, relative))
                     if reason:
                         hidden.append(relative)
                         privacy.append(relative)
