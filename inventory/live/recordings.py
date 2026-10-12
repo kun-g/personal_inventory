@@ -188,7 +188,8 @@ class StoreAssembly(Command):
         if row['status'] == 'deleted':
             raise DomainError('invalid_state', '这段录像已经删除')
         if row['status'] == 'ready' and row['video_relpath']:
-            return public(ctx.conn, row)
+            _queue_backfill(ctx, recording_id)
+            return public(ctx.conn, _get(ctx.conn, recording_id))
         segments = _segment_rows(ctx.conn, recording_id)
         ordered = sorted(segments, key=lambda segment: segment['sequence'])
         received = [segment['sequence'] for segment in ordered]
@@ -210,11 +211,15 @@ class StoreAssembly(Command):
                    SET status='concat_failed', video_relpath=NULL, duration_seconds=NULL, error=?, updated_at=?
                    WHERE id=?''',
                 ((message or '拼接失败')[:500], stamp, recording_id))
-        return public(ctx.conn, _get(ctx.conn, recording_id))
+        fresh = _get(ctx.conn, recording_id)
+        if fresh['status'] == 'ready':
+            _queue_backfill(ctx, recording_id)
+            fresh = _get(ctx.conn, recording_id)
+        return public(ctx.conn, fresh)
 
 
 class LinkBatch(Command):
-    fields = frozenset({'batch_id'})
+    fields = frozenset({'batch_id', 'captures'})
     kind = 'live.recording.link_batch'
     required_operation = False
     receipted = False
@@ -237,6 +242,9 @@ class LinkBatch(Command):
         ctx.conn.execute(
             'UPDATE live_recordings SET batch_id=?, updated_at=? WHERE id=?',
             (batch_id, now(), recording_id))
+        if 'captures' in self.payload:
+            _replace_captures(ctx, recording_id, self.payload.get('captures'), batch_id)
+        _queue_backfill(ctx, recording_id)
         return public(ctx.conn, _get(ctx.conn, recording_id))
 
 
@@ -259,7 +267,7 @@ class PurgeRecordings(Command):
                  AND status IN ('ready', 'concat_failed', 'awaiting_segments', 'abandoned')''')
         for row in rows:
             due = _parse_time(row['purge_after'])
-            if due is None or clock is None or due > clock:
+            if due is None or clock is None or due > clock or _backfill_busy(ctx.conn, row['id']):
                 continue
             segments = _segment_rows(ctx.conn, row['id'])
             paths = [segment['stored_name'] for segment in segments]
@@ -289,7 +297,7 @@ class ConfirmPurge(Command):
             if row is None or row['status'] not in ('ready', 'concat_failed', 'awaiting_segments', 'abandoned'):
                 continue
             due = _parse_time(row['purge_after'])
-            if row['reviewed_at'] is None or due is None or clock is None or due > clock:
+            if row['reviewed_at'] is None or due is None or clock is None or due > clock or _backfill_busy(ctx.conn, recording_id):
                 continue
             ctx.conn.execute('DELETE FROM live_recording_segments WHERE recording_id=?', (recording_id,))
             ctx.conn.execute(
@@ -299,6 +307,33 @@ class ConfirmPurge(Command):
                 (now(), recording_id))
             confirmed.append(recording_id)
         return {'confirmed': confirmed}
+
+
+class RetryBackfill(Command):
+    """Queue a failed recording-backfill job again. A job that is not failed stays as it is."""
+
+    fields = frozenset()
+    kind = 'live.recording.backfill_retry'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        recording_id = identifier(self.target)
+        row = _get(ctx.conn, recording_id)
+        if row['status'] == 'deleted':
+            raise DomainError('invalid_state', '这段录像已经删除')
+        job = ctx.conn.execute('SELECT status FROM live_backfill_jobs WHERE id=?', (recording_id,)).fetchone()
+        if job is None:
+            raise DomainError('not_found', '还没有录像整理任务')
+        if job['status'] != 'failed':
+            return public(ctx.conn, row)
+        ctx.conn.execute(
+            '''UPDATE live_backfill_jobs
+               SET status='queued', attempts=0, retry_at=NULL, error=NULL, progress=0, updated_at=?
+               WHERE id=? AND status='failed' ''',
+            (now(), recording_id))
+        ctx._notify('backfill')
+        return operations.Result(public(ctx.conn, _get(ctx.conn, recording_id)), status=202)
 
 
 def public(conn, row):
@@ -323,6 +358,7 @@ def public(conn, row):
         'batch_id': row['batch_id'],
         'video_ready': row['status'] == 'ready' and bool(row['video_relpath']),
         'error': row['error'] or '',
+        'backfill': _backfill_view(conn, row['id']),
     }
 
 
@@ -368,12 +404,13 @@ def discard_files(data_dir, removed):
 
 
 def _abandon_stale(conn):
-    """Give up on a recording that is still open and has had no segment for a day."""
+    """Give up when a recording or a paused upload has had no segment for a day."""
     clock = _parse_time(now())
     if clock is None:
         return
     limit = timedelta(hours=ABANDON_HOURS)
-    rows = conn.execute("SELECT * FROM live_recordings WHERE status='recording'")
+    rows = conn.execute(
+        "SELECT * FROM live_recordings WHERE status IN ('recording', 'awaiting_segments')")
     for row in rows:
         latest = conn.execute(
             'SELECT MAX(received_at) AS received_at FROM live_recording_segments WHERE recording_id=?',
@@ -388,22 +425,22 @@ def _abandon_stale(conn):
             conn.execute(
                 '''UPDATE live_recordings
                    SET status='abandoned', ended_at=?, error=?, updated_at=?
-                   WHERE id=? AND status='recording' ''',
-                (stamp, message, stamp, row['id']))
+                   WHERE id=? AND status=?''',
+                (stamp, message, stamp, row['id'], row['status']))
         else:
             purge_after = (clock + timedelta(days=RETENTION_DAYS)).isoformat()
             conn.execute(
                 '''UPDATE live_recordings
                    SET status='abandoned', ended_at=?, error=?, reviewed_at=?, purge_after=?, updated_at=?
-                   WHERE id=? AND status='recording' ''',
-                (stamp, message, stamp, purge_after, stamp, row['id']))
+                   WHERE id=? AND status=?''',
+                (stamp, message, stamp, purge_after, stamp, row['id'], row['status']))
 
 
 def _mark_reviewed(conn):
     marked = 0
     rows = conn.execute(
-        '''SELECT id, batch_id FROM live_recordings
-           WHERE batch_id IS NOT NULL AND reviewed_at IS NULL AND status != 'deleted' ''')
+        '''SELECT * FROM live_recordings
+           WHERE batch_id IS NOT NULL AND status != 'deleted' ''')
     for row in rows:
         batch = conn.execute(
             'SELECT status, candidates, updated_at FROM batches WHERE id=?', (row['batch_id'],)).fetchone()
@@ -413,19 +450,187 @@ def _mark_reviewed(conn):
             candidates = json.loads(batch['candidates'] or '[]')
         except json.JSONDecodeError:
             continue
-        if not isinstance(candidates, list) or not candidates:
+        if not isinstance(candidates, list):
             continue
-        if not all(isinstance(candidate, dict) and candidate.get('saved') is True for candidate in candidates):
+        if any(not isinstance(candidate, dict) or candidate.get('saved') is not True for candidate in candidates):
             continue
-        reviewed = _parse_time(batch['updated_at'])
+        decision, anchor = _retention_decision(conn, row, batch['updated_at'])
+        if decision == 'keep':
+            continue
+        if decision == 'clear':
+            if row['reviewed_at'] is None and not row['purge_after']:
+                continue
+            conn.execute(
+                'UPDATE live_recordings SET reviewed_at=NULL, purge_after=NULL, updated_at=? WHERE id=?',
+                (now(), row['id']))
+            marked += 1
+            continue
+        reviewed = _parse_time(anchor)
         if reviewed is None:
             continue
         purge_after = (reviewed + timedelta(days=RETENTION_DAYS)).isoformat()
+        if row['reviewed_at'] == anchor and row['purge_after'] == purge_after:
+            continue
         conn.execute(
             'UPDATE live_recordings SET reviewed_at=?, purge_after=?, updated_at=? WHERE id=?',
-            (batch['updated_at'], purge_after, now(), row['id']))
+            (anchor, purge_after, now(), row['id']))
         marked += 1
     return marked
+
+
+def _queue_backfill(ctx, recording_id):
+    """Insert one queued job once the video and the live batch both exist."""
+    row = _get(ctx.conn, recording_id)
+    if row['status'] != 'ready' or not row['video_relpath'] or not row['batch_id']:
+        return
+    existing = ctx.conn.execute('SELECT id FROM live_backfill_jobs WHERE id=?', (recording_id,)).fetchone()
+    if existing is not None:
+        return
+    stamp = now()
+    ctx.conn.execute(
+        '''INSERT INTO live_backfill_jobs(id,status,attempts,progress,found_count,result,created_at,updated_at)
+           VALUES(?,?,0,0,0,'{}',?,?)''',
+        (recording_id, 'queued', stamp, stamp))
+    ctx._notify('backfill')
+
+
+def _replace_captures(ctx, recording_id, captures, batch_id):
+    if not isinstance(captures, list) or len(captures) > 20:
+        raise DomainError('invalid', '抓拍时间无效')
+    batch = ctx.conn.execute('SELECT photos FROM batches WHERE id=?', (batch_id,)).fetchone()
+    photos = set(json.loads(batch['photos'])) if batch else set()
+    ctx.conn.execute('DELETE FROM live_captures WHERE recording_id=?', (recording_id,))
+    seen = set()
+    for item in captures:
+        if not isinstance(item, dict):
+            raise DomainError('invalid', '抓拍时间无效')
+        photo = item.get('photo_id')
+        offset = item.get('offset_seconds')
+        index = item.get('item_index')
+        label = item.get('label') or ''
+        if not isinstance(photo, str) or photo not in photos or photo in seen:
+            raise DomainError('invalid', '抓拍照片不属于这次批次')
+        if isinstance(offset, bool) or not isinstance(offset, (int, float)) or not 0 <= float(offset) <= 24 * 60 * 60:
+            raise DomainError('invalid', '抓拍时间无效')
+        if type(index) is not int or not 1 <= index <= 999:
+            raise DomainError('invalid', '抓拍序号无效')
+        if not isinstance(label, str) or len(label) > 150:
+            raise DomainError('invalid', '抓拍名称无效')
+        seen.add(photo)
+        ctx.conn.execute(
+            '''INSERT INTO live_captures(recording_id,photo_id,offset_seconds,item_index,label)
+               VALUES(?,?,?,?,?)''',
+            (recording_id, photo, float(offset), index, label))
+
+
+def _backfill_view(conn, recording_id):
+    from inventory.models.errors import public_failure
+    row = conn.execute('SELECT * FROM live_backfill_jobs WHERE id=?', (recording_id,)).fetchone()
+    if row is None:
+        return {'status': '', 'status_label': '', 'found': 0, 'batch_ids': [], 'error': ''}
+    shown = public_failure(dict(row))
+    try:
+        payload = json.loads(row['result'] or '{}')
+    except json.JSONDecodeError:
+        payload = {}
+    batch_ids = payload.get('batch_ids') if isinstance(payload, dict) else []
+    if not isinstance(batch_ids, list):
+        batch_ids = []
+    error = shown.get('error') or ''
+    labels = {'queued': '排队', 'retrying': '排队', 'running': '处理中', 'ready': '完成', 'failed': '失败'}
+    return {
+        'status': row['status'],
+        'status_label': labels.get(row['status'], row['status']),
+        'found': row['found_count'] or 0,
+        'batch_ids': [item for item in batch_ids if isinstance(item, str)],
+        'error': error if isinstance(error, str) else '',
+    }
+
+
+def _batch_fully_saved(conn, batch_id):
+    batch = conn.execute('SELECT status, candidates FROM batches WHERE id=?', (batch_id,)).fetchone()
+    if batch is None or batch['status'] != 'ready':
+        return False
+    try:
+        candidates = json.loads(batch['candidates'] or '[]')
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(candidates, list):
+        return False
+    if not candidates:
+        return True
+    return all(isinstance(candidate, dict) and candidate.get('saved') is True for candidate in candidates)
+
+
+def _batch_review_time(conn, batch_id):
+    if not _batch_fully_saved(conn, batch_id):
+        return None
+    batch = conn.execute('SELECT updated_at FROM batches WHERE id=?', (batch_id,)).fetchone()
+    parsed = _parse_time(batch['updated_at']) if batch else None
+    if parsed is None:
+        return None
+    return parsed, batch['updated_at']
+
+
+def _backfill_busy(conn, recording_id):
+    job = conn.execute('SELECT status FROM live_backfill_jobs WHERE id=?', (recording_id,)).fetchone()
+    return job is not None and job['status'] in ('queued', 'running', 'retrying')
+
+
+def _retention_decision(conn, recording, live_stamp):
+    """('set', stamp), ('clear', None), or ('keep', None).
+
+    A recording still in progress keeps a deadline that was already written.
+    Waiting for another segment does not erase it; after a day with no segment
+    the recording is abandoned and that deadline can delete it. A backfill
+    that is running again does not start a new clock. A failure keeps the
+    first deadline already written. Success replaces it with the later review
+    time. An empty ready batch counts as reviewed.
+    """
+    live_time = _parse_time(live_stamp)
+    if live_time is None:
+        return 'keep', None
+    if recording['status'] in ('recording', 'awaiting_segments'):
+        return 'keep', None
+    if recording['status'] != 'ready' or not recording['video_relpath']:
+        if recording['reviewed_at']:
+            return 'keep', None
+        return 'set', live_stamp
+    job = conn.execute(
+        'SELECT status, result, updated_at FROM live_backfill_jobs WHERE id=?',
+        (recording['id'],)).fetchone()
+    if job is None:
+        return 'set', live_stamp
+    if job['status'] in ('queued', 'running', 'retrying'):
+        return 'keep', None
+    if job['status'] == 'failed':
+        if recording['reviewed_at']:
+            return 'keep', None
+        moments = [(live_time, live_stamp)]
+        failed = _parse_time(job['updated_at'])
+        if failed is not None:
+            moments.append((failed, job['updated_at']))
+        return 'set', max(moments)[1]
+    if job['status'] != 'ready':
+        return 'keep', None
+    try:
+        payload = json.loads(job['result'] or '{}')
+    except json.JSONDecodeError:
+        return 'keep', None
+    batch_ids = payload.get('batch_ids') if isinstance(payload, dict) else None
+    if not isinstance(batch_ids, list):
+        return 'keep', None
+    moments = [(live_time, live_stamp)]
+    for batch_id in batch_ids:
+        reviewed = _batch_review_time(conn, batch_id)
+        if reviewed is None:
+            return 'clear', None
+        moments.append(reviewed)
+    if not batch_ids:
+        finished = _parse_time(job['updated_at'])
+        if finished is not None:
+            moments.append((finished, job['updated_at']))
+    return 'set', max(moments)[1]
 
 
 def _find(conn, recording_id):

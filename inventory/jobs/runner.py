@@ -22,6 +22,8 @@ TABLES = {
     'batch': ('batches', 'id', {'status', 'attempts', 'retry_at', 'error', 'version', 'updated_at', 'progress', 'candidates'}),
     'feedback': ('batch_feedback', 'id', {'status', 'result', 'error', 'updated_at'}),
     'showcase': ('showcase_jobs', 'photo_id', {'status', 'attempts', 'started_at', 'error', 'result'}),
+    'backfill': ('live_backfill_jobs', 'id', {
+        'status', 'attempts', 'retry_at', 'error', 'progress', 'found_count', 'result', 'started_at', 'updated_at'}),
 }
 
 
@@ -89,7 +91,7 @@ class Runner:
         self.log_error = log_error
         self.clock = clock or (lambda: time.time())
         self.kinds = {}
-        self.events = {lane: threading.Event() for lane in ('preview', 'model', 'showcase')}
+        self.events = {lane: threading.Event() for lane in ('preview', 'model', 'showcase', 'backfill')}
         self._claim_sequence = 0
         self._last_claim = {}
         self._claim_lock = threading.Lock()
@@ -119,7 +121,7 @@ class Runner:
 
     def _get(self, conn, kind, identifier):
         table, key, _ = TABLES[kind.name]
-        # inventory-sql: allow-dynamic photo_jobs,recognition_jobs,batches,batch_feedback,showcase_jobs -- fixed TABLES identifiers
+        # inventory-sql: allow-dynamic photo_jobs,recognition_jobs,batches,batch_feedback,showcase_jobs,live_backfill_jobs -- fixed TABLES identifiers
         row = conn.execute(f'SELECT * FROM {table} WHERE {key}=?', (identifier,)).fetchone()
         return dict(row) if row else None
 
@@ -128,7 +130,7 @@ class Runner:
         if not values.keys() <= allowed:
             raise ValueError('job update outside registered columns')
         columns = ','.join(f'{column}=?' for column in values)
-        # inventory-sql: allow-dynamic photo_jobs,recognition_jobs,batches,batch_feedback,showcase_jobs -- TABLES and validated column whitelist
+        # inventory-sql: allow-dynamic photo_jobs,recognition_jobs,batches,batch_feedback,showcase_jobs,live_backfill_jobs -- TABLES and validated column whitelist
         conn.execute(f'UPDATE {table} SET {columns} WHERE {key}=?', (*values.values(), identifier))
 
     def _pending(self, conn, kind):
@@ -138,8 +140,8 @@ class Runner:
         if 'retry_at' in fields:
             condition += " OR (status='retrying' AND retry_at<=?)"
             params = (self.clock(),)
-        order = 'created_at,rowid' if kind.name in ('batch', 'feedback') else 'rowid'
-        # inventory-sql: allow-dynamic photo_jobs,recognition_jobs,batches,batch_feedback,showcase_jobs -- fixed TABLES identifiers and internal query fragments
+        order = 'created_at,rowid' if kind.name in ('batch', 'feedback', 'backfill') else 'rowid'
+        # inventory-sql: allow-dynamic photo_jobs,recognition_jobs,batches,batch_feedback,showcase_jobs,live_backfill_jobs -- fixed TABLES identifiers and internal query fragments
         rows = conn.execute(f'SELECT * FROM {table} WHERE {condition} ORDER BY {order}', params).fetchall()
         return next((dict(row) for row in rows if self.previews_ready(conn, kind, row)), None)
 
@@ -151,12 +153,12 @@ class Runner:
         if not startup:
             condition += ' AND (started_at IS NULL OR started_at<=?)'
             params = (self.clock() - kind.lease_seconds,)
-        # inventory-sql: allow-dynamic photo_jobs,recognition_jobs,batches,batch_feedback,showcase_jobs -- fixed TABLES identifiers and internal lease predicate
+        # inventory-sql: allow-dynamic photo_jobs,recognition_jobs,batches,batch_feedback,showcase_jobs,live_backfill_jobs -- fixed TABLES identifiers and internal lease predicate
         rows = conn.execute(f'SELECT * FROM {table} WHERE {condition}', params).fetchall()
         if rows:
             with immediate(conn):
                 # Recheck after taking the write lock; a concurrent completion wins.
-                # inventory-sql: allow-dynamic photo_jobs,recognition_jobs,batches,batch_feedback,showcase_jobs -- fixed TABLES identifiers and internal lease predicate
+                # inventory-sql: allow-dynamic photo_jobs,recognition_jobs,batches,batch_feedback,showcase_jobs,live_backfill_jobs -- fixed TABLES identifiers and internal lease predicate
                 for row in conn.execute(f'SELECT * FROM {table} WHERE {condition}', params).fetchall():
                     values = {'status': 'queued'}
                     if 'started_at' in fields:
@@ -250,7 +252,7 @@ class Runner:
                 failure = JobResult(
                     values={'error': encode_failure(exc, feedback=spec.name == 'feedback')})
                 failure.status = 'retrying' if delay is not None else 'failed'
-                if spec.name == 'batch':
+                if 'retry_at' in TABLES[spec.name][2]:
                     failure.values['retry_at'] = self.clock() + delay if delay is not None else None
                 self._finish(conn, spec, job, failure)
         finally:
@@ -292,11 +294,18 @@ class Runner:
             status = stored_status(row)
             if status == 'queued' and not self.previews_ready(conn, spec, row):
                 status = 'waiting'
-            total = len(json.loads(row['photos'])) if kind == 'batch' else 1
-            completed = row.get('progress', int(status == 'ready'))
+            if kind == 'batch':
+                total = len(json.loads(row['photos']))
+                completed = row.get('progress', 0)
+            elif kind == 'backfill':
+                total = 4
+                completed = total if status == 'ready' else int(row.get('progress') or 0)
+            else:
+                total = 1
+                completed = row.get('progress', int(status == 'ready'))
             refs = {'preview': '/photos/{id}', 'recognition': '/api/items/{item_id}/recognition',
                     'batch': '/api/batches/{id}', 'feedback': '/api/batches/{batch_id}',
-                    'showcase': '/photos/{photo_id}'}
+                    'showcase': '/photos/{photo_id}', 'backfill': '/api/live/recordings/{id}'}
             result_ref = refs[kind].format(**row)
             if kind == 'showcase' and row['status'] == 'ready':
                 result_ref = '/photos/' + row['photo_id'][:64] + '.showcase.jpg'

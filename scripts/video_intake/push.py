@@ -18,83 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from inventory.live.intake import MAX_BATCH_PHOTOS, match_location, notes, spoken_quantity  # noqa: E402
 from inventory_mcp import InventoryClient, PhotoSource, configuration  # noqa: E402
-
-MAX_BATCH_PHOTOS = 20
-CARRY_WORDS = ('随身', '在用')
-
-
-def fmt(t):
-    return f'{int(t // 60):02d}:{t % 60:04.1f}'
-
-
-def match_location(said, locations):
-    by_code = {l['code']: l for l in locations}
-    if any(w in said for w in CARRY_WORDS) and 'CARRY' in by_code:
-        return by_code['CARRY'], '随身 / 在用'
-    if said:
-        for l in locations:
-            if l['code'] in ('UNLOCATED', 'CARRY'):
-                continue
-            if l['name'] in said or said in l['name'] or l['code'].lower() in said.lower():
-                return l, l['name']
-    return by_code['UNLOCATED'], None
-
-
-def spoken_quantity(c):
-    """Quantity per the #5 decisions: unstated means one unit (exact 1); stated exact/estimate goes in the field,
-    vague counts stay unknown."""
-    q, precision = c.get('quantity'), c.get('precision')
-    if not (c.get('narration_facts') or {}).get('quantity'):
-        return 1.0, 'exact'
-    if precision not in ('exact', 'estimate'):
-        return None, 'unknown'
-    try:
-        q = float(q)
-    except (TypeError, ValueError):
-        return None, 'unknown'
-    return (q, precision) if q > 0 else (None, 'unknown')
-
-
-def notes(video_name, seg, c, said_location, matched):
-    lines = []
-    for x in seg['narration']:
-        lines.append(f"讲解 [{fmt(x['start'])}–{fmt(x['end'])}]：「{x['text']}」")
-    if not seg['narration']:
-        lines.append('讲解：这段没有讲解，只根据画面识别。')
-    facts = c.get('narration_facts') or {}
-    quantity, precision = spoken_quantity(c)
-    labels = {'model': '型号', 'use': '用途', 'origin': '来历',
-              'condition': '状态（来自讲解，未写入状态字段）', 'other': '其他'}
-    for k, label in labels.items():
-        if facts.get(k):
-            lines.append(f'讲解提供的{label}：{facts[k]}')
-    if facts.get('quantity'):
-        written = {'exact': f'已写入数量 {quantity:g}（精确）', 'estimate': f'已写入数量 {quantity:g}（估计）'}.get(precision, '说法不是具体数，数量保持未知')
-        lines.append(f"讲解提供的数量：{facts['quantity']}，{written}，来自讲解。")
-    else:
-        lines.append(f"讲解没提数量，按一段一个实物单元记为精确 1 {c.get('unit') or '件'}。")
-    src = c.get('field_sources') or {}
-    from_narration = [f for f in ('name', 'model', 'category') if src.get(f) in ('narration', 'both')]
-    if from_narration:
-        lines.append('字段参考了讲解：' + '、'.join({'name': '名称', 'model': '型号', 'category': '分类'}[f] for f in from_narration))
-    if c.get('evidence'):
-        lines.append('证据：' + c['evidence'])
-    if c.get('uncertainty'):
-        lines.append('不确定：' + c['uncertainty'])
-    if c.get('reshoot'):
-        lines.append('补拍建议：' + c['reshoot'])
-    if c.get('duplicate_hint'):
-        lines.append('可能已在库存：' + c['duplicate_hint'] + '（未合并，请核对）')
-    if c.get('segment_issue') not in (None, '', 'ok'):
-        lines.append(f"切分提示：{c['segment_issue']} {c.get('segment_issue_note', '')}".strip())
-    if said_location and not matched:
-        lines.append(f'讲解位置「{said_location}」没有匹配到已有位置，暂放「未定位」。')
-    if c.get('cover') is not None:
-        lines.append(f"封面 {fmt(c['cover'])} 由视觉模型在清晰帧里按主体完整、居中、正面朝向打分选出。")
-    lines.append(f"来源：视频 {video_name} 片段 {seg['id']}（{fmt(seg['start'])}–{fmt(seg['end'])}），"
-                 f"截图 {'、'.join(fmt(t) for t in c['frame_times'])}；置信度 {c.get('confidence', '')}；#5 视频入库验证。")
-    return '\n'.join(lines)[:5000]
 
 
 def main():

@@ -407,9 +407,39 @@ const LiveRecorder = (() => {
    return session && session.pending || 1;
   }
  }
- async function linkBatch(batchId) {
+ function currentId() {
+  return session && session.id || '';
+ }
+ function currentStartedAt() {
+  return session && session.startedAt || '';
+ }
+ function captureOffset(startedAt, atMs) {
+  const start = Date.parse(startedAt);
+  if (!Number.isFinite(start) || !Number.isFinite(atMs)) return null;
+  return Math.max(0, Math.round((atMs - start) / 10) / 100);
+ }
+ function captureRecords(photos, recordingId) {
+  if (!Array.isArray(photos) || !recordingId) return [];
+  return photos.filter(photo => photo && photo.id && photo.liveRecording === recordingId && typeof photo.liveOffset === 'number' && photo.liveOffset >= 0).map(photo => ({
+   photo_id: photo.id,
+   offset_seconds: photo.liveOffset,
+   item_index: Number.isInteger(photo.liveItem) && photo.liveItem > 0 ? photo.liveItem : 1,
+   label: typeof photo.liveLabel === 'string' ? photo.liveLabel : '',
+  }));
+ }
+ function backfillStatus(backfill) {
+  const status = backfill && backfill.status || '';
+  if (status === 'queued' || status === 'retrying') return '录像整理排队中';
+  if (status === 'running') return '录像整理处理中';
+  if (status === 'ready') return '录像整理完成，补出 ' + (Number(backfill.found) || 0) + ' 件';
+  if (status === 'failed') return backfill.error ? '录像整理失败：' + backfill.error : '录像整理失败';
+  return '';
+ }
+ async function linkBatch(batchId, captures) {
   if (!batchId || !session || !session.id) return null;
-  try { return await api('/api/live/recordings/' + session.id + '/batch', {method: 'POST', body: {batch_id: batchId}, background: true}); }
+  const body = {batch_id: batchId};
+  if (Array.isArray(captures) && captures.length) body.captures = captures;
+  try { return await api('/api/live/recordings/' + session.id + '/batch', {method: 'POST', body, background: true}); }
   catch (error) { if (session) session.detail = error.message; emit(); return null; }
  }
  function resume() {
@@ -435,6 +465,7 @@ const LiveRecorder = (() => {
   SLICE_MODE, SLICE_MS, BITS_PER_SECOND, MAX_SEGMENT_BYTES, END_TIMEOUT_MS, configuredMode, configuredSliceMs,
   recordStatus, takeSequence, resumePlan, segmentTooLarge, handoff, pendingSessions, chunkPlan, pickMime, missingSequences,
   bindStatus, start, pause, finish, linkBatch, resume, pendingCount,
+  currentId, currentStartedAt, captureOffset, captureRecords, backfillStatus,
  };
 })();
 if (typeof module !== 'undefined') module.exports = LiveRecorder;

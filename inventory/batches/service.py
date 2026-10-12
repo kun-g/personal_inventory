@@ -279,6 +279,62 @@ class ManualBatch(Command):
         return public(conn, get(conn, bid))
 
 
+class SeedCandidates(Command):
+    """Create one ready review batch from prepared candidates, without queueing recognition."""
+
+    fields = frozenset({'id', 'photos', 'location_id', 'note', 'candidates'})
+    kind = 'batch.seed'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        conn, payload = ctx.conn, self.payload
+        try:
+            bid = str(uuid.UUID(payload.get('id', '')))
+        except (ValueError, TypeError, AttributeError):
+            raise DomainError('invalid', '批次编号无效') from None
+        photos, loc = payload.get('photos'), payload.get('location_id')
+        note = payload.get('note') or ''
+        incoming = payload.get('candidates')
+        if not isinstance(photos, list) or not 1 <= len(photos) <= BATCH_PHOTO_LIMIT or len(set(photos)) != len(photos):
+            raise DomainError('invalid', f'每批选择 1–{BATCH_PHOTO_LIMIT} 张不同照片')
+        if not isinstance(note, str) or len(note) > NOTE_LIMIT:
+            raise DomainError('invalid', '整批说明需为文本，最多 1000 字')
+        if not isinstance(incoming, list) or not incoming:
+            raise DomainError('invalid', '请提供要核对的候选')
+        if not conn.execute('SELECT 1 FROM locations WHERE id=?', (loc,)).fetchone():
+            raise DomainError('invalid', '请先选择存放位置')
+        for photo in photos:
+            validate_photo_id(photo, message='照片尚未保存')
+            if not ctx.photo_exists(photo):
+                raise DomainError('invalid', '照片尚未保存')
+            ctx.require_user_photo(photo)
+        existing = conn.execute('SELECT * FROM batches WHERE id=?', (bid,)).fetchone()
+        if existing is not None:
+            return public(conn, existing)
+        rows = []
+        seen = set()
+        for raw in incoming:
+            if not isinstance(raw, dict):
+                raise DomainError('invalid', '候选无效')
+            try:
+                cid = str(uuid.UUID(raw.get('id', '')))
+            except (ValueError, TypeError, AttributeError):
+                raise DomainError('invalid', '候选编号无效') from None
+            if cid in seen:
+                raise DomainError('invalid', '候选编号重复')
+            seen.add(cid)
+            prepared = {**raw, 'id': cid, 'identity': 'pending', 'condition': 'untested'}
+            fields = validate_candidate(ctx, prepared, photos)
+            rows.append({**fields, 'photos': json.loads(fields['photos']), 'id': cid,
+                         'selected': False, 'saved': False, 'identity': 'pending'})
+        conn.execute(
+            '''INSERT INTO batches(id,photos,location_id,status,progress,candidates,created_at,updated_at,note,photo_notes)
+               VALUES(?,?,?,?,?,?,?,?,?,?)''',
+            (bid, json.dumps(photos), loc, 'ready', len(photos), json.dumps(rows), now(), now(), note, '{}'))
+        return public(conn, get(conn, bid))
+
+
 class GiveFeedback(Command):
     fields = frozenset(('version', 'candidate_ids', 'opinion'))
     kind = 'batch.feedback'

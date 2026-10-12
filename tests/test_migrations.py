@@ -18,9 +18,10 @@ from inventory.migrations import runner
 from inventory.migrations.schema import compare_baseline
 from manage import backup, import_from_directory, restore
 
-CURRENT_MIGRATIONS = ['0001_baseline.sql', '0002_live_recordings.sql']
+CURRENT_MIGRATIONS = ['0001_baseline.sql', '0002_live_recordings.sql', '0003_live_backfill.sql']
 LATER_OBJECTS = {
     'live_recordings', 'live_recording_segments', 'live_recordings_batch', 'live_recordings_purge',
+    'live_backfill_jobs', 'live_captures',
 }
 
 # Captured from origin/main 1961c7e's unmodified create_app, before this refactor.
@@ -95,6 +96,7 @@ def test_baseline_matches_pre_refactor_schema_and_preserves_all_rows(old_store, 
     assert after[2] == len(CURRENT_MIGRATIONS)
     assert_previous_rows(before, after)
     assert after[1]['live_recordings'] == [] and after[1]['live_recording_segments'] == []
+    assert after[1]['live_backfill_jobs'] == [] and after[1]['live_captures'] == []
     assert state(Path(result['backup'])) == before
     assert Path(result['backup']).stat().st_mode & 0o777 == 0o600
     fresh = tmp_path / 'fresh.sqlite3'

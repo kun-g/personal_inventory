@@ -14,5 +14,9 @@
   "unknown": "云端模型未完成有效识别，请重试或手动填写。",
   "preview": "原照片已保存，但预览生成失败。请先重试生成预览或补选照片，再识别。",
   "timeout": "云端识别连接失败或超时，请检查网络和 INVENTORY_ANTHROPIC_BASE_URL 后重试。",
-  "book_invalid_output": "照片识别返回的属性格式无效，请重新识别或手动核对"
+  "book_invalid_output": "照片识别返回的属性格式无效，请重新识别或手动核对",
+  "local_timeout": "本机转写或读取录像超时，可以重试。",
+  "whisper_missing": "本机没有 uv，无法在独立环境里转写讲解。安装 uv 后可以重试。",
+  "whisper_failed": "讲解转写没有完成，可以重试。",
+  "frame_failed": "读取录像画面失败，可以重试。"
 }

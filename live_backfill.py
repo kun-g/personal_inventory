@@ -1,0 +1,142 @@
+"""Background job: after a live recording is ready, propose the items the stills missed."""
+import json
+import uuid
+from pathlib import Path
+
+from inventory.batches.service import SeedCandidates
+from inventory.context import Context
+from inventory.errors import DomainError
+from inventory.jobs import JobKind, JobResult, Retry
+from inventory.live.intake import MAX_BATCH_PHOTOS, organize, plan_rows
+from inventory.operations import apply
+
+NOTE = '录像补充：这次边拍边录漏掉或未能确认的物品，请核对。'
+
+
+def install(app):
+    def process(job):
+        return _process(app, job)
+
+    app.jobs.register(JobKind(
+        'backfill', 'backfill', process,
+        retry=Retry(max_attempts=3, delays=(5, 15)), priority=30, lease_seconds=900))
+
+
+def _process(app, job):
+    conn = app.db()
+    try:
+        result = _publish(app, conn, job)
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    if conn.in_transaction:
+        conn.commit()
+    return result
+
+
+def _publish(app, conn, job):
+    recording_id = job['id']
+    recording = conn.execute('SELECT * FROM live_recordings WHERE id=?', (recording_id,)).fetchone()
+    if recording is None or recording['status'] == 'deleted' or not recording['video_relpath']:
+        raise DomainError('invalid', '这段录像还不能整理')
+    analyzer = app.config.get('BACKFILL_ANALYZE') or _organize
+    analyzed = analyzer(app, job)
+    if not isinstance(analyzed, dict):
+        raise DomainError('invalid', '整理结果无效')
+    captures = [dict(row) for row in conn.execute(
+        '''SELECT photo_id, offset_seconds, item_index, label FROM live_captures
+           WHERE recording_id=? ORDER BY offset_seconds, item_index''',
+        (recording_id,))]
+    locations = [dict(row) for row in conn.execute(
+        'SELECT id, code, name FROM locations WHERE archived=0 ORDER BY name')]
+    rows = plan_rows(analyzed.get('segments') or [], analyzed.get('candidates') or [],
+                     captures, locations, video_name='边拍边录')
+    prepared = [_with_photos(app, conn, row) for row in rows]
+    if conn.in_transaction:
+        conn.commit()
+    if prepared:
+        app.jobs.notify('preview')
+    batch_ids = []
+    ctx = Context(conn, actor='worker', data_dir=app.config['DATA_DIR'],
+                  photo_exists=app.photo_exists, require_user_photo=app.require_user_photo, jobs=app.jobs)
+    for index, group in enumerate(_groups(prepared)):
+        batch_id = str(uuid.uuid5(uuid.UUID(recording_id), f'live-backfill:{index}'))
+        photos = []
+        candidates = []
+        for row in group:
+            for photo in row['photos']:
+                if photo not in photos:
+                    photos.append(photo)
+            candidates.append({
+                'id': str(uuid.uuid5(uuid.UUID(batch_id), 'candidate:' + row['segment'])),
+                'name': row['name'], 'model': row['model'], 'category': row['category'],
+                'unit': row['unit'], 'notes': row['notes'], 'location_id': row['location_id'],
+                'quantity': row['quantity'], 'precision': row['precision'], 'photos': row['photos'],
+                'identity': 'pending', 'condition': 'untested',
+            })
+        apply(ctx, SeedCandidates({
+            'id': batch_id, 'photos': photos, 'location_id': group[0]['location_id'],
+            'note': NOTE, 'candidates': candidates,
+        }))
+        batch_ids.append(batch_id)
+    return JobResult(values={
+        'found_count': len(prepared), 'progress': 4,
+        'result': json.dumps({'batch_ids': batch_ids}, ensure_ascii=False),
+    })
+
+
+def _with_photos(app, conn, row):
+    from photo_processing import save_original
+    blobs = [blob for blob in row.get('frame_bytes') or [] if isinstance(blob, (bytes, bytearray))]
+    if not blobs:
+        for path in row.get('frame_files') or []:
+            file = Path(path)
+            if file.is_file():
+                blobs.append(file.read_bytes())
+            if len(blobs) == 3:
+                break
+    blobs = blobs[:3]
+    if not blobs:
+        raise DomainError('invalid', '整理结果缺少截图')
+    folder = Path(app.config['DATA_DIR']) / 'photos'
+    photos = []
+    for blob in blobs:
+        photo_id = save_original(folder, conn, blob)
+        if photo_id not in photos:
+            photos.append(photo_id)
+    return {**row, 'photos': photos}
+
+
+def _groups(rows):
+    groups, current, count = [], [], 0
+    for row in rows:
+        needed = len(row['photos'])
+        if current and count + needed > MAX_BATCH_PHOTOS:
+            groups.append(current)
+            current, count = [], 0
+        current.append(row)
+        count += needed
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _organize(app, job):
+    from inventory.models.anthropic import AnthropicVisionModel
+    recording = app.db().execute('SELECT * FROM live_recordings WHERE id=?', (job['id'],)).fetchone()
+    root = (Path(app.config['DATA_DIR']) / 'live-recordings').resolve()
+    video = (root / recording['video_relpath']).resolve()
+    if root not in video.parents or not video.is_file():
+        raise DomainError('invalid', '找不到这段录像')
+    out = root / recording['id'] / 'intake'
+    model = AnthropicVisionModel(timeout=180)
+
+    def complete(content, system, max_tokens):
+        return model.complete_content(content, system=system or '', max_tokens=max_tokens)
+
+    existing = [dict(row) for row in app.db().execute(
+        "SELECT name, model, category FROM items WHERE condition!='disposed'")]
+    taxonomy = Path(__file__).resolve().parent / 'taxonomy.json'
+    return organize(video, out, complete=complete, existing=existing,
+                    taxonomy=taxonomy if taxonomy.is_file() else None)

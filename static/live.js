@@ -122,6 +122,12 @@ async function rememberLiveStill(hint, shot) {
   photo.liveGroup = String(itemId);
   photo.liveLabel = label;
   photo.liveNote = note;
+  photo.liveItem = Number(itemId) || liveItemSeq;
+  if (typeof LiveRecorder !== 'undefined' && LiveRecorder.currentId) photo.liveRecording = LiveRecorder.currentId();
+  if (typeof LiveRecorder !== 'undefined' && LiveRecorder.captureOffset) {
+   const offset = LiveRecorder.captureOffset(LiveRecorder.currentStartedAt(), Date.now());
+   if (offset != null) photo.liveOffset = offset;
+  }
   liveDraftKey(photo);
   let saved = false;
   await enqueueLiveDraft(async () => {
@@ -397,6 +403,38 @@ $('live-location').onchange = async () => {
  try { await enqueueLiveDraft(() => stageLivePhotos(livePhotos(), locationId)); }
  catch (error) { $('live-status').textContent = error.message; }
 };
+let liveBackfillTimer = 0;
+async function pollLiveBackfill(recordingId) {
+ clearTimeout(liveBackfillTimer);
+ const node = $('live-backfill');
+ const retry = $('live-backfill-retry');
+ if (!node || !recordingId || typeof LiveRecorder === 'undefined') return;
+ try {
+  const recording = await api('/api/live/recordings/' + recordingId);
+  const backfill = recording.backfill || {};
+  node.textContent = LiveRecorder.backfillStatus(backfill);
+  if (retry) {
+   const failed = backfill.status === 'failed';
+   retry.classList.toggle('hidden', !failed);
+   retry.disabled = false;
+   retry.onclick = async () => {
+    retry.disabled = true;
+    try {
+     await api('/api/live/recordings/' + recordingId + '/backfill', {method: 'POST', body: {}});
+     pollLiveBackfill(recordingId);
+    } catch (error) {
+     node.textContent = error.message;
+     retry.disabled = false;
+    }
+   };
+  }
+  if (backfill.status === 'queued' || backfill.status === 'running' || backfill.status === 'retrying') {
+   liveBackfillTimer = setTimeout(() => pollLiveBackfill(recordingId), 3000);
+  }
+ } catch (error) {
+  node.textContent = error.message;
+ }
+}
 $('live-finish').onclick = async () => {
  const button = $('live-finish');
  button.disabled = true;
@@ -406,7 +444,10 @@ $('live-finish').onclick = async () => {
  try {
   if (typeof LiveRecorder !== 'undefined') await LiveRecorder.finish();
   await finishLiveBatch({locationId: $('live-location').value});
-  if (!$('view-batch').classList.contains('hidden') && typeof LiveRecorder !== 'undefined') await LiveRecorder.linkBatch(batchId);
+  if (!$('view-batch').classList.contains('hidden') && typeof LiveRecorder !== 'undefined') {
+   await LiveRecorder.linkBatch(batchId, LiveRecorder.captureRecords(livePhotos(), LiveRecorder.currentId()));
+   pollLiveBackfill(LiveRecorder.currentId());
+  }
   if ($('view-batch').classList.contains('hidden')) $('live-status').textContent = $('batch-upload-status').textContent;
  } catch (error) {
   $('live-status').textContent = error.message;
