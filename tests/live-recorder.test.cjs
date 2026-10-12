@@ -601,6 +601,71 @@ test('a missing sequence keeps an oversized slice that is still on this phone', 
  assert.equal(restored.some(state => state && state.oversizedExports && state.oversizedExports.length === 1), true);
 });
 
+test('a later recording can still export an oversized slice from the previous one', async () => {
+ const indexedDB = memoryIndexedDb();
+ const ids = ['16161616-1616-4616-8616-161616161616', '17171717-1717-4717-8717-171717171717'];
+ let nextId = 0;
+ const timers = heldTimers();
+ const live = loadRecorder(indexedDB, {
+  location: {search: '?liveSlice=B'},
+  setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+  uid() { return ids[nextId++]; },
+  async api(requestPath) {
+   if (String(requestPath).endsWith('/end')) return {status: 'awaiting_segments', missing: [1]};
+   return {status: 'recording'};
+  },
+ });
+ const seen = [];
+ live.bindStatus(state => seen.push(state));
+ await live.start({}, {silent: true});
+ FakeRecorder.last.ondataavailable({data: new Blob([Uint8Array.from([1, 2, 3, 4])])});
+ await flush();
+ FakeRecorder.last.ondataavailable({data: new Blob([new Uint8Array(live.MAX_SEGMENT_BYTES + 4)])});
+ await flush();
+ await live.armFinish();
+ await flush();
+ await live.start({}, {silent: true});
+ await flush();
+ assert.equal(live.currentId(), ids[1]);
+ assert.equal(indexedDB.stores.meta.get('active').id, ids[1]);
+ const listed = await live.listHeldOversized();
+ assert.equal(listed.length, 1);
+ assert.equal(listed[0].sessionId, ids[0]);
+ assert.equal(listed[0].files[0].bytes > live.MAX_SEGMENT_BYTES, true);
+ const bytes = new Uint8Array(await listed[0].files[0].blob.arrayBuffer());
+ assert.ok(bytes.byteLength > live.MAX_SEGMENT_BYTES);
+ assert.match(live.recordStatus(seen.at(-1)), /导出或丢弃/);
+ assert.equal([...indexedDB.stores.segments.keys()].some(key => String(key).startsWith(ids[0])), true);
+ await live.releaseOversized(ids[0]);
+ assert.equal((await live.listHeldOversized()).length, 0);
+ assert.equal([...indexedDB.stores.meta.keys()].some(key => String(key).startsWith('oversized:')), false);
+ const more = ['18181818-1818-4818-8818-181818181818', '19191919-1919-4919-8919-191919191919'];
+ let moreId = 0;
+ const again = loadRecorder(indexedDB, {
+  location: {search: '?liveSlice=B'},
+  setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+  uid() { return more[moreId++]; },
+  async api(requestPath) {
+   if (String(requestPath).endsWith('/end')) return {status: 'awaiting_segments', missing: [1]};
+   return {status: 'recording'};
+  },
+ });
+ await again.start({}, {silent: true});
+ FakeRecorder.last.ondataavailable({data: new Blob([Uint8Array.from([1, 2, 3, 4])])});
+ await flush();
+ FakeRecorder.last.ondataavailable({data: new Blob([new Uint8Array(again.MAX_SEGMENT_BYTES + 2)])});
+ await flush();
+ await again.armFinish();
+ await flush();
+ await again.start({}, {silent: true});
+ await flush();
+ const held = await again.listHeldOversized();
+ assert.equal(held.length, 1);
+ await again.discardOversized(held[0].sessionId);
+ assert.equal((await again.listHeldOversized()).length, 0);
+ assert.equal([...indexedDB.stores.segments.keys()].some(key => String(key).includes('18181818')), false);
+});
+
 test('a closed upload stops even when a batch link is still pending', async () => {
  const source = fs.readFileSync(path.join(__dirname, '../inventory/live/recordings.py'), 'utf8');
  assert.ok(source.includes(recorder.CLOSED_RECORDING));

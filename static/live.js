@@ -306,6 +306,62 @@ async function sampleLiveFrame() {
  if (!liveFinishNotice && liveFrameCurrent(token)) scheduleLiveSample();
 }
 
+function downloadOversized(files) {
+ let saved = false;
+ for (const file of files || []) {
+  if (!file || !file.blob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') continue;
+  const url = URL.createObjectURL(file.blob);
+  const link = document.createElement('a');
+  link.href = url;
+  const extension = String(file.type || '').includes('mp4') ? 'mp4' : 'webm';
+  link.download = 'live-segment-' + file.sequence + '.' + extension;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  saved = true;
+ }
+ return saved;
+}
+function offerHeldOversized(groups) {
+ if (typeof document === 'undefined' || typeof document.getElementById !== 'function' || typeof document.createElement !== 'function') return;
+ let box = document.getElementById('live-held-oversized');
+ const files = [];
+ for (const group of groups || []) {
+  for (const file of group && group.files || []) files.push(Object.assign({sessionId: group.sessionId}, file));
+ }
+ if (!files.length) {
+  if (box) box.remove();
+  return;
+ }
+ if (!box) {
+  box = document.createElement('div');
+  box.id = 'live-held-oversized';
+  const status = $('live-record-status');
+  if (status && status.parentNode) status.parentNode.insertBefore(box, status.nextSibling);
+  else if (document.body) document.body.appendChild(box);
+ }
+ box.replaceChildren();
+ const ids = [...new Set(files.map(file => file.sessionId).filter(Boolean))];
+ const exportButton = document.createElement('button');
+ exportButton.type = 'button';
+ exportButton.className = 'secondary';
+ exportButton.id = 'live-export-held';
+ exportButton.textContent = '导出较早的超限片段';
+ exportButton.onclick = () => {
+  if (!downloadOversized(files)) return;
+  for (const id of ids) void LiveRecorder.releaseOversized(id);
+ };
+ const discardButton = document.createElement('button');
+ discardButton.type = 'button';
+ discardButton.className = 'secondary';
+ discardButton.id = 'live-discard-held';
+ discardButton.textContent = '丢弃较早的超限片段';
+ discardButton.onclick = () => {
+  for (const id of ids) void LiveRecorder.discardOversized(id);
+ };
+ box.append(exportButton, discardButton);
+}
 function offerOversizedExports(files) {
  if (typeof document === 'undefined' || typeof document.getElementById !== 'function' || typeof document.createElement !== 'function') return;
  let button = document.getElementById('live-export-oversized');
@@ -324,18 +380,7 @@ function offerOversizedExports(files) {
  }
  if (button.classList) button.classList.remove('hidden');
   button.onclick = () => {
-  for (const file of files) {
-   if (!file || !file.blob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') continue;
-   const url = URL.createObjectURL(file.blob);
-   const link = document.createElement('a');
-   link.href = url;
-   const extension = String(file.type || '').includes('mp4') ? 'mp4' : 'webm';
-   link.download = 'live-segment-' + file.sequence + '.' + extension;
-   document.body.appendChild(link);
-   link.click();
-   link.remove();
-   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
+  if (!downloadOversized(files)) return;
   if (typeof LiveRecorder.releaseOversized === 'function') void LiveRecorder.releaseOversized();
  };
 }
@@ -344,7 +389,10 @@ function renderRecordStatus(state) {
  const text = LiveRecorder.recordStatus(state || {});
  const node = $('live-record-status');
  if (node) node.textContent = text;
- offerOversizedExports(state && state.oversizedExports);
+ const held = state && state.heldOversized || [];
+ const currentHeld = !!(state && held.some(group => group.sessionId === state.id));
+ offerOversizedExports(currentHeld ? [] : state && state.oversizedExports);
+ offerHeldOversized(held);
  const backfill = $('live-backfill');
  if (backfill && state && state.ending && (state.pending || 0) > 0) backfill.textContent = text;
  if (state && state.ended && state.id && !(state.pending > 0)) pollLiveBackfill(state.id);
