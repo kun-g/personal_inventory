@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -37,6 +38,53 @@ def jpeg():
     raw = io.BytesIO()
     Image.new('RGB', (80, 60), (40, 90, 70)).save(raw, 'JPEG')
     return raw.getvalue()
+
+
+def exercise_slice_modes(app, port):
+    """Chrome's fake camera records webm. Cover timeslice concat and stop/start concat."""
+    with sync_playwright() as pw:
+        for mode in ('A', 'B'):
+            browser = pw.chromium.launch(
+                executable_path=os.environ.get('CHROME_PATH', CHROME), headless=True,
+                args=['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'])
+            page = browser.new_context(viewport={'width': 390, 'height': 844}, permissions=['camera']).new_page()
+            errors = []
+            page.on('pageerror', lambda error, bucket=errors: bucket.append(str(error)))
+            page.goto(f'http://127.0.0.1:{port}/?view=live&liveSample=8000&liveSlice={mode}&liveSliceMs=600')
+            page.locator('#password').fill('live-test')
+            page.locator('#login-form button').click()
+            expect(page.locator('#view-live')).to_be_visible()
+            page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+            expect(page.locator('#live-record-status')).to_contain_text('录制', timeout=8000)
+            deadline = time.monotonic() + 20
+            ready = None
+            while time.monotonic() < deadline:
+                ready = page.evaluate('''async mode => {
+                  const id = window.__liveRecordingId;
+                  if (!id) return null;
+                  const response = await fetch('/api/live/recordings/' + id, {headers: {'X-Inventory-Client': 'web'}});
+                  if (!response.ok) return null;
+                  const body = await response.json();
+                  return body.received && body.received.length >= 2 && body.slice_mode === mode ? body : null;
+                }''', mode)
+                if ready:
+                    break
+                page.wait_for_timeout(400)
+            else:
+                raise AssertionError(mode + ' ' + page.locator('#live-record-status').inner_text() + ' ' + str(errors))
+            pending = page.evaluate('() => LiveRecorder.finish()')
+            assert pending == 0, page.locator('#live-record-status').inner_text()
+            recording_id = page.evaluate('window.__liveRecordingId')
+            with app.app_context():
+                row = app.db().execute('SELECT status, slice_mode FROM live_recordings WHERE id=?', (recording_id,)).fetchone()
+            assert row['slice_mode'] == mode
+            if mode == 'A':
+                assert row['status'] == 'ready', row['status']
+            else:
+                assert row['status'] in ('ready', 'concat_failed')
+            assert page.evaluate('() => LiveRecorder.pendingCount()') == 0
+            assert errors == [], errors
+            browser.close()
 
 
 with tempfile.TemporaryDirectory() as temp:
@@ -76,6 +124,7 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#login-form button').click()
         expect(page.locator('#view-live')).to_be_visible()
         page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+        expect(page.locator('#live-record-status')).to_contain_text('录制', timeout=8000)
         expect(page.locator('#live-overlay')).to_contain_text('读写器 ✓')
         expect(page.locator('#live-overlay')).to_contain_text('翻过来拍铭牌')
         expect(page.locator('#live-matches')).to_contain_text('读写器')
@@ -232,5 +281,6 @@ with tempfile.TemporaryDirectory() as temp:
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         assert errors == [], errors
         browser.close()
+    exercise_slice_modes(app, server.server_port)
     server.shutdown()
 print('browser_live ok')

@@ -1,0 +1,411 @@
+"""Live recording sessions: segment receipts, assembly bookkeeping and retention."""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from pathlib import Path
+
+from inventory import _operations_impl as operations
+from inventory.commands import Command
+from inventory.errors import DomainError
+from inventory.values import identifier, now
+
+MAX_SEGMENT_BYTES = 10 * 1024 * 1024
+MAX_SEGMENTS = 20000
+RETENTION_DAYS = 30
+SLICE_MODES = ('A', 'B')
+MEDIA_TYPES = {'video/webm': 'webm', 'video/mp4': 'mp4'}
+STATUSES = {
+    'recording': '录制中',
+    'awaiting_segments': '等待补传',
+    'ready': '已上传',
+    'concat_failed': '拼接失败',
+    'deleted': '已删除',
+}
+
+
+def media_family(value):
+    if not isinstance(value, str):
+        return ''
+    base = value.split(';', 1)[0].strip().lower()
+    return base if base in MEDIA_TYPES else ''
+
+
+def sniff_media(data):
+    if data[:4] == b'\x1a\x45\xdf\xa3':
+        return 'video/webm'
+    if len(data) >= 12 and data[4:8] == b'ftyp':
+        return 'video/mp4'
+    return ''
+
+
+class StartRecording(Command):
+    fields = frozenset({'id', 'slice_mode', 'started_at'})
+    kind = 'live.recording.start'
+    required_operation = False
+    receipted = False
+    uuid_target = True
+
+    def _execute(self, ctx):
+        mode = self.payload.get('slice_mode') or 'A'
+        if mode not in SLICE_MODES:
+            raise DomainError('invalid', '切片方式无效')
+        started = _client_time(self.payload.get('started_at')) or now()
+        existing = _find(ctx.conn, self.target)
+        if existing is not None:
+            if existing['slice_mode'] != mode:
+                raise DomainError('invalid_state', '这次录像已经用另一种切片方式开始了')
+            return operations.Result(public(ctx.conn, existing), status=200)
+        stamp = now()
+        ctx.conn.execute(
+            '''INSERT INTO live_recordings(id,status,slice_mode,started_at,error,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?)''',
+            (self.target, 'recording', mode, started, '', stamp, stamp))
+        return operations.Result(public(ctx.conn, _get(ctx.conn, self.target)), status=201)
+
+
+class AcceptSegment(Command):
+    fields = frozenset({'sequence', 'sha256', 'byte_size', 'content_type', 'stored_name'})
+    kind = 'live.recording.segment'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        recording_id = identifier(self.target)
+        sequence = self.payload.get('sequence')
+        digest = self.payload.get('sha256')
+        size = self.payload.get('byte_size')
+        family = media_family(self.payload.get('content_type'))
+        stored_name = self.payload.get('stored_name')
+        if type(sequence) is not int or isinstance(sequence, bool) or not 1 <= sequence <= MAX_SEGMENTS:
+            raise DomainError('invalid', '片段序号无效')
+        if not isinstance(digest, str) or len(digest) != 64 or any(char not in '0123456789abcdef' for char in digest):
+            raise DomainError('invalid', '片段校验无效')
+        if type(size) is not int or isinstance(size, bool) or not 1 <= size <= MAX_SEGMENT_BYTES:
+            raise DomainError('invalid', '片段大小无效')
+        if not family:
+            raise DomainError('invalid', '无法识别视频格式')
+        expected = f'{recording_id}/segments/{sequence:06d}.{MEDIA_TYPES[family]}'
+        if stored_name != expected:
+            raise DomainError('invalid', '片段路径无效')
+        row = _get(ctx.conn, recording_id)
+        if row['status'] in ('ready', 'deleted'):
+            raise DomainError('invalid_state', '这次录像已经结束，不能再接收片段')
+        if row['slice_mode'] == 'B':
+            _require_file_header(ctx, stored_name, family)
+        previous = ctx.conn.execute(
+            'SELECT sha256,content_type FROM live_recording_segments WHERE recording_id=? AND sequence=?',
+            (recording_id, sequence)).fetchone()
+        if previous is not None:
+            if previous['sha256'] != digest:
+                raise DomainError('invalid_state', '这一段的内容和已收到的不同')
+            return public(ctx.conn, row)
+        siblings = ctx.conn.execute(
+            'SELECT content_type FROM live_recording_segments WHERE recording_id=? ORDER BY sequence LIMIT 1',
+            (recording_id,)).fetchone()
+        if siblings is not None and siblings['content_type'] != family:
+            raise DomainError('invalid', '同一段录像的片段格式必须一致')
+        if row['slice_mode'] == 'A' and sequence == 1:
+            _require_file_header(ctx, stored_name, family)
+        _require_hash(ctx, stored_name, digest, size)
+        ctx.conn.execute(
+            '''INSERT INTO live_recording_segments(
+                 recording_id,sequence,byte_size,sha256,content_type,stored_name,received_at)
+               VALUES(?,?,?,?,?,?,?)''',
+            (recording_id, sequence, size, digest, family, stored_name, now()))
+        if row['status'] != 'recording':
+            ctx.conn.execute(
+                "UPDATE live_recordings SET status='recording', error='', updated_at=? WHERE id=?",
+                (now(), recording_id))
+        return public(ctx.conn, _get(ctx.conn, recording_id))
+
+
+class PlanFinish(Command):
+    fields = frozenset({'segment_count'})
+    kind = 'live.recording.plan_finish'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        recording_id = identifier(self.target)
+        count = self.payload.get('segment_count')
+        if type(count) is not int or isinstance(count, bool) or not 1 <= count <= MAX_SEGMENTS:
+            raise DomainError('invalid', '片段数量无效')
+        row = _get(ctx.conn, recording_id)
+        if row['status'] == 'deleted':
+            raise DomainError('invalid_state', '这段录像已经删除')
+        if row['status'] == 'ready' and row['segment_count'] == count:
+            return public(ctx.conn, row)
+        segments = _segment_rows(ctx.conn, recording_id)
+        received = {segment['sequence'] for segment in segments}
+        if any(sequence > count for sequence in received):
+            raise DomainError('invalid', '片段序号超过了结束时声明的数量')
+        ended = now()
+        missing = [sequence for sequence in range(1, count + 1) if sequence not in received]
+        if missing:
+            ctx.conn.execute(
+                '''UPDATE live_recordings
+                   SET status='awaiting_segments', segment_count=?, ended_at=?, error='', updated_at=?
+                   WHERE id=?''',
+                (count, ended, ended, recording_id))
+            return public(ctx.conn, _get(ctx.conn, recording_id))
+        ctx.conn.execute(
+            'UPDATE live_recordings SET segment_count=?, ended_at=?, updated_at=? WHERE id=?',
+            (count, ended, ended, recording_id))
+        fresh = _get(ctx.conn, recording_id)
+        ordered = sorted(segments, key=lambda segment: segment['sequence'])
+        view = public(ctx.conn, fresh)
+        view.update(assemble=True, digest=_digest(ordered), paths=[segment['stored_name'] for segment in ordered],
+                    media_type=ordered[0]['content_type'], started_at=fresh['started_at'], ended_at=ended,
+                    slice_mode=fresh['slice_mode'])
+        return view
+
+
+class StoreAssembly(Command):
+    fields = frozenset({'segment_count', 'digest', 'ok', 'duration_seconds', 'error', 'video_relpath'})
+    kind = 'live.recording.assemble'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        recording_id = identifier(self.target)
+        count = self.payload.get('segment_count')
+        row = _get(ctx.conn, recording_id)
+        if row['status'] == 'deleted':
+            raise DomainError('invalid_state', '这段录像已经删除')
+        segments = _segment_rows(ctx.conn, recording_id)
+        ordered = sorted(segments, key=lambda segment: segment['sequence'])
+        received = [segment['sequence'] for segment in ordered]
+        relative = self.payload.get('video_relpath')
+        path_ok = isinstance(relative, str) and relative.startswith(f'{recording_id}/video.')
+        if received != list(range(1, count + 1)) or _digest(ordered) != self.payload.get('digest'):
+            return {**public(ctx.conn, row), 'stale': True}
+        stamp = now()
+        if self.payload.get('ok') is True and path_ok:
+            ctx.conn.execute(
+                '''UPDATE live_recordings
+                   SET status='ready', video_relpath=?, duration_seconds=?, error='', updated_at=?
+                   WHERE id=?''',
+                (self.payload['video_relpath'], self.payload.get('duration_seconds'), stamp, recording_id))
+        else:
+            message = self.payload.get('error') if isinstance(self.payload.get('error'), str) else ''
+            ctx.conn.execute(
+                '''UPDATE live_recordings
+                   SET status='concat_failed', video_relpath=NULL, duration_seconds=NULL, error=?, updated_at=?
+                   WHERE id=?''',
+                ((message or '拼接失败')[:500], stamp, recording_id))
+        return public(ctx.conn, _get(ctx.conn, recording_id))
+
+
+class LinkBatch(Command):
+    fields = frozenset({'batch_id'})
+    kind = 'live.recording.link_batch'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        recording_id = identifier(self.target)
+        batch_id = self.payload.get('batch_id')
+        try:
+            batch_id = identifier(batch_id)
+        except DomainError:
+            raise DomainError('invalid', '批次编号无效') from None
+        row = _get(ctx.conn, recording_id)
+        if row['status'] == 'deleted':
+            raise DomainError('invalid_state', '这段录像已经删除')
+        batch = ctx.conn.execute('SELECT id FROM batches WHERE id=?', (batch_id,)).fetchone()
+        if batch is None:
+            raise DomainError('not_found', '批次不存在')
+        if row['batch_id'] and row['batch_id'] != batch_id:
+            raise DomainError('invalid_state', '这段录像已经关联了另一个批次')
+        ctx.conn.execute(
+            'UPDATE live_recordings SET batch_id=?, updated_at=? WHERE id=?',
+            (batch_id, now(), recording_id))
+        return public(ctx.conn, _get(ctx.conn, recording_id))
+
+
+class PurgeRecordings(Command):
+    """Start the 30-day clock when a linked batch is fully saved, then delete due files."""
+
+    fields = frozenset()
+    kind = 'live.recording.purge'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        marked = _mark_reviewed(ctx.conn)
+        removed = []
+        clock = _parse_time(now())
+        rows = ctx.conn.execute(
+            '''SELECT * FROM live_recordings
+               WHERE reviewed_at IS NOT NULL AND purge_after IS NOT NULL
+                 AND status IN ('ready', 'concat_failed', 'awaiting_segments')''')
+        for row in rows:
+            due = _parse_time(row['purge_after'])
+            if due is None or clock is None or due > clock:
+                continue
+            segments = _segment_rows(ctx.conn, row['id'])
+            paths = [segment['stored_name'] for segment in segments]
+            if row['video_relpath']:
+                paths.append(row['video_relpath'])
+            ctx.conn.execute('DELETE FROM live_recording_segments WHERE recording_id=?', (row['id'],))
+            ctx.conn.execute(
+                '''UPDATE live_recordings
+                   SET status='deleted', error='', updated_at=?
+                   WHERE id=?''',
+                (now(), row['id']))
+            removed.append({'id': row['id'], 'batch_id': row['batch_id'], 'paths': paths})
+        return {'marked': marked, 'removed': removed}
+
+
+def public(conn, row):
+    received = [segment['sequence'] for segment in _segment_rows(conn, row['id'])]
+    total = row['segment_count']
+    missing = []
+    if isinstance(total, int) and total > 0:
+        have = set(received)
+        missing = [sequence for sequence in range(1, total + 1) if sequence not in have]
+    duration = row['duration_seconds']
+    return {
+        'id': row['id'],
+        'status': row['status'],
+        'status_label': STATUSES.get(row['status'], row['status']),
+        'slice_mode': row['slice_mode'],
+        'segment_count': total,
+        'received': received,
+        'missing': missing,
+        'started_at': row['started_at'],
+        'ended_at': row['ended_at'],
+        'duration_seconds': duration,
+        'batch_id': row['batch_id'],
+        'video_ready': row['status'] == 'ready' and bool(row['video_relpath']),
+        'error': row['error'] or '',
+    }
+
+
+def load(conn, recording_id):
+    return public(conn, _get(conn, identifier(recording_id)))
+
+
+def discard_files(data_dir, removed):
+    """Write a retention log, then delete the files named by a committed purge."""
+    root = Path(data_dir) / 'live-recordings'
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    log_path = root / 'purge.log'
+    stamp = now()
+    lines = []
+    for record in removed:
+        for relative in record.get('paths') or []:
+            path = _contained(data_dir, relative)
+            lines.append(f'{stamp}\t{record.get("id")}\tbatch={record.get("batch_id") or ""}\t{relative}\n')
+            if path.is_file():
+                path.unlink()
+        folder = _contained(data_dir, record.get('id') or '')
+        if folder.is_dir():
+            for child in sorted(folder.rglob('*'), reverse=True):
+                if child.is_file():
+                    child.unlink()
+                elif child.is_dir():
+                    child.rmdir()
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+    if lines:
+        with log_path.open('a', encoding='utf-8') as handle:
+            handle.writelines(lines)
+        log_path.chmod(0o600)
+    return len(lines)
+
+
+def _mark_reviewed(conn):
+    marked = 0
+    rows = conn.execute(
+        '''SELECT id, batch_id FROM live_recordings
+           WHERE batch_id IS NOT NULL AND reviewed_at IS NULL AND status != 'deleted' ''')
+    for row in rows:
+        batch = conn.execute(
+            'SELECT status, candidates, updated_at FROM batches WHERE id=?', (row['batch_id'],)).fetchone()
+        if batch is None or batch['status'] != 'ready':
+            continue
+        try:
+            candidates = json.loads(batch['candidates'] or '[]')
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(candidates, list) or not candidates:
+            continue
+        if not all(isinstance(candidate, dict) and candidate.get('saved') is True for candidate in candidates):
+            continue
+        reviewed = _parse_time(batch['updated_at'])
+        if reviewed is None:
+            continue
+        purge_after = (reviewed + timedelta(days=RETENTION_DAYS)).isoformat()
+        conn.execute(
+            'UPDATE live_recordings SET reviewed_at=?, purge_after=?, updated_at=? WHERE id=?',
+            (batch['updated_at'], purge_after, now(), row['id']))
+        marked += 1
+    return marked
+
+
+def _find(conn, recording_id):
+    return conn.execute('SELECT * FROM live_recordings WHERE id=?', (recording_id,)).fetchone()
+
+
+def _get(conn, recording_id):
+    row = _find(conn, recording_id)
+    if row is None:
+        raise DomainError('not_found', '录像不存在')
+    return row
+
+
+def _segment_rows(conn, recording_id):
+    return list(conn.execute(
+        '''SELECT sequence, sha256, content_type, stored_name, byte_size
+           FROM live_recording_segments WHERE recording_id=? ORDER BY sequence''',
+        (recording_id,)))
+
+
+def _digest(segments):
+    return hashlib.sha256(''.join(segment['sha256'] for segment in segments).encode()).hexdigest()
+
+
+def _client_time(value):
+    parsed = _parse_time(value)
+    if parsed is None:
+        return ''
+    return parsed.isoformat()
+
+
+def _parse_time(value):
+    if not isinstance(value, str) or not value or len(value) > 40:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _require_file_header(ctx, stored_name, family):
+    path = _contained(ctx.data_dir, stored_name)
+    header = path.read_bytes()[:12] if path.is_file() else b''
+    if sniff_media(header) != family:
+        raise DomainError('invalid', '片段不是完整的视频文件')
+
+
+def _require_hash(ctx, stored_name, digest, size):
+    path = _contained(ctx.data_dir, stored_name)
+    if not path.is_file():
+        raise DomainError('invalid', '片段文件没有写入')
+    data = path.read_bytes()
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise DomainError('invalid', '片段内容和校验不一致')
+
+
+def _contained(data_dir, relative):
+    if data_dir is None:
+        raise DomainError('storage_unavailable', '录像目录不可用')
+    root = (Path(data_dir) / 'live-recordings').resolve()
+    path = (root / relative).resolve()
+    if path != root and root not in path.parents:
+        raise DomainError('invalid', '录像路径无效')
+    return path

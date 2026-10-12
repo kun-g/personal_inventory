@@ -1,1 +1,1 @@
-"""Live hinting: one low-resolution frame in, a short prompt out. No inventory writes."""
+"""Live capture hints, plus recording sessions stored under the data directory."""

@@ -917,6 +917,8 @@ def test_existing_batch_schema_migrates_with_empty_notes(app, client, location):
     with app.app_context(),app.db():
         app.db().execute('ALTER TABLE batches DROP COLUMN note')
         app.db().execute('ALTER TABLE batches DROP COLUMN photo_notes')
+        app.db().execute('DROP TABLE live_recording_segments')
+        app.db().execute('DROP TABLE live_recordings')
         app.db().execute('PRAGMA user_version=0')
     data = app.config['DATA_DIR']
     assert_rejected_unchanged(data)

@@ -8,7 +8,7 @@ import pytest
 from inventory import operations
 
 ROOT = Path(__file__).resolve().parents[1]
-DOMAINS = {'items', 'locations', 'batches', 'showcase', 'audits'}
+DOMAINS = {'items', 'locations', 'batches', 'showcase', 'audits', 'live'}
 OWNERS = {
     'photo_jobs': 'photo_processing.py', 'recognition_jobs': 'inventory/recognition/',
     'showcase_jobs': 'inventory/showcase/',
@@ -24,6 +24,7 @@ OWNERS = {
     'batches': 'inventory/batches/', 'batch_feedback': 'inventory/batches/',
     'item_showcases': 'inventory/showcase/', 'showcase_candidates': 'inventory/showcase/',
     'location_audits': 'inventory/audits/', 'location_audit_lines': 'inventory/audits/',
+    'live_recordings': 'inventory/live/', 'live_recording_segments': 'inventory/live/',
     'history': 'inventory/_operations_impl.py', 'location_history': 'inventory/_operations_impl.py',
     'showcase_history': 'inventory/_operations_impl.py', 'operations': 'inventory/_operations_impl.py',
 }
