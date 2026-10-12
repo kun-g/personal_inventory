@@ -40,6 +40,10 @@
             ],
             "title": "Operation Id"
           },
+          "order_source": {
+            "$ref": "#/components/schemas/JsonValue",
+            "default": null
+          },
           "photo_id": {
             "title": "Photo Id",
             "type": "string"

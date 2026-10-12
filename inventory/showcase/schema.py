@@ -10,6 +10,7 @@ class AddCandidate(ReasonRequest):
     kind: Literal['reference', 'generated']
     photo_id: str
     official_source: JsonValue = None
+    order_source: JsonValue = None
     source_url: JsonValue = None
     image_url: JsonValue = None
     source: JsonValue = None

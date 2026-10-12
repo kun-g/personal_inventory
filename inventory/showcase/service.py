@@ -1,5 +1,6 @@
 """Showcase candidates and selection under the common write pipeline."""
 import json
+import re
 from urllib.parse import urlsplit
 
 from inventory import _operations_impl as operations
@@ -22,6 +23,29 @@ def web_url(value):
     return value
 
 
+def reference_source(payload):
+    """Keep declared order artwork distinct from verified official imagery."""
+    order = payload.get('order_source')
+    if order is not None:
+        if (payload.get('official_source') is True or not isinstance(order, dict) or
+                set(order) != {'platform', 'order_number', 'sku'} or order['platform'] != 'jd' or
+                any(not isinstance(order[k], str) or not re.fullmatch(r'[0-9]{1,40}', order[k])
+                    for k in ('order_number', 'sku'))):
+            raise DomainError('invalid', '订单参考图需提供京东订单号和 SKU，不能标为官方来源')
+        source_url, image_url = web_url(payload.get('source_url')), web_url(payload.get('image_url'))
+        if (source_url != f"https://item.jd.com/{order['sku']}.html" or
+                not (urlsplit(image_url).hostname or '').endswith('.360buyimg.com')):
+            raise DomainError('invalid', '订单商品页面或图片来源与京东 SKU 不符')
+        return source_url, image_url, f"京东订单 {order['order_number']} / SKU {order['sku']}"
+    if payload.get('official_source') is not True:
+        raise DomainError('invalid', '请核对官方来源，或提供订单参考图的 order_source')
+    source_url, image_url = web_url(payload.get('source_url')), web_url(payload.get('image_url'))
+    source = text(payload.get('source'), 250)
+    if not source:
+        raise DomainError('invalid', '请填写官方来源名称')
+    return source_url, image_url, source
+
+
 def initialize(conn):
     """Preserve the existing default selection backfill; schema belongs to migrations."""
     with conn:
@@ -42,7 +66,7 @@ def valid_photo(ctx, value):
 
 class AddCandidate(Command):
     uuid_target = True
-    fields = frozenset(('kind', 'photo_id', 'official_source', 'source_url', 'image_url', 'source', 'generation_requested_by_user', 'note', 'reason'))
+    fields = frozenset(('kind', 'photo_id', 'official_source', 'order_source', 'source_url', 'image_url', 'source', 'generation_requested_by_user', 'note', 'reason'))
     kind = 'showcase_candidate'
     replay_status = 201
 
@@ -58,13 +82,10 @@ class AddCandidate(Command):
         if ctx.photo_origin(photo_id) != kind:
             raise DomainError('invalid', '候选来源不符；实拍不能作为候选，请通过专用入口上传对应的参考图或 AI 生成图')
         if kind == 'reference':
-            if payload.get('official_source') is not True:
-                raise DomainError('invalid', '请先核对参考图来自官方，并声明 official_source=true')
-            source_url, image_url = web_url(payload.get('source_url')), web_url(payload.get('image_url'))
-            source = text(payload.get('source'), 250)
-            if not source:
-                raise DomainError('invalid', '请填写官方来源名称')
+            source_url, image_url, source = reference_source(payload)
         else:
+            if payload.get('order_source') is not None:
+                raise DomainError('invalid', '生成图不能标为订单来源')
             if payload.get('generation_requested_by_user') is not True:
                 raise DomainError('invalid', '仅在用户明确要求生成时提交生成图候选')
             source_url, image_url, source = None, None, 'AI 生成'
