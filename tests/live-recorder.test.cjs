@@ -561,6 +561,213 @@ test('finish retries back off and then stop', () => {
  assert.ok(recorder.finishRetryDelay(8) <= 30000);
 });
 
+test('a missing sequence keeps an oversized slice that is still on this phone', async () => {
+ const indexedDB = memoryIndexedDb();
+ const live = loadRecorder(indexedDB, {
+  location: {search: '?liveSlice=B'},
+  setTimeout, clearTimeout,
+  uid() { return '12121212-1212-4212-8212-121212121212'; },
+  async api(requestPath) {
+   if (String(requestPath).endsWith('/end')) return {status: 'awaiting_segments', missing: [1]};
+   return {status: 'recording'};
+  },
+ });
+ const seen = [];
+ live.bindStatus(state => seen.push(state));
+ await live.start({}, {silent: true});
+ FakeRecorder.last.ondataavailable({data: new Blob([Uint8Array.from([1, 2, 3, 4])])});
+ await flush();
+ FakeRecorder.last.ondataavailable({data: new Blob([new Uint8Array(live.MAX_SEGMENT_BYTES + 4)])});
+ await flush();
+ await live.armFinish();
+ await flush();
+ const keys = [...indexedDB.stores.segments.keys()];
+ assert.equal(keys.length, 1);
+ assert.equal(indexedDB.stores.segments.get(keys[0]).oversized, true);
+ const stopped = seen.at(-1);
+ assert.equal(stopped.terminal, true);
+ assert.match(live.recordStatus(stopped), /本机没有的片段/);
+ assert.equal(stopped.oversizedExports.length, 1);
+ const reloaded = loadRecorder(indexedDB, {
+  location: {search: '?liveSlice=B'},
+  setTimeout, clearTimeout,
+  async api() { throw new Error('refresh must not upload the leftover slice'); },
+ });
+ const restored = [];
+ reloaded.bindStatus(state => restored.push(state));
+ await reloaded.resume();
+ await flush();
+ assert.equal([...indexedDB.stores.segments.keys()].length, 1);
+ assert.equal(restored.some(state => state && state.oversizedExports && state.oversizedExports.length === 1), true);
+});
+
+test('a closed upload stops even when a batch link is still pending', async () => {
+ const source = fs.readFileSync(path.join(__dirname, '../inventory/live/recordings.py'), 'utf8');
+ assert.ok(source.includes(recorder.CLOSED_RECORDING));
+ assert.ok(source.includes(recorder.DELETED_RECORDING));
+ const closed = Object.assign(new Error(recorder.CLOSED_RECORDING), {
+  code: 'invalid_state', retry: 'never', status: 409, details: {},
+ });
+ assert.equal(recorder.recordingGone(closed), true);
+ assert.equal(recorder.recordingGone(Object.assign(new Error('这一段的内容和已收到的不同'), {
+  code: 'invalid_state', retry: 'never', status: 409,
+ })), false);
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ const queued = [];
+ const timers = {
+  setTimeout(fn) { queued.push(fn); return queued.length; },
+  clearTimeout(id) { if (id) queued[id - 1] = null; },
+ };
+ const live = loadRecorder(indexedDB, {
+  api(requestPath) {
+   const request = String(requestPath);
+   calls.push(request);
+   if (request.endsWith('/segments')) throw closed;
+   if (request.endsWith('/batch')) throw Object.assign(new Error(recorder.DELETED_RECORDING), {code: 'invalid_state', status: 409});
+   if (request.endsWith('/end')) throw new Error('end should not run');
+   return Promise.resolve({status: 'recording'});
+  },
+  setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+  uid() { return '13131313-1313-4313-8313-131313131313'; },
+ });
+ const seen = [];
+ live.bindStatus(state => seen.push(state));
+ await live.start({});
+ FakeRecorder.last.ondataavailable({data: new Blob([Uint8Array.from([1, 2, 3, 4])])});
+ await flush();
+ const sessionId = live.currentId();
+ await live.notePendingLink(sessionId, 'batch-closed');
+ await live.rememberCapture({
+  sessionId, draftKey: 'd', offset: 1, itemIndex: 1, label: '杯子', photoId: 'p', batchId: 'batch-closed',
+ });
+ await live.armFinish();
+ await flush();
+ const posts = () => calls.filter(request => request.endsWith('/segments')).length;
+ const posted = posts();
+ assert.ok(posted >= 1);
+ assert.equal(calls.some(request => request.endsWith('/end')), false);
+ assert.equal([...indexedDB.stores.segments.keys()].length, 0);
+ assert.equal([...indexedDB.stores.meta.values()].some(row => row && row.kind === 'link'), false);
+ assert.equal(seen.at(-1).terminal, true);
+ assert.match(live.recordStatus(seen.at(-1)), /已经结束/);
+ for (const fn of queued) if (typeof fn === 'function') fn();
+ await flush();
+ assert.equal(posts(), posted);
+ assert.equal(calls.filter(request => request.endsWith('/batch')).length, 0);
+});
+
+test('clicking finish after the retry cap starts a new backoff', async () => {
+ const indexedDB = memoryIndexedDb();
+ let fail = true;
+ const queued = [];
+ const timers = {
+  setTimeout(fn, delay) { queued.push({fn, delay}); return queued.length; },
+  clearTimeout(id) { if (id) queued[id - 1] = null; },
+ };
+ const live = loadRecorder(indexedDB, {
+  api(requestPath) {
+   const request = String(requestPath);
+   if (fail && (request.endsWith('/segments') || request.endsWith('/end'))) throw new Error('网络错误');
+   if (request.endsWith('/end')) return Promise.resolve({status: 'ready', missing: []});
+   return Promise.resolve({status: 'recording'});
+  },
+  setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+  uid() { return '14141414-1414-4414-8414-141414141414'; },
+ });
+ const seen = [];
+ live.bindStatus(state => seen.push(state));
+ await live.start({}, {silent: true});
+ FakeRecorder.last.ondataavailable({data: new Blob([Uint8Array.from([1, 2, 3, 4])])});
+ await flush();
+ await live.armFinish();
+ await flush();
+ async function fireNext() {
+  const index = queued.findIndex(item => item && typeof item.fn === 'function');
+  assert.notEqual(index, -1);
+  const item = queued[index];
+  queued[index] = null;
+  item.fn();
+  await flush();
+  return item.delay;
+ }
+ for (let step = 0; step < 8 && !seen.at(-1).terminal; step += 1) await fireNext();
+ assert.equal(seen.at(-1).terminal, true);
+ assert.match(live.recordStatus(seen.at(-1)), /请再次点击结束/);
+ await live.armFinish();
+ await flush();
+ assert.notEqual(seen.at(-1).terminal, true);
+ const restarted = await fireNext();
+ assert.equal(restarted, 3000);
+ assert.notEqual(seen.at(-1).terminal, true);
+ fail = false;
+ for (let step = 0; step < 8 && !(seen.at(-1) && seen.at(-1).ended); step += 1) {
+  if (!queued.some(item => item && typeof item.fn === 'function')) break;
+  await fireNext();
+ }
+ const done = seen.at(-1);
+ assert.equal(done.ended, true);
+ assert.notEqual(done.terminal, true);
+ assert.match(live.recordStatus(done), /已上传/);
+ assert.doesNotMatch(live.recordStatus(done), /请再次点击结束/);
+});
+
+test('a failed recorder cannot number a chunk after it falls back to silence', async () => {
+ const header = marker => new Blob([Uint8Array.from([0x1a, 0x45, 0xdf, 0xa3, marker])], {type: 'video/webm'});
+ class LateRecorder {
+  constructor(stream) {
+   this.stream = stream;
+   this.state = 'inactive';
+   LateRecorder.made += 1;
+   LateRecorder.last = this;
+  }
+  static isTypeSupported() { return true; }
+  start() {
+   this.state = 'recording';
+   if (this.stream.getAudioTracks().length) {
+    queueMicrotask(() => {
+     const deliver = this.ondataavailable;
+     if (this.onerror) this.onerror();
+     if (deliver) deliver({data: header(1)});
+    });
+   }
+  }
+  stop() {
+   this.state = 'inactive';
+   if (this.ondataavailable) this.ondataavailable({data: header(2)});
+   if (this.onstop) this.onstop();
+  }
+ }
+ LateRecorder.made = 0;
+ const indexedDB = memoryIndexedDb();
+ const live = loadRecorder(indexedDB, {
+  MediaRecorder: LateRecorder, setTimeout, clearTimeout,
+  uid() { return '15151515-1515-4515-8515-151515151515'; },
+  async api(requestPath) {
+   if (String(requestPath).endsWith('/segments')) throw new Error('keep the local slice');
+   return {status: 'recording'};
+  },
+ });
+ const track = {stop() { track.stopped = true; }};
+ const tracks = [track];
+ const stream = {
+  getAudioTracks() { return tracks.slice(); },
+  removeTrack(value) { const index = tracks.indexOf(value); if (index >= 0) tracks.splice(index, 1); },
+ };
+ await live.start(stream, {silent: false});
+ await flush();
+ LateRecorder.last.ondataavailable({data: header(9)});
+ await flush();
+ const rows = [...indexedDB.stores.segments.values()];
+ assert.equal(rows.length, 1);
+ assert.equal(rows[0].sequence, 1);
+ assert.equal(indexedDB.stores.meta.get('active').nextSequence, 2);
+ const bytes = new Uint8Array(await rows[0].blob.arrayBuffer());
+ assert.deepEqual([...bytes.slice(0, 4)], [0x1a, 0x45, 0xdf, 0xa3]);
+ assert.equal(bytes[4], 9);
+ assert.equal(LateRecorder.made, 2);
+});
+
 test('resume reads link rows without scanning the whole store', async () => {
  const indexedDB = memoryIndexedDb();
  const queries = [];

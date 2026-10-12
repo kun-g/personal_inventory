@@ -323,7 +323,7 @@ function offerOversizedExports(files) {
   if (status && status.parentNode) status.parentNode.insertBefore(button, status.nextSibling);
  }
  if (button.classList) button.classList.remove('hidden');
- button.onclick = () => {
+  button.onclick = () => {
   for (const file of files) {
    if (!file || !file.blob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') continue;
    const url = URL.createObjectURL(file.blob);
@@ -336,6 +336,7 @@ function offerOversizedExports(files) {
    link.remove();
    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  if (typeof LiveRecorder.releaseOversized === 'function') void LiveRecorder.releaseOversized();
  };
 }
 function renderRecordStatus(state) {
