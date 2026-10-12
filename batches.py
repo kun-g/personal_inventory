@@ -4,6 +4,7 @@ from pathlib import Path
 from attributes import accept_extraction
 from categories import normalize_model_result
 from flask import jsonify, request
+from inventory.activity import event as activity_event
 from inventory.models.errors import ModelError
 from inventory.jobs import JobKind, JobResult, Retry
 from inventory.models.vision import complete_json, record_model_output
@@ -229,22 +230,30 @@ def install(app, validate_item, item_dict, now):
                          publish=lambda conn, current: batch_service.finish_feedback(operation_context(), current, new))
 
     def process_batch(job):
-        current = public(job)
-        photos = [p for p in current['photos'][current['progress']:] if p not in current['existing_links']]
-        paths = [app.config['DATA_DIR'] / 'photos' / p for p in photos]
-        rows = (grouped_candidates(paths, current, SPLIT_FEEDBACK, [{'name': '已有库存集合'}], current['candidates'])
-                if current.get('source_item_id') else grouped_candidates(paths, current, retained=current['candidates'])) if photos else []
-        if photos and not rows:
-            raise ValueError('empty grouping')
-        candidates = []
-        share_note = _share_attribute_note(rows, len(current['candidates']))
-        for r in rows:
-            linked = [photos[i - 1] for i in r['photo_indices']]
-            candidates.append(recognized_candidate(r, current, linked, current['location_id'],
-                              share_note=share_note and not r.get('ungrouped')))
-        return JobResult(publish=lambda conn, current: {
-            'progress': len(json.loads(current['photos'])),
-            'candidates': json.dumps(json.loads(current['candidates']) + candidates), 'retry_at': None})
+        activity_event(app.config['DATA_DIR'], 'batch.recognize.start', batch_id=job['id'])
+        try:
+            current = public(job)
+            photos = [p for p in current['photos'][current['progress']:] if p not in current['existing_links']]
+            paths = [app.config['DATA_DIR'] / 'photos' / p for p in photos]
+            rows = (grouped_candidates(paths, current, SPLIT_FEEDBACK, [{'name': '已有库存集合'}], current['candidates'])
+                    if current.get('source_item_id') else grouped_candidates(paths, current, retained=current['candidates'])) if photos else []
+            if photos and not rows:
+                raise ValueError('empty grouping')
+            candidates = []
+            share_note = _share_attribute_note(rows, len(current['candidates']))
+            for r in rows:
+                linked = [photos[i - 1] for i in r['photo_indices']]
+                candidates.append(recognized_candidate(r, current, linked, current['location_id'],
+                                  share_note=share_note and not r.get('ungrouped')))
+            activity_event(app.config['DATA_DIR'], 'batch.recognize.end',
+                           batch_id=job['id'], candidates=len(candidates))
+            return JobResult(publish=lambda conn, current: {
+                'progress': len(json.loads(current['photos'])),
+                'candidates': json.dumps(json.loads(current['candidates']) + candidates), 'retry_at': None})
+        except Exception as exc:
+            activity_event(app.config['DATA_DIR'], 'batch.recognize.fail',
+                           batch_id=job['id'], error=type(exc).__name__)
+            raise
 
     app.jobs.register(JobKind('feedback', 'model', process_feedback, photos=feedback_photos, priority=0))
     app.jobs.register(JobKind('batch', 'model', process_batch,

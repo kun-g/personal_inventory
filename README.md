@@ -169,7 +169,7 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 
 非流式请求的网络超时随输出预算调整：至少 240 秒，较大预算按 `60 + max_tokens / 30` 秒等待（24,000 tokens 为 860 秒）。这是客户端等待额度，代理或模型提供方仍可能更早超时。
 
-收集页的「边拍边录」用摄像头给出短提示。低分辨率画面会发送到云端模型识别（`POST /api/live/hints`），只在内存中传给模型，不写入库存照片，也不入库；每个会话最多每 2 秒接受一帧，超时或正在处理的旧帧直接丢掉。模型不可用、超时或缺少密钥时仍返回一条可显示的提示，不中断拍摄。用户留下的静帧和提示摘要结束后走原来的批次上传与草稿恢复。提示词在 `inventory/live/prompt.py`。
+收集页的「边拍边录」用摄像头给出短提示。低分辨率画面会发送到云端模型识别（`POST /api/live/hints`），只在内存中传给模型，不写入库存照片，也不入库；每个会话最多每 2 秒接受一帧，超时或正在处理的旧帧直接丢掉。模型不可用、超时或缺少密钥时仍返回一条可显示的提示，不中断拍摄。用户留下的静帧和提示摘要结束后走原来的批次上传与草稿恢复。提示词在 `inventory/live/prompt.py`。请求、录像事件和页面操作记在数据目录的 `logs/`，可用 `manage.py timeline` 按本地时间回看，字段和保留期见 [日志与复盘](docs/features/activity-log.md)。
 
 模型实现位于 `inventory/models/anthropic.py`，JSON 解析和私有输出诊断统一在 `inventory/models/vision.py`；提示词分别位于 `inventory/recognition/prompt.py`、`inventory/batches/prompt.py`、`inventory/items/prompt.py` 和 `inventory/live/prompt.py`。测试通过 `Context.model` 注入 `FakeVisionModel`（应用测试为 `app.model_context.model`），支持预设文本/JSON、调用顺序及照片文件名；不再配置独立的单件、批次或属性假识别器。`GET /api/meta` 返回当前 `model.name`，新失败任务增加 `error_code`、`retry`、`details.reason`，并继续保留原 `error` 文案。提示词与请求体的全文快照见 `tests/snapshots/`。
 

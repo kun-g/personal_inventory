@@ -88,10 +88,23 @@ const LiveRecorder = (() => {
  let closing = new Map();
  let onStatus = () => {};
 
+ let loggedRecord = '';
  function emit() {
   const pending = session && session.pending || 0;
   try { onStatus(Object.assign({pending}, session || {})); }
   catch { /* Status rendering must not stop the camera. */ }
+  try {
+   if (typeof ClientLog === 'undefined') return;
+   const status = recordStatus(Object.assign({pending}, session || {}));
+   const key = (session && session.id || '') + '|' + status + '|' + pending;
+   if (key === loggedRecord) return;
+   loggedRecord = key;
+   ClientLog.record('live.record_state', {
+    recording_id: session && session.id || '',
+    status,
+    pending,
+   });
+  } catch { /* A log failure must not stop the recording. */ }
  }
  function fail(error) {
   if (!session) session = {};

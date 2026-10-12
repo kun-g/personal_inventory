@@ -10,6 +10,12 @@ let liveItemSeq = 1, liveFalseStreak = 0, liveCaptureTicket = 0;
 let liveMemory = LiveLogic.emptyMemory(), liveMemoryEpoch = 0, liveCapture = LiveLogic.emptyCapture(1), liveFlashTimer = 0;
 const liveVideo = () => $('live-video');
 
+function liveLog(kind, fields) {
+ if (typeof ClientLog === 'undefined') return;
+ const recording = typeof LiveRecorder !== 'undefined' && LiveRecorder.currentId ? LiveRecorder.currentId() : '';
+ ClientLog.record(kind, Object.assign({recording_id: recording}, fields || {}));
+}
+
 function livePhotos() { return liveGroups.flatMap(group => group.photos); }
 function liveStillRoom() { return LiveLogic.canTakeStill(livePhotos().length + livePendingStills, BATCH_PHOTO_LIMIT); }
 function liveDraftKey(photo) {
@@ -148,6 +154,7 @@ async function rememberLiveStill(hint, shot) {
    group.photos.push(photo);
    saved = true;
    renderLiveGroups();
+   liveLog('live.capture', {name: label});
    const itemNumber = liveGroups.findIndex(item => item.key === photo.liveGroup) + 1;
    const feedback = LiveLogic.captureFeedback(itemNumber, livePhotos().length);
    $('live-status').textContent = feedback;
@@ -241,11 +248,14 @@ async function sampleLiveFrame() {
     form.append('frame', blob, 'frame.jpg');
     const context = LiveLogic.contextText(liveMemory);
     if (context) form.append('context', context);
+    const recordingId = typeof LiveRecorder !== 'undefined' && LiveRecorder.currentId ? LiveRecorder.currentId() : '';
+    if (recordingId) form.append('recording_id', recordingId);
     const hint = await api('/api/live/hints', {method: 'POST', body: form, timeout: 10000, background: true});
     if (!liveFinishNotice && liveFrameCurrent(token) && epoch === liveMemoryEpoch) applyLiveHint(hint, !!context);
    }
   } catch (error) {
    if (!liveFinishNotice && liveFrameCurrent(token)) $('live-status').textContent = error.message || '这一帧已跳过';
+   liveLog('live.error', {message: error && error.message || ''});
   } finally { liveHinting = false; }
  }
  if (!liveFinishNotice && liveFrameCurrent(token)) scheduleLiveSample();
@@ -338,6 +348,7 @@ function syncLiveItemLabel() {
 function applyLiveHint(hint, hadContext) {
  const decision = LiveLogic.noteSameItem(liveFalseStreak, hint, hadContext === true);
  if (decision.switchItem) {
+  liveLog('live.switch', {name: hint && hint.name || ''});
   beginItem(liveItemSeq + 1);
   const applied = LiveLogic.absorbMemory(liveMemory, hint);
   liveMemory = applied.memory;
@@ -354,6 +365,7 @@ function applyLiveHint(hint, hadContext) {
 }
 
 function resetLiveItem() {
+ liveLog('live.next', {});
  liveMemoryEpoch++;
  beginItem(liveItemSeq + 1);
  liveHint = {name: '', model_visible: false, missing_evidence: '', action: '', seen: '', same_item: false};
@@ -439,6 +451,7 @@ $('live-finish').onclick = async () => {
  const button = $('live-finish');
  button.disabled = true;
  const batchId = batchUpload.id;
+ liveLog('live.finish_click', {});
  liveFinishNotice = true;
  clearTimeout(liveTimer);
  try {
@@ -451,6 +464,7 @@ $('live-finish').onclick = async () => {
   if ($('view-batch').classList.contains('hidden')) $('live-status').textContent = $('batch-upload-status').textContent;
  } catch (error) {
   $('live-status').textContent = error.message;
+  liveLog('live.error', {message: error && error.message || ''});
  } finally { button.disabled = false; }
 };
 if (typeof LiveRecorder !== 'undefined') LiveRecorder.bindStatus(renderRecordStatus);

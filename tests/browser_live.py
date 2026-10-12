@@ -264,6 +264,7 @@ with tempfile.TemporaryDirectory() as temp:
         cleared = len(app.live_model.calls)
         wait_until(lambda: any('前面几帧已经看到' not in call.prompt for call in app.live_model.calls[cleared:]))
         assert page.evaluate('livePhotos().length') == limit
+        page.evaluate('() => window.ClientLog ? window.ClientLog.flush() : null')
         page.locator('#logout').click()
         expect(page.locator('#login')).to_be_visible()
         assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
@@ -282,5 +283,22 @@ with tempfile.TemporaryDirectory() as temp:
         assert errors == [], errors
         browser.close()
     exercise_slice_modes(app, server.server_port)
+    from inventory.activity import render_timeline
+    with app.app_context():
+        linked = app.db().execute(
+            "SELECT id FROM live_recordings WHERE batch_id IS NOT NULL AND batch_id != '' ORDER BY updated_at").fetchall()
+    assert linked, '边拍边录没有关联批次'
+    timeline = render_timeline(Path(temp) / 'data', recording_id=linked[-1]['id'])
+
+    def at(label):
+        token = f'  {label}'
+        index = timeline.find(token)
+        assert index >= 0, label + '\n' + timeline
+        return index
+
+    assert at('开始录像') < at('抓拍') < at('结束') < at('/end') < at('关联批次') < at('补漏任务'), timeline
+    assert at('片段') < at('/end'), timeline
+    lowered = timeline.lower()
+    assert 'live-test' not in lowered and 'password' not in lowered and 'cookie' not in lowered
     server.shutdown()
 print('browser_live ok')

@@ -23,8 +23,13 @@ class Context:
     model: VisionModel = field(default_factory=configured_model)
     data_dir: Path | None = None
     _pending: set = field(default_factory=set, init=False)
+    _events: list = field(default_factory=list, init=False)
     _operation_id: str | None = field(default=None, init=False)
     _audit_reason: str | None = field(default=None, init=False)
 
     def _notify(self, kind):
         self._pending.add(kind)
+
+    def record_event(self, kind, **fields):
+        """Queue a domain event. apply writes it only after the transaction commits."""
+        self._events.append((kind, dict(fields)))
