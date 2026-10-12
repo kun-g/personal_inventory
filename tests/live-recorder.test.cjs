@@ -290,3 +290,35 @@ test('resume keeps each recording on its own capture times', async () => {
   {recording: 'NEW', captures: [{photo_id: 'pB', offset_seconds: 4, item_index: 2, label: '新杯子'}]},
  ]);
 });
+
+test('a missing batch waits instead of retrying the link', async () => {
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ async function api() {
+  calls.push('batch');
+  throw Object.assign(new Error('批次不存在'), {status: 404, code: 'not_found'});
+ }
+ const live = loadRecorder(indexedDB, {api, setTimeout, clearTimeout});
+ await live.notePendingLink('rec-1', 'batch-missing');
+ await live.rememberCapture({
+  sessionId: 'rec-1', draftKey: 'd', offset: 1, itemIndex: 1, label: '杯子', photoId: 'p', batchId: 'batch-missing',
+ });
+ assert.equal(await live.resumeLinks(), false);
+ assert.equal(calls.length, 1);
+ const link = [...indexedDB.stores.meta.values()].find(row => row.kind === 'link');
+ assert.equal(link.linked, false);
+ assert.equal(await live.resumeLinks(), false);
+ assert.equal(calls.length, 2);
+});
+
+test('forgetting a pending link leaves a finished one in place', async () => {
+ const indexedDB = memoryIndexedDb();
+ const live = loadRecorder(indexedDB, {api: async () => ({})});
+ await live.notePendingLink('rec', 'batch');
+ await live.forgetPendingLink('rec', 'batch');
+ assert.equal([...indexedDB.stores.meta.values()].some(row => row.kind === 'link'), false);
+ await live.notePendingLink('rec', 'kept');
+ await live.markLinkDone('rec', 'kept');
+ await live.forgetPendingLink('rec', 'kept');
+ assert.equal([...indexedDB.stores.meta.values()].find(row => row.batchId === 'kept').linked, true);
+});

@@ -191,8 +191,10 @@ class SaveDraft(Command):
         if self.commit:
             if not any(row['selected'] and not row['saved'] for row in rows):
                 raise DomainError('invalid', '请先勾选要入库的候选')
+            saving = sum(1 for row in rows if row['selected'] and not row['saved'])
             _commit(ctx, batch, rows, operations._reason(ctx, None, default='批量整理后确认入库'),
                     _separate_ids(payload, rows))
+            ctx.record_event('batch.commit', batch_id=bid, saved=saving)
         conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
                      (json.dumps(rows), now(), bid))
         return public(conn, get(conn, bid))
@@ -235,7 +237,9 @@ class CommitCandidates(Command):
                 raise DomainError('invalid', '候选字段无效')
             fields = validate_candidate(ctx, {**row, **patch}, batch['photos'])
             row.update(fields, photos=json.loads(fields['photos']), selected=True)
+        saving = sum(1 for row in rows if row['id'] in ids and not row['saved'])
         _commit(ctx, batch, [row for row in rows if row['id'] in ids], reason, _separate_ids(payload, rows))
+        ctx.record_event('batch.commit', batch_id=bid, saved=saving)
         conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
                      (json.dumps(rows), now(), bid))
         return public(conn, get(conn, bid))

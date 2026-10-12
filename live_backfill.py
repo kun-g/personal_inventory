@@ -3,6 +3,7 @@ import json
 import uuid
 from pathlib import Path
 
+from inventory.activity import event as activity_event
 from inventory.batches.service import SeedCandidates
 from inventory.context import Context
 from inventory.errors import DomainError
@@ -26,7 +27,9 @@ def _process(app, job):
     conn = app.db()
     try:
         result = _publish(app, conn, job)
-    except Exception:
+    except Exception as exc:
+        activity_event(app.config['DATA_DIR'], 'live.backfill.fail',
+                       recording_id=job['id'], error=type(exc).__name__)
         if conn.in_transaction:
             conn.rollback()
         raise
@@ -60,26 +63,34 @@ def _publish(app, conn, job):
     batch_ids = []
     ctx = Context(conn, actor='worker', data_dir=app.config['DATA_DIR'],
                   photo_exists=app.photo_exists, require_user_photo=app.require_user_photo, jobs=app.jobs)
-    for index, group in enumerate(_groups(prepared)):
-        batch_id = str(uuid.uuid5(uuid.UUID(recording_id), f'live-backfill:{index}'))
-        photos = []
-        candidates = []
-        for row in group:
-            for photo in row['photos']:
-                if photo not in photos:
-                    photos.append(photo)
-            candidates.append({
-                'id': str(uuid.uuid5(uuid.UUID(batch_id), 'candidate:' + row['segment'])),
-                'name': row['name'], 'model': row['model'], 'category': row['category'],
-                'unit': row['unit'], 'notes': row['notes'], 'location_id': row['location_id'],
-                'quantity': row['quantity'], 'precision': row['precision'], 'photos': row['photos'],
-                'identity': 'pending', 'condition': 'untested',
-            })
-        apply(ctx, SeedCandidates({
-            'id': batch_id, 'photos': photos, 'location_id': group[0]['location_id'],
-            'note': NOTE, 'candidates': candidates,
-        }))
-        batch_ids.append(batch_id)
+    activity_event(app.config['DATA_DIR'], 'live.backfill.write.start', recording_id=recording_id)
+    try:
+        for index, group in enumerate(_groups(prepared)):
+            batch_id = str(uuid.uuid5(uuid.UUID(recording_id), f'live-backfill:{index}'))
+            photos = []
+            candidates = []
+            for row in group:
+                for photo in row['photos']:
+                    if photo not in photos:
+                        photos.append(photo)
+                candidates.append({
+                    'id': str(uuid.uuid5(uuid.UUID(batch_id), 'candidate:' + row['segment'])),
+                    'name': row['name'], 'model': row['model'], 'category': row['category'],
+                    'unit': row['unit'], 'notes': row['notes'], 'location_id': row['location_id'],
+                    'quantity': row['quantity'], 'precision': row['precision'], 'photos': row['photos'],
+                    'identity': 'pending', 'condition': 'untested',
+                })
+            apply(ctx, SeedCandidates({
+                'id': batch_id, 'photos': photos, 'location_id': group[0]['location_id'],
+                'note': NOTE, 'candidates': candidates,
+            }))
+            batch_ids.append(batch_id)
+    except Exception as exc:
+        activity_event(app.config['DATA_DIR'], 'live.backfill.write.fail',
+                       recording_id=recording_id, error=type(exc).__name__)
+        raise
+    activity_event(app.config['DATA_DIR'], 'live.backfill.write.end',
+                   recording_id=recording_id, count=len(batch_ids))
     return JobResult(values={
         'found_count': len(prepared), 'progress': 4,
         'result': json.dumps({'batch_ids': batch_ids}, ensure_ascii=False),
@@ -138,5 +149,10 @@ def _organize(app, job):
     existing = [dict(row) for row in app.db().execute(
         "SELECT name, model, category FROM items WHERE condition!='disposed'")]
     taxonomy = Path(__file__).resolve().parent / 'taxonomy.json'
+
+    def on_stage(stage, phase, **extra):
+        activity_event(app.config['DATA_DIR'], f'live.backfill.{stage}.{phase}',
+                       recording_id=job['id'], **extra)
+
     return organize(video, out, complete=complete, existing=existing,
-                    taxonomy=taxonomy if taxonomy.is_file() else None)
+                    taxonomy=taxonomy if taxonomy.is_file() else None, on_stage=on_stage)

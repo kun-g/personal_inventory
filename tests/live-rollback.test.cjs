@@ -257,6 +257,7 @@ function recorderDouble(calls, linkResult) {
  return {
   currentId: () => 'NEW',
   notePendingLink: async (sessionId, batchId) => { calls.push(['note', sessionId, batchId]); },
+  forgetPendingLink: async (sessionId, batchId) => { calls.push(['forget', sessionId, batchId]); },
   rememberCapture: async record => { calls.push(['capture', record.sessionId, record.draftKey, record.offset, record.photoId]); },
   captureRecords(photos, sessionId) {
    return photos.filter(photo => photo.liveRecording === sessionId).map(photo => ({
@@ -295,7 +296,7 @@ test('commit links every recording with the capture time from that recording', a
  const oldPhoto = {id: 'pA', draftKey: 'dA', liveRecording: 'OLD', liveOffset: 300, liveItem: 1, liveLabel: '旧杯子', source: 'live'};
  const newPhoto = {id: 'pB', draftKey: 'dB', liveRecording: 'NEW', liveOffset: 4, liveItem: 2, liveLabel: '新杯子', source: 'live'};
  page.context.liveGroups = [{key: '1', label: '旧杯子', photos: [oldPhoto, newPhoto]}];
- page.context.batchUpload.id = 'DRAFT';
+ page.context.batchUpload.id = 'BATCH';
  page.context.finishLiveBatch = async () => ({id: 'BATCH'});
  page.context.LiveRecorder = recorderDouble(calls, {ok: true});
  await page.context.commitLiveBatch([oldPhoto, newPhoto], {stay: true});
@@ -319,6 +320,7 @@ test('a failed batch save is not reported as a recording link failure', async ()
  photo.liveRecording = 'OLD';
  photo.liveOffset = 3;
  photo.id = 'pA';
+ page.context.batchUpload.id = 'BATCH';
  page.context.finishLiveBatch = async () => { throw new Error('第 1 张照片上传失败。草稿已保留，可再次点击重试。'); };
  page.context.LiveRecorder = recorderDouble(calls, null);
  await assert.rejects(() => page.context.commitLiveBatch([photo], {stay: true}), error => {
@@ -326,7 +328,11 @@ test('a failed batch save is not reported as a recording link failure', async ()
   assert.equal(error.message.includes('录像关联'), false);
   return true;
  });
- assert.deepEqual(calls, []);
+ assert.deepEqual(calls, [
+  ['note', 'OLD', 'BATCH'],
+  ['capture', 'OLD', photo.draftKey, 3, 'pA'],
+  ['forget', 'OLD', 'BATCH'],
+ ]);
  assert.equal(page.context.livePhotos().length, 1);
 });
 
@@ -342,6 +348,7 @@ test('a saved batch still resumes the link when the association itself fails', a
  newPhoto.liveRecording = 'NEW';
  newPhoto.liveOffset = 4;
  newPhoto.id = 'pB';
+ page.context.batchUpload.id = 'BATCH';
  page.context.finishLiveBatch = async () => ({id: 'BATCH'});
  page.context.LiveRecorder = recorderDouble(calls, null);
  await assert.rejects(() => page.context.commitLiveBatch([oldPhoto, newPhoto], {stay: true}), /刷新页面后会继续/);
@@ -404,4 +411,99 @@ test('a failed rotate offers retry and ending waits until that save finishes', a
  await still;
  await ending;
  assert.equal(calls.some(call => call[0] === 'arm'), true);
+});
+
+test('deleting photos below a full batch hides the rotate retry', async () => {
+ const page = harness(1);
+ const retry = page.context.$('live-rotate-retry');
+ retry.classList = classList();
+ page.context.finishLiveBatch = async () => { throw new Error('照片上传失败。草稿已保留，可再次点击重试。'); };
+ await page.context.rememberLiveStill(liveHint('笔'));
+ assert.equal(retry.classList.contains('hidden'), false);
+ await page.context.removeLivePhoto('1', 0);
+ assert.equal(page.context.livePhotos().length, 0);
+ assert.equal(retry.classList.contains('hidden'), true);
+});
+
+function memoryIndexedDb() {
+ const stores = {meta: new Map(), segments: new Map()};
+ function clone(value) {
+  if (value === undefined) return undefined;
+  return structuredClone(value);
+ }
+ function transaction(storeName) {
+  const store = stores[storeName];
+  const tx = {};
+  tx.objectStore = () => ({
+   put(value, key) { store.set(key, clone(value)); return {}; },
+   delete(key) { store.delete(key); return {}; },
+   get(key) { return {result: clone(store.get(key))}; },
+   getAll() { return {result: [...store.values()].map(clone)}; },
+  });
+  queueMicrotask(() => { if (typeof tx.oncomplete === 'function') tx.oncomplete(); });
+  return tx;
+ }
+ return {
+  stores,
+  open() {
+   const request = {result: {transaction}};
+   queueMicrotask(() => { if (typeof request.onsuccess === 'function') request.onsuccess(); });
+   return request;
+  },
+ };
+}
+
+test('a tab killed after the server saves still links that recording on refresh', async () => {
+ const page = harness(20);
+ await page.context.rememberLiveStill(liveHint('杯子'));
+ const photo = page.context.livePhotos()[0];
+ photo.liveRecording = 'OLD';
+ photo.liveOffset = 300;
+ photo.id = 'pA';
+ page.context.batchUpload.id = 'BATCH';
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ page.context.indexedDB = indexedDB;
+ page.context.crypto = crypto;
+ page.context.FormData = class { append() {} };
+ page.context.api = async (requestPath, options) => {
+  calls.push({path: String(requestPath), body: options && options.body});
+  if (String(requestPath).endsWith('/batch')) return {status: 'ready', batch_id: 'BATCH'};
+  return {status: 'recording'};
+ };
+ vm.runInContext(fs.readFileSync('static/live-recorder.js', 'utf8') + '\nglobalThis.LiveRecorder = LiveRecorder;\n', page.context);
+ let serverSaved = false;
+ page.context.finishLiveBatch = () => {
+  serverSaved = true;
+  return new Promise(() => {});
+ };
+ const hanging = page.context.commitLiveBatch([photo], {stay: true});
+ hanging.catch(() => {});
+ await flush();
+ assert.equal(serverSaved, true);
+ const links = [...indexedDB.stores.meta.values()].filter(row => row && row.kind === 'link');
+ assert.equal(links.length, 1);
+ assert.equal(links[0].sessionId, 'OLD');
+ assert.equal(links[0].batchId, 'BATCH');
+ assert.equal(links[0].linked, false);
+ const captures = [...indexedDB.stores.meta.values()].filter(row => row && row.kind === 'capture' && row.batchId === 'BATCH');
+ assert.equal(captures.length, 1);
+ assert.equal(captures[0].photoId, 'pA');
+ assert.equal(captures[0].offset, 300);
+
+ page.context.$('live-status').textContent = '录像关联未完成，刷新页面后会继续';
+ page.context.$('live-backfill').textContent = '录像关联未完成，刷新页面后会继续';
+ const revived = vm.createContext({
+  indexedDB, console, Blob, FormData: page.context.FormData, URLSearchParams, crypto,
+  window: page.context.window, setTimeout, clearTimeout, api: page.context.api,
+ });
+ vm.runInContext(fs.readFileSync('static/live-recorder.js', 'utf8') + '\nglobalThis.LiveRecorder = LiveRecorder;\n', revived);
+ assert.equal(await revived.LiveRecorder.resumeLinks(), false);
+ const link = calls.find(call => String(call.path).endsWith('/batch'));
+ assert.equal(link.body.batch_id, 'BATCH');
+ assert.equal(link.body.captures[0].photo_id, 'pA');
+ assert.equal(link.body.captures[0].offset_seconds, 300);
+ assert.equal([...indexedDB.stores.meta.values()].find(row => row && row.kind === 'link').linked, true);
+ assert.equal(page.status(), '录像已关联');
+ assert.equal(page.context.$('live-backfill').textContent, '');
 });

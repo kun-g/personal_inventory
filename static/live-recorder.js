@@ -99,10 +99,23 @@ const LiveRecorder = (() => {
  let closing = new Map();
  let onStatus = () => {};
 
+ let loggedRecord = '';
  function emit() {
   const pending = session && session.pending || 0;
   try { onStatus(Object.assign({pending}, session || {})); }
   catch { /* Status rendering must not stop the camera. */ }
+  try {
+   if (typeof ClientLog === 'undefined') return;
+   const status = recordStatus(Object.assign({pending}, session || {}));
+   const key = (session && session.id || '') + '|' + status + '|' + pending;
+   if (key === loggedRecord) return;
+   loggedRecord = key;
+   ClientLog.record('live.record_state', {
+    recording_id: session && session.id || '',
+    status,
+    pending,
+   });
+  } catch { /* A log failure must not stop the recording. */ }
  }
  function fail(error) {
   if (!session) session = {};
@@ -523,6 +536,13 @@ const LiveRecorder = (() => {
   if (existing && existing.linked === true) return;
   await transact('meta', 'readwrite', store => store.put({kind: 'link', sessionId, batchId, linked: false}, key));
  }
+ async function forgetPendingLink(sessionId, batchId) {
+  if (!sessionId || !batchId) return;
+  const key = linkKey(sessionId, batchId);
+  const existing = await transact('meta', 'readonly', store => store.get(key));
+  if (!existing || existing.linked === true) return;
+  await transact('meta', 'readwrite', store => store.delete(key));
+ }
  async function markLinkDone(sessionId, batchId) {
   if (!sessionId || !batchId) return;
   await transact('meta', 'readwrite', store => store.put({
@@ -533,6 +553,7 @@ const LiveRecorder = (() => {
   const rows = await transact('meta', 'readonly', store => store.getAll()).then(list => list || []);
   const pending = rows.filter(row => row && row.kind === 'link' && row.linked !== true && row.sessionId && row.batchId);
   let remaining = false;
+  let waiting = false;
   for (const link of pending) {
    const captures = (rows || []).filter(row => row && row.kind === 'capture' && row.sessionId === link.sessionId);
    const assigned = captures.filter(row => row.batchId === link.batchId);
@@ -559,10 +580,17 @@ const LiveRecorder = (() => {
     await api('/api/live/recordings/' + link.sessionId + '/batch', {method: 'POST', body, background: true});
     await markLinkDone(link.sessionId, link.batchId);
    } catch (error) {
+    if (error && (error.status === 404 || error.code === 'not_found')) {
+     waiting = true;
+     continue;
+    }
     remaining = true;
     if (session && session.id === link.sessionId) session.detail = error && error.message || '';
     emit();
    }
+  }
+  if (pending.length && !remaining && !waiting && typeof window !== 'undefined' && typeof window.clearLiveLinkFailure === 'function') {
+   window.clearLiveLinkFailure();
   }
   return remaining;
  }
@@ -611,7 +639,7 @@ const LiveRecorder = (() => {
   SLICE_MODE, SLICE_MS, BITS_PER_SECOND, BACKLOG_SEGMENTS, MAX_SEGMENT_BYTES, END_TIMEOUT_MS, configuredMode, configuredSliceMs,
   recordStatus, backlogSeconds, takeSequence, resumePlan, segmentTooLarge, handoff, pendingSessions, chunkPlan, pickMime, missingSequences,
   bindStatus, start, pause, armFinish, finish, linkBatch, resume, pendingCount,
-  rememberCapture, notePendingLink, markLinkDone, resumeLinks,
+  rememberCapture, notePendingLink, forgetPendingLink, markLinkDone, resumeLinks,
   currentId, currentStartedAt, captureOffset, captureRecords, backfillStatus,
  };
 })();

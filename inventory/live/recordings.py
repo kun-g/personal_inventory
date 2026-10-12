@@ -63,6 +63,8 @@ class StartRecording(Command):
             '''INSERT INTO live_recordings(id,status,slice_mode,started_at,error,created_at,updated_at)
                VALUES(?,?,?,?,?,?,?)''',
             (self.target, 'recording', mode, started, '', stamp, stamp))
+        ctx.record_event('live.recording.start', recording_id=self.target,
+                         slice_mode=mode, time=started)
         return operations.Result(public(ctx.conn, _get(ctx.conn, self.target)), status=201)
 
 
@@ -112,11 +114,17 @@ class AcceptSegment(Command):
         if row['slice_mode'] == 'A' and sequence > 1:
             _reject_new_header(ctx, stored_name)
         _require_hash(ctx, stored_name, digest, size)
+        received = now()
         ctx.conn.execute(
             '''INSERT INTO live_recording_segments(
                  recording_id,sequence,byte_size,sha256,content_type,stored_name,received_at)
                VALUES(?,?,?,?,?,?,?)''',
-            (recording_id, sequence, size, digest, family, stored_name, now()))
+            (recording_id, sequence, size, digest, family, stored_name, received))
+        lag = _lag(row['started_at'], received)
+        fields = dict(recording_id=recording_id, sequence=sequence, bytes=size)
+        if lag is not None:
+            fields['lag_seconds'] = lag
+        ctx.record_event('live.segment', **fields)
         if row['status'] != 'recording':
             ctx.conn.execute(
                 "UPDATE live_recordings SET status='recording', error='', updated_at=? WHERE id=?",
@@ -257,6 +265,7 @@ class LinkBatch(Command):
                 (stamp, recording_id))
         if 'captures' in self.payload:
             _merge_captures(ctx, recording_id, self.payload.get('captures'), batch_id)
+        ctx.record_event('live.recording.link_batch', recording_id=recording_id, batch_id=batch_id)
         _queue_backfill(ctx, recording_id)
         return public(ctx.conn, _get(ctx.conn, recording_id))
 
@@ -517,6 +526,7 @@ def _queue_backfill(ctx, recording_id):
            VALUES(?,?,0,0,0,'{}',?,?)''',
         (recording_id, 'queued', stamp, stamp))
     ctx._notify('backfill')
+    ctx.record_event('live.backfill.queued', recording_id=recording_id, batch_id=row['batch_id'])
 
 
 def _linked_batch_ids(conn, row):
@@ -711,6 +721,14 @@ def _segment_rows(conn, recording_id):
 
 def _digest(segments):
     return hashlib.sha256(''.join(segment['sha256'] for segment in segments).encode()).hexdigest()
+
+
+def _lag(started, received):
+    start = _parse_time(started)
+    end = _parse_time(received)
+    if start is None or end is None:
+        return None
+    return round((end - start).total_seconds(), 3)
 
 
 def _client_time(value):

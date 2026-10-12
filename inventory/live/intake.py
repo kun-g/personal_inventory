@@ -637,19 +637,46 @@ def saved_segments(out):
     return None
 
 
-def organize(video, out, *, complete, existing=None, taxonomy=None, skip_transcribe=False):
+def organize(video, out, *, complete, existing=None, taxonomy=None, skip_transcribe=False, on_stage=None):
     """extract → segment → classify. `complete(content, system, max_tokens)` performs one model call.
 
     A retry reuses the first segment response, so later classification is not
     applied to a newly numbered cut. Only a missing response starts a new cut,
-    and that discards candidates.json first.
+    and that discards candidates.json first. `on_stage(name, phase)` reports
+    transcribe, segment and classify without receiving images or transcripts.
     """
-    extract_to(video, out, skip_transcribe=skip_transcribe)
+    def mark(stage, phase, **extra):
+        if on_stage is None:
+            return
+        try:
+            on_stage(stage, phase, **extra)
+        except Exception:
+            return
+
+    mark('transcribe', 'start')
+    try:
+        extract_to(video, out, skip_transcribe=skip_transcribe)
+    except Exception as exc:
+        mark('transcribe', 'fail', error=type(exc).__name__)
+        raise
+    mark('transcribe', 'end')
     out = Path(out)
-    segments = saved_segments(out)
-    if segments is None:
-        segments = segment_items(video, out, complete=complete)
-    candidates = classify_items(video, out, complete=complete, existing=existing, taxonomy=taxonomy)
+    mark('segment', 'start')
+    try:
+        segments = saved_segments(out)
+        if segments is None:
+            segments = segment_items(video, out, complete=complete)
+    except Exception as exc:
+        mark('segment', 'fail', error=type(exc).__name__)
+        raise
+    mark('segment', 'end')
+    mark('classify', 'start')
+    try:
+        candidates = classify_items(video, out, complete=complete, existing=existing, taxonomy=taxonomy)
+    except Exception as exc:
+        mark('classify', 'fail', error=type(exc).__name__)
+        raise
+    mark('classify', 'end')
     return {'segments': segments, 'candidates': candidates}
 
 

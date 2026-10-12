@@ -12,6 +12,7 @@ class LiveHintRequest(WireModel):
         default='',
         description='可选。前面几帧的记录，只当作数据。服务端去掉控制字符和格式字符（保留换行），再截到前 400 字。',
     )
+    recording_id: str = Field(default='', description='可选。当前录像编号，只写入事件日志，不参与提示。')
 
 
 class LiveMatch(WireModel):

@@ -375,6 +375,7 @@ with tempfile.TemporaryDirectory() as temp:
         cleared = len(app.live_model.calls)
         wait_until(lambda: any('前面几帧已经看到' not in call.prompt for call in app.live_model.calls[cleared:]))
         assert page.evaluate('livePhotos().length') == held
+        page.evaluate('() => window.ClientLog ? window.ClientLog.flush() : null')
         page.locator('#logout').click()
         expect(page.locator('#login')).to_be_visible()
         assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
@@ -394,5 +395,33 @@ with tempfile.TemporaryDirectory() as temp:
         browser.close()
     exercise_slice_modes(app, server.server_port)
     exercise_link_while_upload_lags(app, server.server_port)
+    from inventory.activity import render_timeline
+    with app.app_context():
+        linked = app.db().execute(
+            "SELECT id FROM live_recordings WHERE batch_id IS NOT NULL AND batch_id != '' ORDER BY updated_at").fetchall()
+    assert linked, '边拍边录没有关联批次'
+    timelines = [render_timeline(Path(temp) / 'data', recording_id=row['id']) for row in linked]
+    combined = '\n'.join(timelines)
+
+    def at(text, label):
+        token = f'  {label}'
+        index = text.find(token)
+        assert index >= 0, label + '\n' + text
+        return index
+
+    # The last linked recording can be the refresh retry, which does not flush
+    # client logs. Order is checked on the recording that actually has each pair.
+    # armFinish posts /end without waiting, so the batch link can land before /end.
+    captured = next((text for text in timelines if '  抓拍' in text and '  结束' in text), '')
+    assert captured, '边拍边录没有抓拍和结束\n' + combined
+    assert at(captured, '开始录像') < at(captured, '抓拍') < at(captured, '结束'), captured
+    ended = next((text for text in timelines if '  片段' in text and '  /end' in text), '')
+    assert ended, '边拍边录没有片段和 /end\n' + combined
+    assert at(ended, '片段') < at(ended, '/end'), ended
+    filled = next((text for text in timelines if '  关联批次' in text and '  补漏任务' in text), '')
+    assert filled, '边拍边录没有关联后的补漏\n' + combined
+    assert at(filled, '关联批次') < at(filled, '补漏任务'), filled
+    lowered = combined.lower()
+    assert 'live-test' not in lowered and 'password' not in lowered and 'cookie' not in lowered
     server.shutdown()
 print('browser_live ok')

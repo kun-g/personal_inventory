@@ -118,6 +118,8 @@ OPERATIONS = (
               live.LinkLiveRecording, codes('not_found invalid_state')),
     Operation('/api/live/recordings/<recording_id>/backfill', 'POST', 'retry_live_backfill', live.LiveRecording,
               errors=codes('not_found invalid_state'), statuses=(200, 202)),
+    Operation('/api/client-events', 'POST', 'client_events', web.ClientEventsResult,
+              web.ClientEventsRequest, codes('invalid')),
     Operation('/api/showcase/photos/<kind>', 'POST', 'upload_showcase_photo', photos.UploadedPhoto,
               photos.UploadPhoto, request_media='multipart/form-data'),
     Operation('/api/photos/status', 'GET', 'photo_statuses', photos.PhotoStatuses),

@@ -1,11 +1,13 @@
 """HTTP adapter for one-frame live hints and chunked live recordings."""
 import hashlib
 import threading
+import time
 import uuid
 from pathlib import Path
 
 from flask import jsonify, request, session
 
+from inventory.activity import event as activity_event
 from inventory.errors import DomainError
 from inventory.live.gate import HintGate
 from inventory.live.media import assemble
@@ -56,8 +58,11 @@ def install(app):
             upload = request.files.get('frame')
             data = upload.read(MAX_HINT_BYTES + 1) if upload is not None else b''
             context = request.form.get('context') or ''
-            return jsonify(describe(
-                app.db(), data, model=app.live_model, timeout=app.live_timeout, context=context))
+            started = time.perf_counter()
+            result = describe(
+                app.db(), data, model=app.live_model, timeout=app.live_timeout, context=context)
+            _hint_event(app, result, started)
+            return jsonify(result)
         finally:
             app.live_gate.release(key, generation)
 
@@ -127,7 +132,7 @@ def install(app):
                 plan = apply(ctx, PlanFinish(
                     {'segment_count': count, 'incomplete': incomplete}, target=recording_id))
                 if plan.value.get('assemble') is not True:
-                    return operation_response(plan)
+                    return _finish_response(app, recording_id, plan)
                 outcome = assemble(app.config['DATA_DIR'], plan.value)
                 stored = apply(operation_context(), StoreAssembly({
                     'segment_count': count,
@@ -138,9 +143,9 @@ def install(app):
                     'video_relpath': outcome.video_relpath,
                 }, target=recording_id))
                 if not stored.value.get('stale'):
-                    return operation_response(stored)
+                    return _finish_response(app, recording_id, stored)
             stored.value.pop('stale', None)
-            return operation_response(stored)
+            return _finish_response(app, recording_id, stored)
 
     @app.post('/api/live/recordings/<recording_id>/batch')
     def link_live_recording(recording_id):
@@ -156,6 +161,32 @@ def install(app):
         json_body()
         return operation_response(apply(
             operation_context(), RetryBackfill({}, target=_recording_id(recording_id))))
+
+
+def _finish_response(app, recording_id, result):
+    value = result.value if isinstance(result.value, dict) else {}
+    error = value.get('error') if isinstance(value.get('error'), str) else ''
+    if '/' in error or 'live-recordings' in error:
+        error = ''
+    status = value.get('status') if isinstance(value.get('status'), str) else ''
+    activity_event(app.config['DATA_DIR'], 'live.recording.end', recording_id=recording_id,
+                   status=status, error=error[:180])
+    return operation_response(result)
+
+
+def _hint_event(app, result, started):
+    elapsed = int(round((time.perf_counter() - started) * 1000))
+    raw = request.form.get('recording_id') or ''
+    try:
+        recording_id = identifier(raw) if raw else ''
+    except DomainError:
+        recording_id = ''
+    name = result.get('name') if isinstance(result, dict) and isinstance(result.get('name'), str) else ''
+    fields = dict(name=name[:80], same_item=bool(result.get('same_item')),
+                  captured=bool(result.get('capture_suggested')), ms=elapsed)
+    if recording_id:
+        fields['recording_id'] = recording_id
+    activity_event(app.config['DATA_DIR'], 'live.hint', **fields)
 
 
 def _sequence(value):

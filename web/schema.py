@@ -45,5 +45,25 @@ class OpenAPIResult(WireModel):
     components: dict[str, JsonValue]
 
 
+class ClientEvent(WireModel):
+    time: str = ''
+    kind: str
+    recording_id: str = ''
+    batch_id: str = ''
+    message: str = ''
+    name: str = ''
+    status: str = ''
+    pending: int | None = None
+
+
+class ClientEventsRequest(WireModel):
+    events: list[ClientEvent]
+
+
+class ClientEventsResult(WireModel):
+    accepted: int
+    dropped: int
+
+
 class QRResult(RootModel[str]):
     root: str = Field(json_schema_extra={'format': 'binary'})
