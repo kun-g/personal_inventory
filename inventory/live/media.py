@@ -58,34 +58,15 @@ def assemble(data_dir, plan):
             _concat_ffmpeg(paths, destination)
         produced = True
         duration = probe_duration(destination)
-        if plan['slice_mode'] == 'A' and init_header_count(destination) != 1:
-            raise AssembleError('拼接失败：片段里出现了新的文件头，时长和片段对不上')
     except AssembleError as exc:
-        _discard_attempt(destination, produced or plan['slice_mode'] != 'A')
+        if produced or plan['slice_mode'] != 'A':
+            _discard(destination)
         return Assembly(ok=False, error=str(exc)[:500])
     if not duration_acceptable(duration, plan.get('started_at'), plan.get('ended_at')):
-        _discard_attempt(destination, True)
+        _discard(destination)
         return Assembly(ok=False, error='拼接失败：视频无法播放或时长不合理')
     destination.chmod(0o600)
     return Assembly(ok=True, duration=round(duration, 3), video_relpath=relative)
-
-
-def init_header_count(path):
-    """Count EBML and ftyp headers. Mode A must stay a single file after concat."""
-    count = 0
-    offset = 0
-    with Path(path).open('rb') as handle:
-        previous = b''
-        while True:
-            block = handle.read(1024 * 1024)
-            if not block:
-                break
-            window = previous + block
-            count += _count_new(window, b'\x1a\x45\xdf\xa3', len(previous), offset)
-            count += _count_ftyp(window, len(previous), offset)
-            offset += len(block)
-            previous = window[-16:]
-    return count
 
 
 def probe_duration(path):
@@ -214,47 +195,6 @@ def _safe(data_dir, relative):
 
 def _run(args, timeout):
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
-
-
-def _count_new(window, needle, carry, offset):
-    found = 0
-    start = 0
-    while True:
-        at = window.find(needle, start)
-        if at < 0:
-            return found
-        if offset + at >= offset + max(0, carry - (len(needle) - 1)):
-            found += 1
-        start = at + 1
-
-
-def _count_ftyp(window, carry, offset):
-    found = 0
-    start = 0
-    while True:
-        at = window.find(b'ftyp', start)
-        if at < 4:
-            if at < 0:
-                return found
-            start = at + 1
-            continue
-        size = int.from_bytes(window[at - 4:at], 'big')
-        absolute = offset + at
-        if size >= 8 and absolute >= offset + max(0, carry - 7):
-            found += 1
-        start = at + 4
-    return found
-
-
-def _discard_attempt(destination, remove_output):
-    parent = destination.parent
-    if parent.is_dir():
-        for path in parent.glob(destination.name + '.partial.*'):
-            _discard(path)
-        for path in parent.glob('concat-*.txt'):
-            _discard(path)
-    if remove_output:
-        _discard(destination)
 
 
 def _discard(path):

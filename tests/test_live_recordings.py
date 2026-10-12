@@ -189,18 +189,40 @@ def test_purge_command_requires_an_explicit_data_directory(tmp_path):
     assert '"removed": []' in completed.stdout
 
 
-def test_reopened_mode_a_with_a_second_header_is_not_ready(client, tmp_path):
+def test_mode_a_continuation_that_starts_a_new_file_is_rejected(client, tmp_path):
     app, http = client
     recording = _start(http, 'A')
-    assert _upload(http, recording, 1, _sample(tmp_path, 'A', name='head', color='red')).status_code == 200
-    assert _upload(http, recording, 2, _sample(tmp_path, 'A', name='tail', color='blue')).status_code == 200
-    ended = http.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 2}, headers=H)
-    assert ended.status_code == 200, ended.json
-    assert ended.json['status'] == 'concat_failed'
-    assert ended.json['video_ready'] is False
+    sample = _sample(tmp_path, 'A', name='header', color='red')
+    assert _upload(http, recording, 1, sample).status_code == 200
+    rejected = _upload(http, recording, 2, sample)
+    assert rejected.status_code == 400, rejected.json
+    assert '文件头' in rejected.json['error']
+    ftyp = _upload(http, recording, 2, b'\x00\x00\x00\x18ftypisom' + b'\x00' * 8)
+    assert ftyp.status_code == 400, ftyp.json
+    assert '文件头' in ftyp.json['error']
     folder = app.config['DATA_DIR'] / 'live-recordings' / recording
     assert not (folder / 'video.webm').exists()
-    assert list((folder / 'segments').iterdir())
+    assert list((folder / 'segments').iterdir()) == [folder / 'segments' / '000001.webm']
+
+
+def test_magic_bytes_inside_a_segment_still_concatenate(client, tmp_path):
+    app, http = client
+    sample = _sample(tmp_path, 'A', name='magic', color='green')
+    half = max(32, len(sample) // 2)
+    head, tail = sample[:half], sample[half:]
+    assert head[:4] == b'\x1a\x45\xdf\xa3'
+    assert tail[:4] != b'\x1a\x45\xdf\xa3'
+    assert tail[:8] != b'\x00\x00\x00\x18ftyp'[:8]
+    tail = tail + b'\x1a\x45\xdf\xa3' + b'\x00\x00\x00\x18ftyp'
+    recording = _start(http, 'A')
+    assert _upload(http, recording, 1, head).status_code == 200
+    assert _upload(http, recording, 2, tail).status_code == 200
+    ended = http.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 2}, headers=H)
+    assert ended.status_code == 200, ended.json
+    assert ended.json['status'] == 'ready', ended.json
+    video = app.config['DATA_DIR'] / 'live-recordings' / recording / 'video.webm'
+    assert video.is_file() and video.stat().st_size > 0
+    assert b'\x1a\x45\xdf\xa3' in video.read_bytes()[4:]
 
 
 def test_concurrent_end_keeps_one_playable_file(client, tmp_path):
@@ -232,6 +254,12 @@ def test_concat_timeout_is_a_failed_assembly_without_leftover_files(client, tmp_
     recording = _start(http, 'A')
     assert _upload(http, recording, 1, _sample(tmp_path, 'A', seconds=0.3)).status_code == 200
 
+    folder = app.config['DATA_DIR'] / 'live-recordings' / recording
+    kept_partial = folder / 'video.webm.partial.other'
+    kept_list = folder / 'concat-other.txt'
+    kept_partial.write_bytes(b'other')
+    kept_list.write_bytes(b'list')
+
     def expire(*args, **kwargs):
         raise subprocess.TimeoutExpired(cmd=args[0] if args else 'ffprobe', timeout=1)
 
@@ -242,7 +270,9 @@ def test_concat_timeout_is_a_failed_assembly_without_leftover_files(client, tmp_
     assert '超时' in ended.json['error']
     folder = app.config['DATA_DIR'] / 'live-recordings' / recording
     assert not (folder / 'video.webm').exists()
-    assert list(folder.glob('*.partial*')) == []
+    assert kept_partial.read_bytes() == b'other'
+    assert kept_list.read_bytes() == b'list'
+    assert list(folder.glob('video.webm.partial.*')) == [kept_partial]
     assert any((folder / 'segments').iterdir())
     again = http.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 1}, headers=H)
     assert again.status_code == 200 and again.json['status'] == 'concat_failed'
@@ -314,6 +344,59 @@ def test_empty_recording_id_does_not_delete_the_recording_root(tmp_path):
     assert discard_files(tmp_path / 'data', [{'id': '', 'batch_id': '', 'paths': ['video.webm']}]) == 0
     assert (root / 'purge.log').read_text(encoding='utf-8') == 'keep\n'
     assert (kept / 'video.webm').read_bytes() == b'abc'
+
+
+def test_ready_recording_is_not_reopened_by_a_larger_segment_count(client, tmp_path):
+    app, http = client
+    recording = _start(http, 'A')
+    assert _upload(http, recording, 1, _sample(tmp_path, 'A', seconds=0.3, name='kept')).status_code == 200
+    ended = http.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 1}, headers=H)
+    assert ended.status_code == 200 and ended.json['status'] == 'ready'
+    again = http.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 4}, headers=H)
+    assert again.status_code == 200, again.json
+    assert again.json['status'] == 'ready'
+    assert again.json['segment_count'] == 1
+    assert again.json['video_ready'] is True
+    assert (app.config['DATA_DIR'] / 'live-recordings' / recording / 'video.webm').is_file()
+
+
+def test_stale_recording_is_abandoned_and_a_later_purge_removes_it(client):
+    app, http = client
+    stale = _start(http, 'A')
+    fresh = _start(http, 'A')
+    assert _upload(http, stale, 1, b'\x1a\x45\xdf\xa3' + b'a' * 16).status_code == 200
+    assert _upload(http, fresh, 1, b'\x1a\x45\xdf\xa3' + b'b' * 16).status_code == 200
+    old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    with app.app_context():
+        app.db().execute(
+            'UPDATE live_recordings SET created_at=?, updated_at=? WHERE id=?', (old, old, stale))
+        app.db().execute(
+            'UPDATE live_recording_segments SET received_at=? WHERE recording_id=?', (old, stale))
+        app.db().commit()
+    planned = _plan(app)
+    assert stale not in {item['id'] for item in planned['removed']}
+    with app.app_context():
+        row = app.db().execute(
+            'SELECT status, error, purge_after FROM live_recordings WHERE id=?', (stale,)).fetchone()
+        fresh_status = app.db().execute(
+            'SELECT status FROM live_recordings WHERE id=?', (fresh,)).fetchone()['status']
+    assert row['status'] == 'abandoned'
+    assert row['error'] == '超过 24 小时没有新片段'
+    assert fresh_status == 'recording'
+    segment = app.config['DATA_DIR'] / 'live-recordings' / stale / 'segments' / '000001.webm'
+    assert segment.is_file()
+    due = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    with app.app_context():
+        app.db().execute('UPDATE live_recordings SET purge_after=? WHERE id=?', (due, stale))
+        app.db().commit()
+    removed = _purge(app)
+    assert stale in {item['id'] for item in removed['removed']}
+    assert not segment.exists()
+    log = (app.config['DATA_DIR'] / 'live-recordings' / 'purge.log').read_text(encoding='utf-8')
+    assert stale in log and '000001.webm' in log
+    with app.app_context():
+        status = app.db().execute('SELECT status FROM live_recordings WHERE id=?', (stale,)).fetchone()['status']
+    assert status == 'deleted'
 
 
 def _start(http, mode, started=''):

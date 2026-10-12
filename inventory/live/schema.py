@@ -43,7 +43,7 @@ class LiveSegmentUpload(WireModel):
 
 class LiveRecording(WireModel):
     id: str
-    status: Literal['recording', 'awaiting_segments', 'ready', 'concat_failed', 'deleted']
+    status: Literal['recording', 'awaiting_segments', 'ready', 'concat_failed', 'abandoned', 'deleted']
     status_label: str
     slice_mode: Literal['A', 'B']
     segment_count: int | None = None

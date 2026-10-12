@@ -51,6 +51,14 @@ const LiveRecorder = (() => {
   if (saved && saved.id && saved.ended !== true) return {previousId: saved.id, startNew: true};
   return {previousId: '', startNew: true};
  }
+ function pendingSessions(rows) {
+  const byId = new Map();
+  for (const row of rows || []) {
+   if (!row || typeof row !== 'object' || !row.id || row.ended === true) continue;
+   byId.set(row.id, row);
+  }
+  return [...byId.values()];
+ }
  function chunkPlan(byteLength, mode) {
   const size = Number(byteLength) || 0;
   if (size <= MAX_SEGMENT_BYTES) return {parts: 1, oversized: false};
@@ -77,6 +85,7 @@ const LiveRecorder = (() => {
  let retryTimer = 0;
  let epoch = 0;
  let finishFlight = null;
+ let closing = new Map();
  let onStatus = () => {};
 
  function emit() {
@@ -117,11 +126,26 @@ const LiveRecorder = (() => {
    tx.onabort = () => reject(tx.error || new Error('本地存储失败'));
   }));
  }
- function saveSession(value) {
-  return transact('meta', 'readwrite', store => store.put(value, 'active'));
+ function metaRecord(value) {
+  return {
+   id: value.id, mode: value.mode, startedAt: value.startedAt, nextSequence: value.nextSequence,
+   ending: value.ending === true, ended: value.ended === true, oversized: value.oversized === true,
+  };
+ }
+ function saveSession(value, options) {
+  const record = metaRecord(value);
+  const current = !options || options.current !== false;
+  return transact('meta', 'readwrite', store => {
+   if (record.ended) store.delete('session:' + record.id);
+   else store.put(record, 'session:' + record.id);
+   if (current) store.put(record, 'active');
+  });
  }
  function loadSession() {
   return transact('meta', 'readonly', store => store.get('active'));
+ }
+ function listSessions() {
+  return transact('meta', 'readonly', store => store.getAll()).then(rows => pendingSessions(rows));
  }
  function saveSegment(record) {
   return transact('segments', 'readwrite', store => store.put(record, record.sessionId + ':' + record.sequence));
@@ -243,47 +267,73 @@ const LiveRecorder = (() => {
   await deleteSegment(owner.id, record.sequence);
   if (session && session.id === owner.id) session.serverStatus = data.status;
  }
- async function closeRecorded(owner) {
-  if (!owner || !owner.id || owner.ended === true) return;
-  const rows = await listSegments(owner.id);
-  for (const row of rows.slice().sort((left, right) => left.sequence - right.sequence)) {
-   if (!row.oversized) await uploadOwned(owner, row);
+ function closeRecorded(owner) {
+  if (!owner || !owner.id || owner.ended === true) return Promise.resolve();
+  const existing = closing.get(owner.id);
+  if (existing) return existing;
+  const run = enqueueUpload(() => finishOwned(owner)).finally(() => closing.delete(owner.id));
+  closing.set(owner.id, run);
+  return run;
+ }
+ async function finishOwned(owner) {
+  const rows = (await listSegments(owner.id)).slice().sort((left, right) => left.sequence - right.sequence);
+  const pendingRows = rows.filter(row => !row.oversized);
+  if (session && session.id === owner.id) {
+   session.ending = true;
+   session.pending = pendingRows.length;
+   if (pendingRows.length) emit();
   }
-  const oversized = owner.oversized === true || rows.some(row => row.oversized);
-  const highest = rows.reduce((max, row) => Math.max(max, Number(row.sequence) || 0), 0);
+  for (const row of pendingRows) {
+   await uploadOwned(owner, row);
+   if (session && session.id === owner.id) {
+    session.uploaded = (session.uploaded || 0) + 1;
+    session.pending = Math.max(0, (session.pending || 1) - 1);
+    emit();
+   }
+  }
+  const refreshed = await listSegments(owner.id);
+  const oversized = owner.oversized === true || refreshed.some(row => row.oversized);
+  const highest = refreshed.reduce((max, row) => Math.max(max, Number(row.sequence) || 0), 0);
   const total = Math.max(highest, (Number(owner.nextSequence) || 1) - 1);
   if (total >= 1) {
-   await api('/api/live/recordings/' + owner.id + '/end', {method: 'POST', body: {segment_count: total, incomplete: oversized}, timeout: END_TIMEOUT_MS, background: true});
+   const result = await api('/api/live/recordings/' + owner.id + '/end', {method: 'POST', body: {segment_count: total, incomplete: oversized}, timeout: END_TIMEOUT_MS, background: true});
+   const terminal = result && (result.status === 'ready' || result.status === 'concat_failed');
+   if (session && session.id === owner.id) {
+    session.serverStatus = result && result.status;
+    session.missing = result && result.missing || [];
+   }
+   if (!terminal) throw new Error('片段还没齐');
   }
-  const current = await loadSession().catch(() => null);
-  if (!current || current.id !== owner.id) return;
+  const current = session && session.id === owner.id;
   await saveSession({
-   id: current.id, mode: current.mode || owner.mode, startedAt: current.startedAt || owner.startedAt,
-   nextSequence: current.nextSequence || owner.nextSequence, ending: true, ended: true, oversized,
-  });
-  if (session && session.id === owner.id) {
+   id: owner.id, mode: owner.mode, startedAt: owner.startedAt, nextSequence: owner.nextSequence,
+   ending: true, ended: true, oversized,
+  }, {current});
+  if (current) {
    session.ended = true;
    session.oversized = oversized;
+   session.pending = 0;
    session.serverStatus = oversized ? 'concat_failed' : session.serverStatus;
    emit();
   }
  }
- async function uploadPending() {
-  if (!session) return;
-  const plan = resumePlan(await listSegments(session.id), session.nextSequence);
-  session.nextSequence = plan.nextSequence;
-  session.pending = plan.upload.length;
-  emit();
-  for (const sequence of plan.upload) await enqueueUpload(() => uploadOne(sequence));
-  await uploads;
+ async function settleOpen() {
+  const open = await listSessions();
+  const keep = session && session.recording && session.ending !== true ? session.id : '';
+  let failure = null;
+  for (const item of open) {
+   if (item.id === keep) continue;
+   try { await closeRecorded(item); }
+   catch (error) { failure = error; }
+  }
+  if (failure) throw failure;
  }
-
  async function start(stream) {
   try {
    epoch += 1;
    await stopRecorder();
    const saved = await loadSession().catch(() => null);
-   const previous = handoff(saved);
+   if (saved && saved.id && saved.ended !== true) await saveSession(saved, {current: false});
    const params = pageParams();
    const next = {
     id: (typeof uid === 'function' ? uid() : crypto.randomUUID()),
@@ -303,9 +353,11 @@ const LiveRecorder = (() => {
    session.recording = true;
    emit();
    beginRecorder(stream);
-   if (previous.previousId && saved && saved.id === previous.previousId && saved.id !== next.id) {
-    void closeRecorded(saved).catch(error => { if (session) session.detail = error.message; emit(); });
-   }
+   void settleOpen().catch(error => {
+    if (session) session.detail = error && error.message || '';
+    emit();
+    scheduleRetry();
+   });
   } catch (error) { fail(error); }
  }
  function pause() {
@@ -316,7 +368,14 @@ const LiveRecorder = (() => {
  }
  function scheduleRetry() {
   clearTimeout(retryTimer);
-  retryTimer = setTimeout(() => { finish().catch(error => fail(error)); }, 3000);
+  retryTimer = setTimeout(() => {
+   const job = session && session.recording && session.ending !== true ? settleOpen() : finish();
+   Promise.resolve(job).catch(error => {
+    if (session) session.detail = error && error.message || '';
+    emit();
+    scheduleRetry();
+   });
+  }, 3000);
  }
  function finish() {
   if (finishFlight) return finishFlight;
@@ -327,39 +386,20 @@ const LiveRecorder = (() => {
   try {
    if (!session) {
     const saved = await loadSession().catch(() => null);
-    if (!saved || !saved.id) return 0;
-    session = Object.assign({pending: 0, uploaded: 0, recording: false}, saved);
+    if (saved && saved.id && saved.ended !== true) {
+     session = Object.assign({pending: 0, uploaded: 0, recording: false, oversized: saved.oversized === true}, saved);
+    }
    }
-   session.ending = true;
-   session.recording = false;
-   await remember(session);
-   await stopRecorder();
-   await uploadPending();
-   const rows = await listSegments(session.id);
-   const pendingRows = rows.filter(row => !row.oversized);
-   session.oversized = session.oversized === true || rows.some(row => row.oversized);
-   session.pending = pendingRows.length;
-   if (pendingRows.length) {
-    emit();
-    scheduleRetry();
-    return pendingRows.length;
-   }
-   const total = session.nextSequence - 1;
-   if (total < 1) {
-    session.ended = true;
+   if (session && session.id && session.ended !== true) {
+    session.ending = true;
+    session.recording = false;
     await remember(session);
-    emit();
-    return 0;
+    await stopRecorder();
    }
-   const result = await api('/api/live/recordings/' + session.id + '/end', {method: 'POST', body: {segment_count: total, incomplete: session.oversized === true}, timeout: END_TIMEOUT_MS, background: true});
-   session.serverStatus = result.status;
-   session.missing = result.missing || [];
-   session.ended = result.status === 'ready' || result.status === 'concat_failed';
-   if (session.ended) clearTimeout(retryTimer);
-   else scheduleRetry();
-   await remember(session);
+   await settleOpen();
+   if (session && session.ended) clearTimeout(retryTimer);
    emit();
-   return session.ended ? 0 : (result.missing || []).length;
+   return session && session.ended !== true ? (session.pending || 1) : 0;
   } catch (error) {
    if (session) session.detail = error.message;
    emit();
@@ -374,21 +414,26 @@ const LiveRecorder = (() => {
  }
  function resume() {
   const seen = epoch;
-  loadSession().then(saved => {
-   if (!saved || !saved.id || saved.ended === true) return null;
-   if (seen !== epoch) {
-    if (session && saved.id !== session.id) return closeRecorded(saved);
-    return null;
+  return loadSession().then(async saved => {
+   if (seen !== epoch) return settleOpen();
+   if (saved && saved.id && saved.ended !== true && (!session || session.id === saved.id)) {
+    session = Object.assign({
+     pending: 0, uploaded: 0, recording: false, oversized: saved.oversized === true,
+     sliceMs: configuredSliceMs(pageParams()),
+    }, saved);
+    if (typeof window !== 'undefined') window.__liveRecordingId = saved.id;
    }
-   session = Object.assign({pending: 0, uploaded: 0, recording: false, oversized: saved.oversized === true, sliceMs: configuredSliceMs(pageParams())}, saved);
-   if (typeof window !== 'undefined') window.__liveRecordingId = saved.id;
-   return closeRecorded(saved);
-  }).catch(error => fail(error));
+   return settleOpen();
+  }).catch(error => {
+   if (session) session.detail = error && error.message || '';
+   emit();
+   scheduleRetry();
+  });
  }
 
  return {
   SLICE_MODE, SLICE_MS, BITS_PER_SECOND, MAX_SEGMENT_BYTES, END_TIMEOUT_MS, configuredMode, configuredSliceMs,
-  recordStatus, takeSequence, resumePlan, segmentTooLarge, handoff, chunkPlan, pickMime, missingSequences,
+  recordStatus, takeSequence, resumePlan, segmentTooLarge, handoff, pendingSessions, chunkPlan, pickMime, missingSequences,
   bindStatus, start, pause, finish, linkBatch, resume, pendingCount,
  };
 })();

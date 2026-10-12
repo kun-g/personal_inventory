@@ -47,6 +47,14 @@ test('opening the camera again settles the old session and starts a new one', ()
  assert.deepEqual(recorder.handoff({id: 'old', ended: true}), {previousId: '', startNew: true});
  assert.deepEqual(recorder.handoff(null), {previousId: '', startNew: true});
  assert.ok(recorder.END_TIMEOUT_MS > 180000);
+ const open = recorder.pendingSessions([
+  {id: 'sess-1', ended: false, nextSequence: 3},
+  {id: 'sess-2', ended: false, nextSequence: 2},
+  {id: 'sess-1', ended: false, nextSequence: 3},
+  {id: 'sess-3', ended: true},
+  null,
+ ]);
+ assert.deepEqual(open.map(item => item.id), ['sess-1', 'sess-2']);
 });
 
 test('missing sequence numbers stay missing until those bytes arrive', () => {
@@ -58,4 +66,105 @@ test('mime selection prefers a complete mp4 and still has a webm fallback', () =
  assert.equal(recorder.pickMime(type => type === 'video/webm'), 'video/webm');
  assert.equal(recorder.pickMime(type => type.startsWith('video/mp4')), 'video/mp4');
  assert.equal(recorder.BITS_PER_SECOND, 2000000);
+});
+
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+function memoryIndexedDb() {
+ const stores = {meta: new Map(), segments: new Map()};
+ function clone(value) {
+  if (value === undefined) return undefined;
+  return structuredClone(value);
+ }
+ function transaction(storeName) {
+  const store = stores[storeName];
+  const tx = {};
+  tx.objectStore = () => ({
+   put(value, key) { store.set(key, clone(value)); return {}; },
+   delete(key) { store.delete(key); return {}; },
+   get(key) { return {result: clone(store.get(key))}; },
+   getAll() { return {result: [...store.values()].map(clone)}; },
+  });
+  queueMicrotask(() => { if (typeof tx.oncomplete === 'function') tx.oncomplete(); });
+  return tx;
+ }
+ return {
+  stores,
+  open() {
+   const request = {result: {transaction}};
+   queueMicrotask(() => { if (typeof request.onsuccess === 'function') request.onsuccess(); });
+   return request;
+  },
+ };
+}
+
+class FakeRecorder {
+ constructor() { FakeRecorder.last = this; this.state = 'inactive'; }
+ static isTypeSupported() { return true; }
+ start() { this.state = 'recording'; }
+ stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+}
+
+function heldTimers() {
+ const queued = [];
+ return {
+  setTimeout(fn) { queued.push(fn); return queued.length; },
+  clearTimeout(id) { if (id) queued[id - 1] = null; },
+ };
+}
+
+function loadRecorder(indexedDB, extras) {
+ const context = vm.createContext(Object.assign({
+  indexedDB, console, Blob, FormData, URLSearchParams, crypto, window: {}, MediaRecorder: FakeRecorder,
+ }, extras));
+ const source = fs.readFileSync(path.join(__dirname, '../static/live-recorder.js'), 'utf8');
+ vm.runInContext(source + '\nglobalThis.LiveRecorder = LiveRecorder;\n', context);
+ return context.LiveRecorder;
+}
+
+async function flush() {
+ for (let step = 0; step < 20; step += 1) await new Promise(resolve => setImmediate(resolve));
+}
+
+test('an offline reopen keeps every unfinished session until each one uploads and ends', async () => {
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ let online = false;
+ async function api(requestPath, options) {
+  calls.push({path: String(requestPath), body: options && options.body, online});
+  if (!online) throw new Error('offline');
+  if (String(requestPath).endsWith('/end')) return {status: 'ready', missing: []};
+  return {status: 'recording'};
+ }
+ const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+ let nextId = 0;
+ const timers = heldTimers();
+ const first = loadRecorder(indexedDB, {
+  api, uid() { return ids[nextId++]; }, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+ });
+ async function recordChunks(count) {
+  await first.start({});
+  for (let index = 0; index < count; index += 1) {
+   FakeRecorder.last.ondataavailable({data: new Blob([Uint8Array.from([index + 1, 2, 3, 4])])});
+  }
+  await first.pause();
+ }
+ await recordChunks(2);
+ await recordChunks(1);
+ await flush();
+ assert.deepEqual([...indexedDB.stores.segments.keys()].sort(), [ids[0] + ':1', ids[0] + ':2', ids[1] + ':1']);
+ online = true;
+ const second = loadRecorder(indexedDB, {
+  api, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+ });
+ await second.resume();
+ const ends = calls.filter(call => call.online && call.path.endsWith('/end'));
+ assert.equal(ends.length, 2);
+ const counts = Object.fromEntries(ends.map(call => [call.path.split('/')[4], call.body.segment_count]));
+ assert.equal(counts[ids[0]], 2);
+ assert.equal(counts[ids[1]], 1);
+ assert.deepEqual([...indexedDB.stores.segments.keys()], []);
+ assert.deepEqual([...indexedDB.stores.meta.keys()].filter(key => String(key).startsWith('session:')), []);
 });

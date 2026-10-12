@@ -13,6 +13,7 @@ from inventory.values import identifier, now
 MAX_SEGMENT_BYTES = 10 * 1024 * 1024
 MAX_SEGMENTS = 20000
 RETENTION_DAYS = 30
+ABANDON_HOURS = 24
 SLICE_MODES = ('A', 'B')
 MEDIA_TYPES = {'video/webm': 'webm', 'video/mp4': 'mp4'}
 STATUSES = {
@@ -20,6 +21,7 @@ STATUSES = {
     'awaiting_segments': '等待补传',
     'ready': '已上传',
     'concat_failed': '拼接失败',
+    'abandoned': '已放弃',
     'deleted': '已删除',
 }
 
@@ -107,6 +109,8 @@ class AcceptSegment(Command):
             raise DomainError('invalid', '同一段录像的片段格式必须一致')
         if row['slice_mode'] == 'A' and sequence == 1:
             _require_file_header(ctx, stored_name, family)
+        if row['slice_mode'] == 'A' and sequence > 1:
+            _reject_new_header(ctx, stored_name)
         _require_hash(ctx, stored_name, digest, size)
         ctx.conn.execute(
             '''INSERT INTO live_recording_segments(
@@ -134,6 +138,8 @@ class PlanFinish(Command):
         row = _get(ctx.conn, recording_id)
         if row['status'] == 'deleted':
             raise DomainError('invalid_state', '这段录像已经删除')
+        if row['status'] == 'ready':
+            return public(ctx.conn, row)
         segments = _segment_rows(ctx.conn, recording_id)
         received = {segment['sequence'] for segment in segments}
         if any(sequence > count for sequence in received):
@@ -244,12 +250,13 @@ class PurgeRecordings(Command):
 
     def _execute(self, ctx):
         marked = _mark_reviewed(ctx.conn)
+        _abandon_stale(ctx.conn)
         removed = []
         clock = _parse_time(now())
         rows = ctx.conn.execute(
             '''SELECT * FROM live_recordings
                WHERE reviewed_at IS NOT NULL AND purge_after IS NOT NULL
-                 AND status IN ('ready', 'concat_failed', 'awaiting_segments')''')
+                 AND status IN ('ready', 'concat_failed', 'awaiting_segments', 'abandoned')''')
         for row in rows:
             due = _parse_time(row['purge_after'])
             if due is None or clock is None or due > clock:
@@ -279,7 +286,7 @@ class ConfirmPurge(Command):
         for value in ids:
             recording_id = identifier(value)
             row = _find(ctx.conn, recording_id)
-            if row is None or row['status'] not in ('ready', 'concat_failed', 'awaiting_segments'):
+            if row is None or row['status'] not in ('ready', 'concat_failed', 'awaiting_segments', 'abandoned'):
                 continue
             due = _parse_time(row['purge_after'])
             if row['reviewed_at'] is None or due is None or clock is None or due > clock:
@@ -360,6 +367,38 @@ def discard_files(data_dir, removed):
     return len(lines)
 
 
+def _abandon_stale(conn):
+    """Give up on a recording that is still open and has had no segment for a day."""
+    clock = _parse_time(now())
+    if clock is None:
+        return
+    limit = timedelta(hours=ABANDON_HOURS)
+    rows = conn.execute("SELECT * FROM live_recordings WHERE status='recording'")
+    for row in rows:
+        latest = conn.execute(
+            'SELECT MAX(received_at) AS received_at FROM live_recording_segments WHERE recording_id=?',
+            (row['id'],)).fetchone()
+        activity = latest['received_at'] if latest and latest['received_at'] else (row['updated_at'] or row['created_at'])
+        seen = _parse_time(activity)
+        if seen is None or clock - seen < limit:
+            continue
+        stamp = now()
+        message = f'超过 {ABANDON_HOURS} 小时没有新片段'
+        if row['purge_after']:
+            conn.execute(
+                '''UPDATE live_recordings
+                   SET status='abandoned', ended_at=?, error=?, updated_at=?
+                   WHERE id=? AND status='recording' ''',
+                (stamp, message, stamp, row['id']))
+        else:
+            purge_after = (clock + timedelta(days=RETENTION_DAYS)).isoformat()
+            conn.execute(
+                '''UPDATE live_recordings
+                   SET status='abandoned', ended_at=?, error=?, reviewed_at=?, purge_after=?, updated_at=?
+                   WHERE id=? AND status='recording' ''',
+                (stamp, message, stamp, purge_after, stamp, row['id']))
+
+
 def _mark_reviewed(conn):
     marked = 0
     rows = conn.execute(
@@ -435,6 +474,13 @@ def _require_file_header(ctx, stored_name, family):
     header = path.read_bytes()[:12] if path.is_file() else b''
     if sniff_media(header) != family:
         raise DomainError('invalid', '片段不是完整的视频文件')
+
+
+def _reject_new_header(ctx, stored_name):
+    path = _contained(ctx.data_dir, stored_name)
+    header = path.read_bytes()[:12] if path.is_file() else b''
+    if sniff_media(header):
+        raise DomainError('invalid', '片段开头是新的文件头，不能接到上一段后面')
 
 
 def _require_hash(ctx, stored_name, digest, size):

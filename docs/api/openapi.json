@@ -5151,6 +5151,7 @@
               "awaiting_segments",
               "ready",
               "concat_failed",
+              "abandoned",
               "deleted"
             ],
             "title": "Status",
