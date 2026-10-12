@@ -20,6 +20,7 @@ class Context:
     showcase_background: Callable | None = None
     photo_state: Callable | None = None
     merge_attribute_history: Callable | None = None
+    present: Callable | None = None
     model: VisionModel = field(default_factory=configured_model)
     data_dir: Path | None = None
     _pending: set = field(default_factory=set, init=False)

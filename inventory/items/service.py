@@ -4,7 +4,8 @@ transaction_item is a temporary compatibility shim for the original kernel API;
 HTTP uses CreateItem/UpdateItem and CLI uses NormalizeCategory through apply.
 """
 import json
-from inventory.items.attribute_schema import accept_extraction
+from inventory.items.attribute_schema import ITEM_TYPE, AttributesInvalid, accept_extraction, adopted_document
+from inventory.items.attributes import set_attributes
 from decimal import Decimal
 
 from inventory import _operations_impl as operations
@@ -139,6 +140,72 @@ def create_candidate(ctx, row, batch_photos, *, reason):
     """Internal composition in a batch operation; owns item insertion and audit."""
     fields = validate_candidate(ctx, row, batch_photos)
     return _write(ctx, row['id'], fields, reason=reason)
+
+
+def parse_attribute_selection(raw):
+    """Normalize an explicit adoption. Absent or empty selections write nothing."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {ITEM_TYPE, 'parameters', 'capabilities', 'adopted_by'}:
+        raise DomainError('invalid', '属性采用的格式无效')
+    item_type = raw.get(ITEM_TYPE, '')
+    parameters = raw.get('parameters', {})
+    capabilities = raw.get('capabilities', [])
+    if item_type is None:
+        item_type = ''
+    if not isinstance(item_type, str) or len(item_type.strip()) > 32:
+        raise DomainError('invalid', '物品类型无效')
+    if not isinstance(parameters, dict) or not isinstance(capabilities, list):
+        raise DomainError('invalid', '属性采用的格式无效')
+    if (len(parameters) > 24 or len(capabilities) > 12 or
+            any(not isinstance(key, str) or not isinstance(value, str) or len(value) > 120
+                for key, value in parameters.items()) or
+            any(not isinstance(name, str) or len(name) > 120 for name in capabilities)):
+        raise DomainError('invalid', '属性采用的格式无效')
+    cleaned = {
+        ITEM_TYPE: item_type.strip(),
+        'parameters': {key: value.strip() for key, value in parameters.items() if value.strip()},
+        'capabilities': [name.strip() for name in capabilities if isinstance(name, str) and name.strip()],
+    }
+    if not cleaned[ITEM_TYPE] and not cleaned['parameters'] and not cleaned['capabilities']:
+        return None
+    return cleaned
+
+
+def seal_attribute_selection(actor, selection):
+    """Remember that a person adopted these fields. An agent cannot create that record."""
+    if selection is None:
+        return None
+    if actor == 'mcp':
+        raise DomainError('invalid', '代理不能代为采用属性')
+    return {**selection, 'adopted_by': 'web'}
+
+
+def adopt_candidate_attributes(ctx, row, *, reason):
+    """Write attributes the reviewer adopted, in the batch transaction."""
+    selection = row.get('attribute_selection')
+    if not selection:
+        return None
+    try:
+        document = adopted_document(row['category'], row.get('attributes'), selection, row.get('model') or '')
+    except AttributesInvalid as exc:
+        raise _adoption_error(row, str(exc)) from None
+    if document is None:
+        return None
+    try:
+        return set_attributes(
+            ctx, row['id'], {'document': document, 'version': 0}, reason=reason,
+            user_adoption=selection.get('adopted_by') == 'web')
+    except DomainError as exc:
+        if exc.code != 'invalid':
+            raise
+        raise _adoption_error(row, exc.message) from None
+
+
+def _adoption_error(row, message):
+    name = row.get('name') or '这条候选'
+    return DomainError('invalid', f'「{name}」的属性没有写入：{message}',
+                       details={'candidate_id': row['id'], 'name': name})
 
 
 def validate_candidate(ctx, row, batch_photos):

@@ -94,7 +94,7 @@ def replace_document(ctx, item_id, document, version, reason):
                           reason=operations._reason(ctx, reason))
 
 
-def set_attributes(ctx, item_id, payload, *, reason):
+def set_attributes(ctx, item_id, payload, *, reason, user_adoption=False):
     from inventory.items.attribute_schema import AttributesInvalid
     version = payload.get('version')
     if type(version) is not int or version < 0:
@@ -105,10 +105,11 @@ def set_attributes(ctx, item_id, payload, *, reason):
     try:
         from inventory.items.attribute_schema import keep_masked_originals, normalize_document
         document = keep_masked_originals(
-            normalize_document(item['category'], payload.get('document'), item['model']), current)
+            normalize_document(item['category'], payload.get('document'), item['model'], stored=current), current)
     except AttributesInvalid as exc:
         raise DomainError('invalid', str(exc)) from None
-    _reject_agent_confirmation(ctx.actor, document, current)
+    if not user_adoption:
+        _reject_agent_confirmation(ctx.actor, document, current)
     history_id = _record(ctx.conn, item_id, None if current_version == 0 else current, document, reason)
     stored = json.dumps(document, ensure_ascii=False, sort_keys=True)
     stamp = now()
@@ -186,3 +187,22 @@ def assert_attribute_revert(ctx, item_id, history_id, current_version, restored_
     links = restorations(ctx.conn, item_id, 'attributes')
     if history_id in protected or active_events(current_version, links, events) != active_events(restored_version, links, events):
         raise DomainError('stock_committed', '这条属性历史跨过候选合并，请撤销整次合并')
+
+
+def preview_attribute_types(conn):
+    """List type suggestions for stored attribute documents. This never writes."""
+    from inventory.items.attribute_schema import ITEM_TYPE, suggest_item_type
+    suggestions = []
+    rows = conn.execute('''SELECT i.id, i.name, i.model, i.category, a.document
+        FROM item_attributes a JOIN items i ON i.id = a.item_id ORDER BY i.created_at''')
+    for row in rows:
+        document = json.loads(row['document']) if row['document'] else {}
+        if not isinstance(document, dict) or document.get(ITEM_TYPE):
+            continue
+        suggested = suggest_item_type(row['category'], name=row['name'], model=row['model'] or '', document=document)
+        if not suggested:
+            continue
+        suggestions.append({
+            'item_id': row['id'], 'name': row['name'], 'category': row['category'], ITEM_TYPE: suggested,
+        })
+    return {'applied': False, 'suggestions': suggestions}

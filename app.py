@@ -229,25 +229,28 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     @app.get('/api/items')
     def items():
         from attributes import matches as attribute_matches
+        from inventory.items.attribute_schema import ITEM_TYPE
         capability = request.args.get('capability', '').strip()
         parameter = request.args.get('parameter', '').strip()
         value = request.args.get('value', '').strip()
         category = request.args.get('category', '').strip()
+        item_type = request.args.get(ITEM_TYPE, '').strip()
         if bool(parameter) != bool(value):
             raise DomainError('invalid', '参数筛选需要同时给出 parameter 和 value')
         rows = db().execute('SELECT * FROM items ORDER BY created_at DESC').fetchall()
-        if not capability and not parameter and not category:
+        if not capability and not parameter and not category and not item_type:
             return jsonify([item_dict(row) for row in rows])
         documents = {}
-        if capability or parameter:
+        if capability or parameter or item_type:
             documents = {row['item_id']: json.loads(row['document'])
                          for row in db().execute('SELECT item_id, document FROM item_attributes')}
         found = []
         for row in rows:
             if category and row['category'] != category:
                 continue
-            if (capability or parameter) and not attribute_matches(
-                    documents.get(row['id']), capability=capability, parameter=parameter, value=value):
+            if (capability or parameter or item_type) and not attribute_matches(
+                    documents.get(row['id']), capability=capability, parameter=parameter, value=value,
+                    item_type=item_type):
                 continue
             found.append(item_dict(row))
         return jsonify(found)
