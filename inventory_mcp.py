@@ -1204,6 +1204,80 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                 location_id=location_id, quantity=quantity, reason=reason, version=item['version'])
         return client.write('move_stock', [item_id, location_id, quantity, reason], request_key, prepare)
 
+    @tool(annotations=READ)
+    def get_item_purchases(item_id: str) -> dict:
+        """查看物品的购买记录、订单关联、候选和修改历史。未知金额是「未知」，不是 0。"""
+        return client.json('GET', f'/api/items/{uuid.UUID(item_id)}/purchases')
+
+    @tool(annotations=READ)
+    def list_purchase_line_items(line_id: str) -> dict:
+        """查看一条订单商品关联了哪些物品。来源条目归档时仍返回关联，并带来源说明。"""
+        if not line_id or len(line_id) > 300 or '/' in line_id or '\\' in line_id:
+            raise InventoryError('订单商品编号无效')
+        return client.json('GET', f'/api/purchase-lines/{line_id}/items')
+
+    @tool(annotations=WRITE, description='人工补录或修改一件物品的购买信息。changes 只含要写的字段；金额留空表示未知，不要用 0 表示未知。'
+          '显式 0 才会记为实付 0。purchase_id 为空时新建，否则更新该记录。不修改数量、位置或状态。'
+          '必须提供 request_key，同一次重试复用，新的补录换新值。' + RETRY)
+    def record_item_purchase(item_id: str, changes: dict, reason: str, request_key: str, purchase_id: str = '') -> dict:
+        require_request_key(request_key)
+        item_id = str(uuid.UUID(item_id))
+        reason = reason_text(reason)
+
+        def prepare(op):
+            if purchase_id:
+                pid = str(uuid.UUID(purchase_id))
+                current = client.json('GET', f'/api/items/{item_id}/purchases')
+                row = next((record for record in current['records'] if record['id'] == pid), None)
+                if row is None:
+                    raise InventoryError('购买记录不存在')
+                return 'PUT', f'/api/items/{item_id}/purchases/{pid}', {
+                    'version': row['version'], 'reason': reason, 'changes': changes}
+            return 'POST', f'/api/items/{item_id}/purchases', {'version': 0, 'reason': reason, 'changes': changes}
+
+        return client.write('record_item_purchase', [item_id, changes, reason, purchase_id], request_key, prepare)
+
+    @tool(annotations=WRITE, description='确认、否定、纠错或解绑物品与订单商品的关联。action 为 confirm、reject、correct、unlink。'
+          'confirm 会按订单生成购买信息，未知成本保持未知。correct 可带 replacement_line_id 改绑到另一条订单商品。'
+          '不修改数量、位置或状态。退款和非实物订单不能确认。必须提供 request_key。' + RETRY)
+    def decide_purchase_link(item_id: str, line_id: str, action: Literal['confirm', 'reject', 'correct', 'unlink'],
+                             reason: str, request_key: str, evidence: str = '', replacement_line_id: str = '',
+                             source: Literal['manual', 'match'] = 'manual') -> dict:
+        require_request_key(request_key)
+        item_id = str(uuid.UUID(item_id))
+        reason = reason_text(reason)
+
+        def prepare(op):
+            current = client.json('GET', f'/api/items/{item_id}/purchases')
+            link = next((row for row in current['links'] if row['line_id'] == line_id), None)
+            payload = {'line_id': line_id, 'action': action, 'version': 0 if link is None else link['version'],
+                       'reason': reason, 'source': source}
+            if evidence:
+                payload['evidence'] = evidence
+            if replacement_line_id:
+                payload['replacement_line_id'] = replacement_line_id
+            return 'POST', f'/api/items/{item_id}/purchase-links', payload
+
+        return client.write('decide_purchase_link', [item_id, line_id, action, reason, evidence, replacement_line_id, source],
+                            request_key, prepare)
+
+    @tool(annotations=WRITE, description='按购买信息历史撤销一条购买记录，恢复该次修改之前的字段。不修改数量、位置或状态。'
+          'history_id 来自 get_item_purchases。必须提供 request_key，新的撤销换新值。' + RETRY)
+    def revert_item_purchase(item_id: str, purchase_id: str, history_id: int, reason: str, request_key: str) -> dict:
+        require_request_key(request_key)
+        item_id, purchase_id = str(uuid.UUID(item_id)), str(uuid.UUID(purchase_id))
+        reason = reason_text(reason)
+
+        def prepare(op):
+            current = client.json('GET', f'/api/items/{item_id}/purchases')
+            row = next((record for record in current['records'] if record['id'] == purchase_id), None)
+            if row is None:
+                raise InventoryError('购买记录不存在')
+            return 'POST', f'/api/items/{item_id}/purchases/{purchase_id}/revert', {
+                'version': row['version'], 'history_id': history_id, 'reason': reason}
+
+        return client.write('revert_item_purchase', [item_id, purchase_id, history_id, reason], request_key, prepare)
+
     return mcp
 
 

@@ -29,20 +29,21 @@ def import_report(data, source, evidence_root, *, commit=False):
         # imports into an explicitly selected data directory.
         migrate(database)
         with closing(connect(database)) as conn:
-            return apply(Context(conn, actor='cli'), ImportReferences({'report': report,
-                         'evidence_root': root})).value
+            return apply(Context(conn, actor='cli', data_dir=Path(data).resolve()), ImportReferences({
+                'report': report, 'evidence_root': root})).value
+    data_dir = Path(data).resolve()
     if not database.exists():
         return preview_import(None, report, evidence_root=root)
     with closing(connect(database, readonly=True)) as conn:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='purchase_orders'").fetchone():
             return dict(preview_import(None, report, evidence_root=root), migration_required=True)
-        return preview_import(conn, report, evidence_root=root)
+        return preview_import(conn, report, evidence_root=root, data_dir=data_dir)
 
 
 def configure(sub):
     imp = sub.add_parser('purchase-import', help='预览或导入结构化购买参考资料；不创建库存')
     imp.add_argument('source', help='schema_version=2 的 report.json')
-    imp.add_argument('--evidence-root', required=True, help='原始证据及图片的根目录；导入后保留此目录')
+    imp.add_argument('--evidence-root', required=True, help='原始证据根目录；存在的文件会复制进数据目录的 purchase-evidence/')
     imp.add_argument('--data', required=True)
     imp.add_argument('--apply', action='store_true')
     query = sub.add_parser('purchase-match', help='用实物线索查询购买参考候选')
