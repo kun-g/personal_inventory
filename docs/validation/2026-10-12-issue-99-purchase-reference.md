@@ -88,3 +88,15 @@
 更新本仓库 `item-showcase` skill：来源核实与展示质量分别判断，优先干净原素材，检查有效清晰度与完整轮廓，排除广告遮挡，明确提取与 AI 重绘的来源差别，核对库存实际预览，并先落实用户已认可的部分。skill-creator 的 `quick_validate.py` 与 `git diff --check` 通过；本轮未改运行时代码，无需重复上一轮应用测试。
 
 用户随后明确确认“这一版都非常的好，换吧”。新建并校验完整备份，经 MCP 将 VAIO、MX Master 4、MT3 三张新版候选设为当前展示图；逐件读回候选编号一致、版本 2、`reference`、已确认且无 fallback。三条物品核心记录前后完全一致，原实拍保留。连同此前已采用的 iPhone 与 MacBook，本组共 5 件使用选定参考图；烘干机继续待核对。采用计划及回执为私有 `clean-products/approved-clean-plan.json`、`approved-clean-selection.json`，对照页已同步标记“已采用”。
+
+## 与 main 日志功能集成验证
+
+2026-10-12，按用户授权先提交购买资料与采集实现，将展示图来源支持和对应技能单独提交，再执行 `git pull --rebase origin main`。基于已合入 #114 的 `b1ec1eb` 自动重放成功，无冲突；README、manage.py 的购买资料命令与日志 timeline 命令，以及两边的 OpenAPI 内容均保留。购买资料迁移仍为 `0004_purchase_references.sql`，未占用 0005。
+
+合并后的完整验证在 Orca「#99 合并验证」终端运行，使用测试临时数据，没有执行真实库存导入或写入：
+
+- `.venv/bin/python -m pytest -q`：2,241 passed，1 skipped，164.90 秒；7,163 次 API 契约交互，87 个操作有成功响应样本。
+- `node --test tests/`：162 passed，0 failed，0 skipped。
+- `git diff --check` 通过，`manage.py --help` 同时列出购买资料命令与 `timeline`。
+
+原始测试日志保存在私有 `artifacts/issue-99-integration-20261012/`。无关的 Grok 使用偏好和系统目录文件不纳入提交，原本的私有订单、截图、数据库及备份均未加入 Git。
