@@ -470,6 +470,14 @@ def _mark_reviewed(conn):
                 break
             stamps.append(stamp)
         if waiting:
+            # A ready recording only starts the clock after every linked batch is
+            # reviewed. A batch linked after the clock started has to clear it.
+            # Abandoned recordings keep the deadline they already have.
+            if row['status'] == 'ready' and (row['reviewed_at'] or row['purge_after']):
+                conn.execute(
+                    'UPDATE live_recordings SET reviewed_at=NULL, purge_after=NULL, updated_at=? WHERE id=?',
+                    (now(), row['id']))
+                marked += 1
             continue
         decision, anchor = _retention_decision(conn, row, max(stamps))
         if decision == 'keep':

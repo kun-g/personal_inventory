@@ -471,8 +471,9 @@ def test_video_without_audio_skips_transcription_and_still_cuts_from_frames(tmp_
 
 
 def test_ffmpeg_and_whisper_failures_name_the_local_step(tmp_path, monkeypatch):
+    noise = b'download progress ' + b'x' * 240
     def run(args, **_kwargs):
-        raise subprocess.CalledProcessError(1, args, stderr=b'Output file does not contain any stream')
+        raise subprocess.CalledProcessError(1, args, stderr=noise + b' Output file does not contain any stream')
 
     monkeypatch.setattr(intake.subprocess, 'run', run)
     with pytest.raises(DomainError) as ffmpeg_error:
@@ -481,6 +482,7 @@ def test_ffmpeg_and_whisper_failures_name_the_local_step(tmp_path, monkeypatch):
     assert '云端' not in message
     assert message.startswith('ffmpeg 失败：')
     assert 'does not contain any stream' in message
+    assert 'download progress' not in message
     assert ffmpeg_error.value.details['reason'] == 'ffmpeg'
 
     audio = tmp_path / 'clip.wav'
@@ -490,7 +492,7 @@ def test_ffmpeg_and_whisper_failures_name_the_local_step(tmp_path, monkeypatch):
         returncode = 1
 
         def communicate(self, timeout=None):
-            return b'', 'whisper: model files are missing'.encode()
+            return b'', (b'download progress ' + b'x' * 240 + b' whisper: model files are missing')
 
     monkeypatch.setattr(intake.shutil, 'which', lambda _name: '/usr/bin/uv')
     monkeypatch.setattr(intake.subprocess, 'Popen', lambda *_args, **_kwargs: Failed())
@@ -500,6 +502,7 @@ def test_ffmpeg_and_whisper_failures_name_the_local_step(tmp_path, monkeypatch):
     assert '云端' not in spoken
     assert spoken.startswith('讲解转写失败：')
     assert 'model files are missing' in spoken
+    assert 'download progress' not in spoken
     assert not output.exists()
 
 

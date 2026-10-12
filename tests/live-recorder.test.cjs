@@ -263,3 +263,30 @@ test('a reopened page links a batch with the capture saved when the photo was ta
  assert.equal(link.body.batch_id, 'batch-1');
  assert.deepEqual(JSON.parse(JSON.stringify(link.body.captures)), [{photo_id: 'photo-1', offset_seconds: 4.5, item_index: 2, label: 'Ola Friend'}]);
 });
+
+test('resume keeps each recording on its own capture times', async () => {
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ async function api(requestPath, options) {
+  calls.push({path: String(requestPath), body: options && options.body});
+  return {status: 'recording'};
+ }
+ const live = loadRecorder(indexedDB, {api, setTimeout, clearTimeout});
+ await live.notePendingLink('OLD', 'BATCH');
+ await live.rememberCapture({
+  sessionId: 'OLD', draftKey: 'dA', offset: 300, itemIndex: 1, label: '旧杯子', photoId: 'pA', batchId: 'BATCH',
+ });
+ await live.notePendingLink('NEW', 'BATCH');
+ await live.rememberCapture({
+  sessionId: 'NEW', draftKey: 'dB', offset: 4, itemIndex: 2, label: '新杯子', photoId: 'pB', batchId: 'BATCH',
+ });
+ assert.equal(await live.resumeLinks(), false);
+ const links = calls.filter(call => String(call.path).endsWith('/batch')).map(call => ({
+  recording: call.path.split('/')[4],
+  captures: JSON.parse(JSON.stringify(call.body.captures)),
+ }));
+ assert.deepEqual(links, [
+  {recording: 'OLD', captures: [{photo_id: 'pA', offset_seconds: 300, item_index: 1, label: '旧杯子'}]},
+  {recording: 'NEW', captures: [{photo_id: 'pB', offset_seconds: 4, item_index: 2, label: '新杯子'}]},
+ ]);
+});

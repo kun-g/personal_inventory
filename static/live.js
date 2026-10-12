@@ -12,6 +12,15 @@ const liveVideo = () => $('live-video');
 
 function livePhotos() { return liveGroups.flatMap(group => group.photos); }
 function liveStillRoom() { return LiveLogic.canTakeStill(livePhotos().length + livePendingStills, BATCH_PHOTO_LIMIT); }
+const LIVE_NEED_LOCATION = '这一批已经满了，请选择存放位置，选好后会自动继续拍';
+function liveFullMessage() {
+ if (!$('live-location').value && livePhotos().length >= BATCH_PHOTO_LIMIT) return LIVE_NEED_LOCATION;
+ return LiveLogic.FULL_BATCH;
+}
+function showLiveRotateRetry(visible) {
+ const button = $('live-rotate-retry');
+ if (button) button.classList.toggle('hidden', !visible);
+}
 function liveDraftKey(photo) {
  if (!photo.draftKey) photo.draftKey = 'batch-photo:' + uid();
  return photo.draftKey;
@@ -113,7 +122,7 @@ async function rememberLiveStill(hint, shot) {
  };
  if (liveClosing) { settle(false); return; }
  if (!liveStillRoom()) {
-  if (!liveRotating) $('live-status').textContent = LiveLogic.FULL_BATCH;
+  if (!liveRotating) $('live-status').textContent = liveFullMessage();
   $('live-shutter').disabled = true;
   settle(false);
   return;
@@ -144,7 +153,7 @@ async function rememberLiveStill(hint, shot) {
   let saved = false;
   await enqueueLiveDraft(async () => {
    if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
-    $('live-status').textContent = LiveLogic.FULL_BATCH;
+    $('live-status').textContent = liveFullMessage();
     $('live-shutter').disabled = true;
     return;
    }
@@ -200,7 +209,7 @@ function showLiveHint(hint, capture) {
  updateLiveCount();
  if (!plan.capture) { liveCapture = plan.session; return; }
  if (!liveStillRoom()) {
-  if (!liveRotating) $('live-status').textContent = LiveLogic.FULL_BATCH;
+  if (!liveRotating) $('live-status').textContent = liveFullMessage();
   $('live-shutter').disabled = true;
   return;
  }
@@ -439,57 +448,96 @@ function showLiveFlowMessage(message) {
  const backfill = $('live-backfill');
  if (backfill) backfill.textContent = message;
 }
+function recordingGroups(photos) {
+ const fallback = typeof LiveRecorder !== 'undefined' && LiveRecorder.currentId ? LiveRecorder.currentId() : '';
+ const grouped = new Map();
+ for (const photo of photos) {
+  const sessionId = (photo && photo.liveRecording) || fallback;
+  if (!sessionId) continue;
+  if (!grouped.has(sessionId)) grouped.set(sessionId, []);
+  grouped.get(sessionId).push(photo);
+ }
+ return [...grouped.entries()];
+}
+function dropSubmittedLivePhotos(photos) {
+ const done = new Set(photos.map(photo => photo && photo.draftKey).filter(Boolean));
+ liveGroups = liveGroups.map(group => ({
+  key: group.key, label: group.label, photos: group.photos.filter(photo => !done.has(photo.draftKey)),
+ })).filter(group => group.photos.length);
+}
 async function commitLiveBatch(photos, options) {
  const stay = !!(options && options.stay);
  const locationId = $('live-location').value;
- const batchId = batchUpload.id;
- const recordingId = typeof LiveRecorder !== 'undefined' && LiveRecorder.currentId ? LiveRecorder.currentId() : '';
- if (recordingId && LiveRecorder.notePendingLink) await LiveRecorder.notePendingLink(recordingId, batchId);
- if (recordingId && LiveRecorder.rememberCapture) {
-  for (const photo of photos) {
-   if (!photo.draftKey) continue;
-   await LiveRecorder.rememberCapture({
-    sessionId: recordingId, draftKey: photo.draftKey, offset: photo.liveOffset,
-    itemIndex: photo.liveItem, label: photo.liveLabel, photoId: photo.id, batchId,
-   });
-  }
- }
- const groups = liveGroups.map(group => ({
+ const groups = recordingGroups(photos);
+ const noteGroups = liveGroups.map(group => ({
   key: group.key, label: group.label, photos: group.photos.filter(photo => photos.includes(photo)),
  })).filter(group => group.photos.length);
- const note = typeof LiveLogic !== 'undefined' ? LiveLogic.batchText(groups).note : undefined;
- await finishLiveBatch({locationId, stay, note});
- if (!recordingId) return batchId;
- const captures = LiveRecorder.captureRecords(photos, recordingId);
- const linked = await LiveRecorder.linkBatch(batchId, captures, recordingId);
- if (!linked) throw new Error('录像关联未完成，刷新页面后会继续');
- if (LiveRecorder.markLinkDone) await LiveRecorder.markLinkDone(recordingId, batchId);
- return batchId;
+ const note = typeof LiveLogic !== 'undefined' ? LiveLogic.batchText(noteGroups).note : undefined;
+ const saved = await finishLiveBatch({locationId, stay, note});
+ if (!saved || !saved.id) throw new Error('这一批没有保存，草稿已保留，请重试');
+ const savedId = saved.id;
+ if (typeof LiveRecorder !== 'undefined') {
+  for (const [sessionId, group] of groups) {
+   if (LiveRecorder.notePendingLink) await LiveRecorder.notePendingLink(sessionId, savedId);
+   if (LiveRecorder.rememberCapture) {
+    for (const photo of group) {
+     if (!photo.draftKey) continue;
+     await LiveRecorder.rememberCapture({
+      sessionId, draftKey: photo.draftKey, offset: photo.liveOffset,
+      itemIndex: photo.liveItem, label: photo.liveLabel, photoId: photo.id, batchId: savedId,
+     });
+    }
+   }
+  }
+ }
+ dropSubmittedLivePhotos(photos);
+ renderLiveGroups();
+ updateLiveCount();
+ if (!groups.length || typeof LiveRecorder === 'undefined' || !LiveRecorder.linkBatch) return savedId;
+ let failed = false;
+ for (const [sessionId, group] of groups) {
+  const captures = LiveRecorder.captureRecords ? LiveRecorder.captureRecords(group, sessionId) : [];
+  const linked = await LiveRecorder.linkBatch(savedId, captures, sessionId);
+  if (!linked) { failed = true; continue; }
+  if (LiveRecorder.markLinkDone) await LiveRecorder.markLinkDone(sessionId, savedId);
+ }
+ if (failed) throw new Error('录像关联未完成，刷新页面后会继续');
+ return savedId;
 }
+let liveRotateTask = null;
+let liveFinishing = false;
 async function rotateLiveBatch() {
- if (liveRotating || liveClosing || liveFinishNotice) return;
- if (typeof finishLiveBatch !== 'function') return;
+ if (liveRotating || liveClosing || liveFinishNotice) return liveRotateTask;
  if (livePhotos().length < BATCH_PHOTO_LIMIT || liveForeignDraft()) return;
  if (!$('live-location').value) {
-  $('live-status').textContent = '这一批已经满了，请选择存放位置，选好后会自动继续拍';
+  $('live-status').textContent = LIVE_NEED_LOCATION;
   return;
  }
+ if (typeof finishLiveBatch !== 'function') return;
  liveRotating = true;
+ showLiveRotateRetry(false);
+ const finish = $('live-finish');
+ if (finish) finish.disabled = true;
  const photos = livePhotos().slice();
- try {
+ const run = (async () => {
   $('live-status').textContent = '这一批已满，正在提交并继续拍摄…';
   await commitLiveBatch(photos, {stay: true});
-  const done = new Set(photos.map(photo => photo.draftKey));
-  liveGroups = liveGroups.map(group => ({
-   key: group.key, label: group.label, photos: group.photos.filter(photo => !done.has(photo.draftKey)),
-  })).filter(group => group.photos.length);
+  dropSubmittedLivePhotos(photos);
   renderLiveGroups();
   updateLiveCount();
   $('live-status').textContent = '已开始新的一批，可以继续拍';
+ })();
+ liveRotateTask = run;
+ try {
+  await run;
  } catch (error) {
-  $('live-status').textContent = error.message || '这一批提交未完成，请保持页面打开后重试';
+  const message = error && error.message || '这一批提交未完成，请保持页面打开后重试';
+  $('live-status').textContent = message;
+  showLiveRotateRetry(!message.includes('录像关联未完成'));
  } finally {
   liveRotating = false;
+  liveRotateTask = null;
+  if (finish && !liveFinishNotice && !liveFinishing) finish.disabled = false;
   $('live-shutter').disabled = !liveStillRoom();
  }
 }
@@ -525,12 +573,18 @@ async function pollLiveBackfill(recordingId) {
   node.textContent = error.message;
  }
 }
+$('live-rotate-retry').onclick = () => rotateLiveBatch();
 $('live-finish').onclick = async () => {
  const button = $('live-finish');
  button.disabled = true;
- liveFinishNotice = true;
- clearTimeout(liveTimer);
+ liveFinishing = true;
  try {
+  if (liveRotateTask) {
+   try { await liveRotateTask; }
+   catch { /* The rotate path already explained a save failure. */ }
+  }
+  liveFinishNotice = true;
+  clearTimeout(liveTimer);
   if (typeof LiveRecorder !== 'undefined' && LiveRecorder.armFinish) await LiveRecorder.armFinish();
   const photos = livePhotos().slice();
   if (photos.length) await commitLiveBatch(photos, {stay: false});
@@ -541,7 +595,7 @@ $('live-finish').onclick = async () => {
  } catch (error) {
   liveFinishNotice = false;
   showLiveFlowMessage(error.message);
- } finally { button.disabled = false; }
+ } finally { liveFinishing = false; button.disabled = false; }
 };
 if (typeof LiveRecorder !== 'undefined') LiveRecorder.bindStatus(renderRecordStatus);
 if (typeof LiveRecorder !== 'undefined') LiveRecorder.resume();

@@ -121,9 +121,18 @@ $('batch-note').oninput=async()=>{
  try{await persistBatchUpload();}catch{batchDraftError('说明草稿保存失败，请保持页面打开后重试。');}
 };
 async function submitBatchUpload(options={}){
- if(batchBusy||!batchRestored)return;clearBatchConflict();if(!batchUpload.photos.length||!$('batch-location').value){$('batch-upload-status').textContent='请先选择照片和统一存放位置';return;}
- if(batchUpload.photos.length>BATCH_PHOTO_LIMIT){$('batch-upload-status').textContent=`每批最多保留 ${BATCH_PHOTO_LIMIT} 张照片，请先保存这一批`;return;}
- batchBusy=true;batchStopped=false;batchControls();let submitted=false;
+ const refuse = message => {
+  $('batch-upload-status').textContent = message;
+  if (options.throwOnError) throw new Error(message);
+ };
+ if(batchBusy||!batchRestored){
+  if(options.throwOnError) throw new Error(batchBusy?'正在保存上一批，请稍后再试':'照片草稿尚未恢复，请先重试读取');
+  return;
+ }
+ clearBatchConflict();
+ if(!batchUpload.photos.length||!$('batch-location').value) return refuse('请先选择照片和统一存放位置');
+ if(batchUpload.photos.length>BATCH_PHOTO_LIMIT) return refuse(`每批最多保留 ${BATCH_PHOTO_LIMIT} 张照片，请先保存这一批`);
+ batchBusy=true;batchStopped=false;batchControls();let savedBatch=null;
  $('batch-progress-panel').classList.remove('hidden');$('batch-stop').disabled=false;renderBatchProgress(0);
  try{
   batchUpload.location_id=$('batch-location').value;await persistBatchUpload();
@@ -150,17 +159,23 @@ async function submitBatchUpload(options={}){
   for(const p of batchUpload.photos) if(p.id&&p.liveNote) photoNotes[p.id]=p.liveNote;
   if(Object.keys(photoNotes).length) body.photo_notes=photoNotes;
   const b=await api('/api/batches',{method:'POST',body});
-  submitted=true;batchRetry=false;clearBatchConflict();
+  savedBatch=b;batchRetry=false;clearBatchConflict();
   await resetBatchUpload(b.photos);await loadBatchList();
-  if(options.stay) return b;
-  switchView('batch');$('batch-upload-status').textContent='照片已保存，后台整理中。可以继续上传下一批。';
+  if(!options.stay){switchView('batch');$('batch-upload-status').textContent='照片已保存，后台整理中。可以继续上传下一批。';}
+  return b;
  }catch(e){
+  if(savedBatch){
+   batchDraftError('批次已保存；本机草稿清理或列表刷新未完成，请保持页面打开后重试保存草稿。');
+   return savedBatch;
+  }
   batchRetry=true;
+  let shown=e.message||'这一批没有保存';
   if(e.status===409&&e.code==='batch_notes_conflict'&&e.batch_id){
-   batchConflict=e;$('batch-upload-status').textContent=e.message+'。打开原批次后仅移除已在该批次保存的照片，其余照片和未提交说明会保留。';
+   batchConflict=e;shown=e.message+'。打开原批次后仅移除已在该批次保存的照片，其余照片和未提交说明会保留。';
+   $('batch-upload-status').textContent=shown;
    $('batch-open-original').classList.remove('hidden');
-  }else if(submitted){batchDraftError('批次已保存；本机草稿清理或列表刷新未完成，请保持页面打开后重试保存草稿。');}
-  else $('batch-upload-status').textContent=e.message+(e.reselectPhoto?'。其他照片和位置已保留。':'。草稿已保留，可再次点击重试。');
+  }else{$('batch-upload-status').textContent=shown+(e.reselectPhoto?'。其他照片和位置已保留。':'。草稿已保留，可再次点击重试。');shown=$('batch-upload-status').textContent;}
+  if(options.throwOnError) throw new Error(shown);
  }
  finally{batchBusy=false;batchTransfer=null;batchCurrentPhoto=-1;$('batch-progress-panel').classList.add('hidden');batchControls();if(typeof document!=='undefined'){document.querySelectorAll('[data-batch-remove]').forEach(button=>button.disabled=false);document.querySelectorAll('[data-batch-photo]').forEach(el=>el.querySelector('.photo-transfer-state').textContent=batchUpload.photos[Number(el.dataset.batchPhoto)]?.id?'✓ 已保存':'本机');}}
 }
@@ -237,7 +252,7 @@ async function finishLiveBatch({note, locationId, stay}={}){
  if(typeof enhanceLocationSelect==='function') enhanceLocationSelect('batch-location');
  await persistBatchUpload();
  renderBatchPhotos();
- return await submitBatchUpload({stay: stay === true});
+ return await submitBatchUpload({stay: stay === true, throwOnError: true});
  }finally{
   if(closing&&typeof releaseLiveDraft==='function') releaseLiveDraft();
  }

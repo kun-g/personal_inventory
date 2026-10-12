@@ -517,6 +517,67 @@ def _due_recording(app, http, tmp_path):
     return recording
 
 
+def _open_batch(app, photo):
+    batch_id = uid()
+    stamp = datetime.now(timezone.utc).isoformat()
+    with app.app_context():
+        app.db().execute(
+            '''INSERT INTO batches(id,photos,location_id,status,candidates,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?)''',
+            (batch_id, json.dumps([photo]), 'loc', 'ready', '[{"id":"open","saved":false}]', stamp, stamp))
+        app.db().commit()
+    return batch_id
+
+
+def test_late_unreviewed_batch_clears_a_started_retention_clock(client, tmp_path):
+    app, http = client
+    recording = _due_recording(app, http, tmp_path)
+    video = app.config['DATA_DIR'] / 'live-recordings' / recording / 'video.webm'
+    started = _plan(app)
+    assert recording in {item['id'] for item in started['removed']}
+    assert video.is_file()
+    photo = uid()
+    batch_id = _open_batch(app, photo)
+    linked = http.post(f'/api/live/recordings/{recording}/batch', json={
+        'batch_id': batch_id,
+        'captures': [{'photo_id': photo, 'offset_seconds': 3, 'item_index': 1, 'label': '后补'}],
+    }, headers=H)
+    assert linked.status_code == 200, linked.json
+    removed = _purge(app)
+    assert recording not in {item['id'] for item in removed['removed']}
+    assert video.is_file()
+    with app.app_context():
+        row = app.db().execute(
+            'SELECT status, reviewed_at, purge_after FROM live_recordings WHERE id=?', (recording,)).fetchone()
+    assert row['status'] == 'ready'
+    assert row['reviewed_at'] is None and row['purge_after'] is None
+
+
+def test_abandoned_recording_keeps_its_clock_after_a_late_open_batch(client, tmp_path):
+    app, http = client
+    recording = _due_recording(app, http, tmp_path)
+    video = app.config['DATA_DIR'] / 'live-recordings' / recording / 'video.webm'
+    with app.app_context():
+        app.db().execute("UPDATE live_recordings SET status='abandoned' WHERE id=?", (recording,))
+        app.db().commit()
+    started = _plan(app)
+    assert recording in {item['id'] for item in started['removed']}
+    with app.app_context():
+        clock = app.db().execute(
+            'SELECT purge_after FROM live_recordings WHERE id=?', (recording,)).fetchone()['purge_after']
+    assert clock
+    photo = uid()
+    batch_id = _open_batch(app, photo)
+    linked = http.post(f'/api/live/recordings/{recording}/batch', json={
+        'batch_id': batch_id,
+        'captures': [{'photo_id': photo, 'offset_seconds': 4, 'item_index': 1, 'label': '未核对'}],
+    }, headers=H)
+    assert linked.status_code == 200, linked.json
+    removed = _purge(app)
+    assert recording in {item['id'] for item in removed['removed']}
+    assert not video.exists()
+
+
 def _sample(tmp_path, mode, name='clip', color='red', seconds=0.4):
     if shutil.which('ffmpeg') is None or shutil.which('ffprobe') is None:
         pytest.skip('ffmpeg and ffprobe are required')

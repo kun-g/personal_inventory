@@ -96,7 +96,7 @@ def _compact_output(raw):
         return ''
     text = ' '.join(raw.split())
     if len(text) > 160:
-        text = text[:160].rstrip() + '…'
+        text = '…' + text[-160:].lstrip()
     return text
 
 
