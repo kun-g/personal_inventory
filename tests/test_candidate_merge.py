@@ -359,6 +359,55 @@ def test_untyped_item_inherits_candidate_type_and_skips_incompatible_fields(clie
     assert 'layout' not in after['parameters']
 
 
+def test_custom_type_merge_keeps_stored_schema_fields(client, location):
+    item, batch = setup(client, location, category='电脑与配件/外设', seed=8)
+    processor = {'value': 'M1', 'source': 'user', 'confidence': 'confirmed', 'evidence': ''}
+    written = client.put(f"/api/items/{item['id']}/attributes", headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '旧处理器',
+        'document': {'capabilities': [], 'parameters': {'processor': processor}}})
+    assert written.status_code == 200, written.json
+    with client.application.app_context():
+        row = batch['candidates'][0]
+        row['attributes'] = {
+            'capabilities': [], 'item_type': '扩展坞',
+            'parameters': {'connection': {'value': '蓝牙', 'source': 'photo', 'confidence': 'read', 'evidence': '蓝牙'}},
+        }
+        conn = client.application.db()
+        conn.execute('UPDATE batches SET candidates=? WHERE id=?', (json.dumps(batch['candidates']), batch['id']))
+        conn.commit()
+    plan = client.get(
+        f"/api/batches/{batch['id']}/candidates/{batch['candidates'][0]['id']}/duplicates",
+        query_string={'item_id': item['id']}).json['merge_plan']
+    assert any('处理器' in warning for warning in plan['warnings'])
+    assert any('连接方式' in warning for warning in plan['warnings'])
+    merged = submit(client, batch, payload(item, batch, attribute_version=written.json['version']))
+    assert merged.status_code == 200, merged.json
+    dock = client.get(f"/api/items/{item['id']}/attributes?reveal=1").json['document']
+    assert dock['item_type'] == '扩展坞'
+    assert dock['parameters']['processor'] == processor
+    assert 'connection' not in dock['parameters']
+
+    typed, candidate = setup(client, location, category='电脑与配件/外设', seed=9)
+    connection = {'value': '有线', 'source': 'user', 'confidence': 'confirmed', 'evidence': ''}
+    mouse = client.put(f"/api/items/{typed['id']}/attributes", headers=H, json={
+        'operation_id': uid(), 'version': 0, 'reason': '已是鼠标',
+        'document': {'capabilities': [], 'item_type': '鼠标', 'parameters': {'connection': connection}}})
+    assert mouse.status_code == 200, mouse.json
+    with client.application.app_context():
+        row = candidate['candidates'][0]
+        row['attributes'] = {'capabilities': [], 'item_type': '扩展坞', 'parameters': {}}
+        conn = client.application.db()
+        conn.execute('UPDATE batches SET candidates=? WHERE id=?', (json.dumps(candidate['candidates']), candidate['id']))
+        conn.commit()
+    chosen = submit(client, candidate, payload(
+        typed, candidate, attribute_version=mouse.json['version'],
+        choices={'attributes.item_type': 'candidate'}))
+    assert chosen.status_code == 200, chosen.json
+    after = client.get(f"/api/items/{typed['id']}/attributes?reveal=1").json['document']
+    assert after['item_type'] == '扩展坞'
+    assert after['parameters']['connection'] == connection
+
+
 @pytest.mark.parametrize('corrupt_quantity', ['Infinity', '-Infinity', 'NaN', 'sNaN', 'not-a-number'])
 def test_corrupt_stored_quantity_cannot_crash_or_partially_merge(app, client, location, corrupt_quantity):
     item, batch = setup(client, location)

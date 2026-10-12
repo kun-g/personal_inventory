@@ -43,6 +43,22 @@ function fieldsFor(schema, itemType, document) {
 }
 globalThis.fieldsFor = fieldsFor;
 
+function schemaParameterKeys(schema) {
+  const keys = new Set(Object.keys(schema?.parameters || {}));
+  for (const key of Object.keys(schema?.legacy_parameters || {})) keys.add(key);
+  for (const type of Object.values(schema?.types || {})) {
+    for (const key of Object.keys(type?.parameters || {})) keys.add(key);
+  }
+  return keys;
+}
+
+function exclusiveTypeKeys(schema, itemType) {
+  const spec = schema?.types?.[itemType];
+  if (!spec || spec.custom || spec.inherit) return new Set();
+  const shared = new Set(Object.keys(schema.parameters || {}));
+  return new Set(Object.keys(spec.parameters || {}).filter(key => !shared.has(key)));
+}
+
 function typeAllowsCustom(schema, itemType) {
   if (!schema) return true;
   const type = schema.types?.[itemType];
@@ -127,9 +143,14 @@ function renderAttributes() {
     const checked = (previous.capabilities || []).some(fact => fact.value === name) ? ' checked' : '';
     return `<label class="check-line"><input type="checkbox" data-capability="${escapeHTML(name)}"${checked}> ${escapeHTML(name)}</label>`;
   }).join('');
-  const retained = typeAllowsCustom(schema, itemType) ? [] : Object.keys(previous.parameters || {}).filter(key => !specs[key]);
-  const extras = retained.length ? `<div class="attribute-retained"><p class="small">这些参数不属于当前类型，保存时会原样保留；移除后才不再保留。</p>${retained.map(key => `<label>${escapeHTML(key)}<input data-retained-key="${escapeHTML(key)}" value="${escapeHTML(previous.parameters[key]?.value || '')}" maxlength="120" readonly></label>`).join('')}<button type="button" class="text-button" id="drop-retained-attributes">移除这些参数</button></div>` : '';
-  const custom = typeAllowsCustom(schema, itemType) ? customRows(previous, specs) : '';
+  const retainedKeys = Object.keys(previous.parameters || {}).filter(key => !specs[key] && (
+    !typeAllowsCustom(schema, itemType) || schemaParameterKeys(schema).has(key)));
+  const extras = retainedKeys.length ? `<div class="attribute-retained"><p class="small">这些参数不属于当前类型，保存时会原样保留；移除后才不再保留。</p>${retainedKeys.map(key => `<label>${escapeHTML(key)}<input data-retained-key="${escapeHTML(key)}" value="${escapeHTML(previous.parameters[key]?.value || '')}" maxlength="120" readonly></label>`).join('')}<button type="button" class="text-button" id="drop-retained-attributes">移除这些参数</button></div>` : '';
+  const customReserved = {...specs};
+  if (typeAllowsCustom(schema, itemType)) {
+    for (const key of schemaParameterKeys(schema)) customReserved[key] = customReserved[key] || {};
+  }
+  const custom = typeAllowsCustom(schema, itemType) ? customRows(previous, customReserved) : '';
   box.innerHTML = typeField + fields + custom + caps + extras;
   applyCandidateAttributes();
 }
@@ -314,17 +335,30 @@ function attributeReviewBlock(candidate) {
   const adopted = selected.parameters || {};
   const type = Object.prototype.hasOwnProperty.call(selected, 'item_type') ? selected.item_type : (document.item_type || '');
   const typeBox = typeNames.length ? `<label class="check-line"><input type="checkbox" data-adopt-type ${selected.item_type ? 'checked' : ''}> 采用物品类型</label><label>物品类型<select id="review-attribute-type">${['<option value="">未选择</option>'].concat(typeNames.map(name => `<option value="${escapeHTML(name)}"${name === type ? ' selected' : ''}>${escapeHTML(name)}</option>`)).join('')}</select></label>` : '';
+  const exclusive = exclusiveTypeKeys(schema, type);
   const rows = facts.map(([key, fact]) => {
     const spec = schema ? (fieldsFor(schema, type, document)[key] || schema.legacy_parameters?.[key]) : null;
     const label = spec?.label || key;
     const checked = Object.prototype.hasOwnProperty.call(adopted, key) ? ' checked' : '';
-    return `<label class="check-line"><input type="checkbox" data-adopt-parameter="${escapeHTML(key)}"${checked}> 采用${escapeHTML(label)}</label><input data-adopt-value="${escapeHTML(key)}" value="${escapeHTML(adopted[key] ?? fact.value)}" maxlength="120">`;
+    const onlyThisType = exclusive.has(key) ? ' data-adopt-exclusive' : '';
+    return `<label class="check-line"><input type="checkbox" data-adopt-parameter="${escapeHTML(key)}"${onlyThisType}${checked}> 采用${escapeHTML(label)}</label><input data-adopt-value="${escapeHTML(key)}" value="${escapeHTML(adopted[key] ?? fact.value)}" maxlength="120">`;
   }).join('');
   const caps = capabilities.map(fact => {
     const checked = (selected.capabilities || []).includes(fact.value) ? ' checked' : '';
     return `<label class="check-line"><input type="checkbox" data-adopt-capability="${escapeHTML(fact.value)}"${checked}> 采用${escapeHTML(fact.value)}</label>`;
   }).join('');
   return `<fieldset class="attribute-review"><legend>属性</legend><p class="small">勾选后才随入库保存。未勾选的推断仍留在这条候选上。</p>${typeBox}${rows}${caps}</fieldset>`;
+}
+
+function applyAttributeAdoptionChange(box, target) {
+  const typeBox = box?.querySelector('[data-adopt-type]');
+  if (!typeBox || !target || !target.hasAttribute) return;
+  if (target.hasAttribute('data-adopt-parameter') && target.hasAttribute('data-adopt-exclusive') && target.checked) {
+    typeBox.checked = true;
+  }
+  if (target.hasAttribute('data-adopt-type') && !target.checked) {
+    for (const input of box.querySelectorAll('[data-adopt-exclusive]')) input.checked = false;
+  }
 }
 
 function captureAttributeSelection(candidate) {
@@ -360,10 +394,19 @@ function captureAttributeSelection(candidate) {
 
 globalThis.attributeDocumentFromForm = attributeDocumentFromForm;
 globalThis.captureAttributeSelection = captureAttributeSelection;
+globalThis.applyAttributeAdoptionChange = applyAttributeAdoptionChange;
 globalThis.bindAttributeState = (view, schemas) => {
   attributeView = view;
   attributeSchemas = schemas;
 };
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('change', event => {
+    const box = event.target && event.target.closest && event.target.closest('.attribute-review');
+    if (!box) return;
+    applyAttributeAdoptionChange(box, event.target);
+  }, true);
+}
 
 if (typeof api === 'function' && !attributeSchemas) {
   api('/api/attribute-schemas').then(schemas => { attributeSchemas = schemas; }).catch(() => {});

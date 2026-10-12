@@ -189,12 +189,23 @@ def adopt_candidate_attributes(ctx, row, *, reason):
     try:
         document = adopted_document(row['category'], row.get('attributes'), selection, row.get('model') or '')
     except AttributesInvalid as exc:
-        raise DomainError('invalid', str(exc)) from None
+        raise _adoption_error(row, str(exc)) from None
     if document is None:
         return None
-    return set_attributes(
-        ctx, row['id'], {'document': document, 'version': 0}, reason=reason,
-        user_adoption=selection.get('adopted_by') == 'web')
+    try:
+        return set_attributes(
+            ctx, row['id'], {'document': document, 'version': 0}, reason=reason,
+            user_adoption=selection.get('adopted_by') == 'web')
+    except DomainError as exc:
+        if exc.code != 'invalid':
+            raise
+        raise _adoption_error(row, exc.message) from None
+
+
+def _adoption_error(row, message):
+    name = row.get('name') or '这条候选'
+    return DomainError('invalid', f'「{name}」的属性没有写入：{message}',
+                       details={'candidate_id': row['id'], 'name': name})
 
 
 def validate_candidate(ctx, row, batch_photos):

@@ -408,11 +408,15 @@ def _effective_parameters(schema, item_type):
 def parameter_allowed(category, item_type, key):
     """Whether a new parameter may be stored for this category and type."""
     schema = schema_for(category)
-    if schema is None or allows_custom(category, item_type):
+    if schema is None:
         return True
     if item_type not in (schema.get('types') or {}):
         item_type = ''
-    return key in _writable_specs(schema, item_type)
+    if key in _writable_specs(schema, item_type):
+        return True
+    if allows_custom(category, item_type):
+        return key not in _schema_parameter_keys(schema) and key.casefold() not in _SERIAL_ALIASES
+    return False
 
 
 def parameter_specs(category, document=None):
@@ -552,6 +556,22 @@ def _same_stored_fact(fact, previous):
     }
 
 
+def _preserved_schema_keys(schema, specs, parameters, stored):
+    """A custom type keeps stored schema fields; a new key with the same name is still refused."""
+    reserved = _schema_parameter_keys(schema) - set(specs)
+    stored_parameters = (stored or {}).get('parameters') or {}
+    rest, preserved = {}, {}
+    for key, raw in parameters.items():
+        if key not in reserved:
+            rest[key] = raw
+            continue
+        fact = _fact(raw)
+        if not _same_stored_fact(fact, stored_parameters.get(key)):
+            raise AttributesInvalid('自定义参数不能与该分类已有字段重名')
+        preserved[key] = fact
+    return rest, preserved
+
+
 def _preserved_parameters(specs, parameters, stored):
     """Keep facts the current type does not list when they are written back unchanged."""
     stored_parameters = (stored or {}).get('parameters') or {}
@@ -602,9 +622,11 @@ def normalize_document(category, document, model, *, stored=None):
     specs = None if schema is None else _writable_specs(schema, item_type)
     raw_parameters = document['parameters']
     preserved = {}
-    if (schema is not None and item_type and not allows_custom(category, item_type)
-            and isinstance(raw_parameters, dict)):
-        raw_parameters, preserved = _preserved_parameters(specs, raw_parameters, stored)
+    if schema is not None and item_type and isinstance(raw_parameters, dict):
+        if allows_custom(category, item_type):
+            raw_parameters, preserved = _preserved_schema_keys(schema, specs, raw_parameters, stored)
+        else:
+            raw_parameters, preserved = _preserved_parameters(specs, raw_parameters, stored)
     normalized_parameters = _normalize_parameters(
         specs, raw_parameters, custom=allows_custom(category, item_type), schema=schema)
     normalized_parameters.update(preserved)
