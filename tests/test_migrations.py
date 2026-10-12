@@ -18,8 +18,10 @@ from inventory.migrations import runner
 from inventory.migrations.schema import compare_baseline
 from manage import backup, import_from_directory, restore
 
-CURRENT_MIGRATIONS = ['0001_baseline.sql', '0002_live_recordings.sql', '0003_live_backfill.sql']
+CURRENT_MIGRATIONS = ['0001_baseline.sql', '0002_live_recordings.sql', '0003_live_backfill.sql', '0004_purchase_references.sql']
 LATER_OBJECTS = {
+    'purchase_orders', 'purchase_lines', 'purchase_lines_order', 'purchase_reference_history',
+    'purchase_reference_history_entity',
     'live_recordings', 'live_recording_segments', 'live_recordings_batch', 'live_recordings_purge',
     'live_backfill_jobs', 'live_captures',
 }

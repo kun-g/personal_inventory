@@ -213,6 +213,8 @@ def restore(archive_path, target):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='command', required=True)
+    import purchase_references
+    purchase_references.configure(sub)
     imp = sub.add_parser('import-obsidian')
     imp.add_argument('source')
     imp.add_argument('--apply', action='store_true')
@@ -244,7 +246,13 @@ def main(argv=None):
     chosen.add_argument('--recording', help='只看这一次录像')
     chosen.add_argument('--since', help='只看这个时间之后。不带时区按服务器本地时间，例如 2026-10-12 16:28')
     args = parser.parse_args(argv)
-    if args.command == 'purge-live-recordings':
+    if args.command.startswith('purchase-'):
+        try:
+            result = purchase_references.run(args)
+        except (OSError, ValueError, sqlite3.Error, DomainError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == 'purge-live-recordings':
         from inventory.context import Context
         from inventory.live.recordings import ConfirmPurge, PurgeRecordings, discard_files
         from inventory.operations import apply as apply_operation

@@ -35,6 +35,9 @@ def legacy(app, client, location):
             DROP TABLE IF EXISTS live_backfill_jobs;
             DROP TABLE IF EXISTS live_recording_segments;
             DROP TABLE IF EXISTS live_recordings;
+            DROP TABLE IF EXISTS purchase_reference_history;
+            DROP TABLE IF EXISTS purchase_lines;
+            DROP TABLE IF EXISTS purchase_orders;
             CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT);
             CREATE TABLE stock_commitments(project_id TEXT REFERENCES projects(id), item_id TEXT REFERENCES items(id), bucket TEXT, quantity REAL);
             CREATE TABLE stock_consumption(project_id TEXT REFERENCES projects(id), item_id TEXT REFERENCES items(id), quantity REAL);
