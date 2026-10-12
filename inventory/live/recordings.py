@@ -544,6 +544,30 @@ def record_backfill_stage(conn, job, stage, phase):
         (step, now(), job['id'], job.get('attempts')))
 
 
+def _preserved_seed(conn, recording_id):
+    """Keep the last supplement ids and fingerprints across a requeue.
+
+    The public batch list is cleared so a queued job does not look finished.
+    The next run still knows which untouched batches it may withdraw.
+    """
+    row = conn.execute('SELECT result FROM live_backfill_jobs WHERE id=?', (recording_id,)).fetchone()
+    try:
+        payload = json.loads(row['result'] or '{}') if row else {}
+    except json.JSONDecodeError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    ids = payload.get('batch_ids')
+    if not isinstance(ids, list):
+        ids = payload.get('prior_batch_ids')
+    fingerprints = payload.get('fingerprints') if isinstance(payload.get('fingerprints'), dict) else {}
+    kept = {
+        'prior_batch_ids': [item for item in ids if isinstance(item, str)] if isinstance(ids, list) else [],
+        'fingerprints': {key: value for key, value in fingerprints.items() if isinstance(key, str) and isinstance(value, str)},
+    }
+    return json.dumps(kept, ensure_ascii=False)
+
+
 def _queue_backfill(ctx, recording_id):
     """Queue alignment once the video and a live batch both exist.
 
@@ -571,10 +595,10 @@ def _queue_backfill(ctx, recording_id):
         updated = ctx.conn.execute(
             '''UPDATE live_backfill_jobs
                SET status='queued', attempts=0, retry_at=NULL, error=NULL, progress=0,
-                   found_count=0, result='{}', started_at=NULL, updated_at=?
+                   found_count=0, result=?, started_at=NULL, updated_at=?
                WHERE id=? AND (status IN ('ready', 'failed')
                     OR (status='running' AND progress>=?))''',
-            (stamp, recording_id, BACKFILL_CAPTURE_PROGRESS))
+            (_preserved_seed(ctx.conn, recording_id), stamp, recording_id, BACKFILL_CAPTURE_PROGRESS))
         if updated.rowcount == 0:
             return
     ctx._notify('backfill')

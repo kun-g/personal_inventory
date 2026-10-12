@@ -929,3 +929,104 @@ def test_reclaimed_backfill_lease_drops_the_late_result(tmp_path):
     assert view['backfill']['found'] == 3
     job = http.get(f'/api/jobs/backfill/{recording}', headers=H).json
     assert job['attempts'] == 2
+
+
+def _review_ids(http):
+    rows = http.get('/api/batches', headers=H).json
+    return {
+        row['id'] for row in rows
+        if row['status'] != 'ready' or any(not candidate['saved'] for candidate in row['candidates'])
+    }
+
+
+def _requeue(http, recording, batch_id):
+    again = http.post(
+        f'/api/live/recordings/{recording}/batch', json={'batch_id': batch_id}, headers=H)
+    assert again.status_code == 200, again.json
+    assert again.json['backfill']['status'] == 'queued'
+    return again.json
+
+
+def test_realigned_backfill_withdraws_an_untouched_supplement(tmp_path):
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    calls = {'n': 0}
+
+    def analyze(_app, _job):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            return _analyzed()
+        return {'segments': [], 'candidates': []}
+
+    app.config['BACKFILL_ANALYZE'] = analyze
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    supplement_id = view['backfill']['batch_ids'][0]
+    assert supplement_id in _review_ids(http)
+    _requeue(http, recording, batch['id'])
+    assert app.jobs.run_one('backfill') is True
+    done = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    assert done['backfill']['batch_ids'] == []
+    assert supplement_id not in _review_ids(http)
+    assert http.get(f'/api/batches/{supplement_id}', headers=H).status_code == 404
+
+
+def test_renamed_supplement_candidate_survives_realignment(tmp_path):
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    app.config['BACKFILL_ANALYZE'] = lambda _app, _job: _analyzed()
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    supplement_id = view['backfill']['batch_ids'][0]
+    supplement = http.get(f'/api/batches/{supplement_id}', headers=H).json
+    renamed = dict(supplement['candidates'][0])
+    original = renamed['name']
+    renamed['name'] = '用户改过的名称'
+    saved = http.put(f'/api/batches/{supplement_id}', headers=H, json={
+        'version': supplement['version'], 'candidates': [renamed, *supplement['candidates'][1:]],
+    })
+    assert saved.status_code == 200, saved.json
+    _requeue(http, recording, batch['id'])
+    assert app.jobs.run_one('backfill') is True
+    again = http.get(f'/api/batches/{supplement_id}', headers=H).json
+    names = [row['name'] for row in again['candidates']]
+    assert '用户改过的名称' in names
+    assert original not in names
+    assert supplement_id in _review_ids(http)
+
+
+def test_saved_supplement_is_kept_and_annotated(tmp_path):
+    from inventory.batches.service import KEPT_SEED_NOTE
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    calls = {'n': 0}
+
+    def analyze(_app, _job):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            return _analyzed()
+        return {'segments': [], 'candidates': []}
+
+    app.config['BACKFILL_ANALYZE'] = analyze
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    supplement_id = view['backfill']['batch_ids'][0]
+    with app.app_context():
+        row = app.db().execute('SELECT candidates FROM batches WHERE id=?', (supplement_id,)).fetchone()
+        candidates = json.loads(row['candidates'])
+        candidates[0]['saved'] = True
+        app.db().execute(
+            'UPDATE batches SET candidates=? WHERE id=?',
+            (json.dumps(candidates, ensure_ascii=False), supplement_id))
+        app.db().commit()
+    _requeue(http, recording, batch['id'])
+    assert app.jobs.run_one('backfill') is True
+    kept = http.get(f'/api/batches/{supplement_id}', headers=H)
+    assert kept.status_code == 200, kept.json
+    assert KEPT_SEED_NOTE in kept.json['note']
+    assert supplement_id in _review_ids(http)
+    assert any(row['saved'] for row in kept.json['candidates'])
+    assert supplement_id in http.get(f'/api/live/recordings/{recording}', headers=H).json['backfill']['batch_ids']

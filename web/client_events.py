@@ -64,7 +64,7 @@ def install(app):
         request.max_content_length = MAX_BODY
         if request.content_length is not None and request.content_length > MAX_BODY:
             raise DomainError('payload_too_large', '事件上报过大')
-        if not app.client_event_limiter.allow(client_rate_key(request.remote_addr)):
+        if not app.client_event_limiter.allow(client_rate_key(request.remote_addr, request.headers)):
             raise DomainError('rate_limited', RATE_MESSAGE)
         payload = request.get_json(silent=True)
         return jsonify(ingest(app.config['DATA_DIR'], payload))

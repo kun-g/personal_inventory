@@ -317,6 +317,34 @@ def test_idle_hint_allowances_are_forgotten(app):
     gate.release('10.0.0.1', held)
 
 
+def test_rate_limit_trusts_cloudflare_ip_only_from_loopback(client, app):
+    clock = {'now': 10.0}
+    app.live_gate.clock = lambda: clock['now']
+
+    def post(headers=None, remote='127.0.0.1'):
+        merged = dict(H)
+        if headers:
+            merged.update(headers)
+        return client.post(
+            '/api/live/hints',
+            data={'frame': (io.BytesIO(jpeg()), 'frame.jpg')},
+            headers=merged,
+            environ_base={'REMOTE_ADDR': remote},
+        )
+
+    assert post({'CF-Connecting-IP': '203.0.113.4'}).status_code == 200
+    assert post({'CF-Connecting-IP': '203.0.113.5'}).status_code == 200
+    assert post({'CF-Connecting-IP': '203.0.113.4'}).status_code == 429
+    clock['now'] += INTERVAL_SECONDS + 1
+    assert post({'X-Forwarded-For': '203.0.113.9'}).status_code == 200
+    assert post({'X-Forwarded-For': '203.0.113.10'}).status_code == 429
+    assert post({'CF-Connecting-IP': 'not-an-ip'}).status_code == 429
+    clock['now'] += INTERVAL_SECONDS + 1
+    assert post({'CF-Connecting-IP': '203.0.113.4'}, remote='198.51.100.8').status_code == 200
+    assert post({'CF-Connecting-IP': '203.0.113.5'}, remote='198.51.100.8').status_code == 429
+    assert post(remote='198.51.100.9').status_code == 200
+
+
 def test_bad_frames_are_rejected_and_not_sent_to_the_model(client, app):
     clock = {'now': 0.0}
     app.live_gate.clock = lambda: clock['now']

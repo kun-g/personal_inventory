@@ -59,7 +59,7 @@ def install(app):
 
     @app.post('/api/live/hints')
     def live_hint():
-        key = client_rate_key(request.remote_addr)
+        key = client_rate_key(request.remote_addr, request.headers)
         generation = app.live_gate.acquire(key)
         try:
             upload = request.files.get('frame')

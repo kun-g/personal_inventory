@@ -2,7 +2,10 @@
 
 The allowance key is the client address. A browser that drops the session
 cookie must not get a new allowance, or a new table row, on every frame.
+A loopback peer is the local proxy: only then is CF-Connecting-IP the client.
+X-Forwarded-For is never a rate-limit identity.
 """
+import ipaddress
 import threading
 import time
 
@@ -13,11 +16,44 @@ SKIPPED_MESSAGE = '这一帧已跳过，请稍后再看'
 UNKNOWN_CLIENT = 'local'
 
 
-def client_rate_key(remote_addr):
+def client_rate_key(remote_addr, headers=None):
     """Stable limiter identity. Session cookies are not part of it."""
-    if isinstance(remote_addr, str) and remote_addr:
-        return remote_addr
+    peer = remote_addr if isinstance(remote_addr, str) else ''
+    if _loopback(peer) and headers is not None:
+        forwarded = _single_ip(_header(headers, 'CF-Connecting-IP'))
+        if forwarded:
+            return forwarded
+    if peer:
+        return peer
     return UNKNOWN_CLIENT
+
+
+def _header(headers, name):
+    getter = getattr(headers, 'get', None)
+    if getter is None:
+        return ''
+    value = getter(name)
+    return value if isinstance(value, str) else ''
+
+
+def _loopback(value):
+    try:
+        return ipaddress.ip_address(value.split('%', 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def _single_ip(value):
+    """One IP, not a forwarded list. Commas and spaces are rejected."""
+    if not isinstance(value, str):
+        return ''
+    value = value.strip()
+    if not value or any(character.isspace() or character in ',;' for character in value):
+        return ''
+    try:
+        return str(ipaddress.ip_address(value.split('%', 1)[0]))
+    except ValueError:
+        return ''
 
 
 class HintGate:
