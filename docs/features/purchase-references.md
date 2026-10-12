@@ -79,7 +79,7 @@
 
 ## 物品购买信息与关联
 
-迁移 `0006_item_purchase_links.sql` 增加 `item_purchases`（一件物品的 0..n 条购买事实）和 `item_purchase_links`（物品与订单商品的正式关联）。写入经过 `operations.apply`，种类为 `purchase.record`、`purchase.update`、`purchase.revert_record`、`purchase.link`。
+迁移 `0007_item_purchase_links.sql` 增加 `item_purchases`（一件物品的 0..n 条购买事实）和 `item_purchase_links`（物品与订单商品的正式关联）。写入经过 `operations.apply`，种类为 `purchase.record`、`purchase.update`、`purchase.revert_record`、`purchase.link`。
 
 购买事实按字段记录来源 `order`、`manual` 或 `agent`。用户在页面或命令行写下的是 `manual`，MCP 或 worker 写下的是 `agent`。未知金额保存为 JSON null，展示为「未知」，不会变成 0；显式 `0` 或 `0.00` 仍是已知的零。只有支付状态为 `reconciled` 时才采用订单金额、条目金额、优惠和实际支付；支付构成还可以在 `payment_not_confirmed` 时展示。页面金额只在标签是「订单金额」或「商品总价」时作为订单金额，「实付款」只在已核对时进入实际支付，不会当成订单金额。订单金额和优惠是「订单口径」，商品条目金额和实际支付是「本条目」。赠品、同单多商品、购买数量大于 1，或同一条目已关联其他物品时，不能分摊到单件的金额保持未知，并写明原因。用户人工改过的字段在再次导入时保留；代理写下的字段可以被后来的补采或用户修改覆盖。重复导入不新增关联，也不丢掉用户的确认、否定或解绑，也不会把用户撤销创建而停用的记录重新激活。来源条目归档后关联仍在，并标明「来源条目已归档」。
 

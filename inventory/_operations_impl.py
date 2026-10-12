@@ -84,6 +84,17 @@ def _record_history(ctx, target, before, after, reason, *, table='history', kind
                             tuple(fields.values())).lastrowid
 
 
+def _visible(ctx, result):
+    """Agents receive masked serials in the command result and in the stored receipt."""
+    present = getattr(ctx, 'present', None)
+    if present is None:
+        return result
+    masked = present(ctx.actor, result.value)
+    if masked is result.value:
+        return result
+    return Result(masked, replayed=result.replayed, status=result.status)
+
+
 def apply(ctx, command):
     """Execute a declared domain command atomically, or return its original receipt."""
     if not isinstance(command, Command) or command.kind is None:
@@ -106,10 +117,11 @@ def apply(ctx, command):
         with immediate(ctx.conn):
             previous = _find_receipt(ctx.conn, operation_id, command, digest) if receipted else None
             if previous is not None:
-                return previous
+                return _visible(ctx, previous)
             result = command._execute(ctx)
             if not isinstance(result, Result):
                 result = Result(result)
+            result = _visible(ctx, result)
             if receipted:
                 _save_receipt(ctx, operation_id, command, digest, result)
         # The file log follows the same rule as worker wakeups: commit first.

@@ -12,6 +12,10 @@ import threading
 
 
 RETENTION_DAYS = 30
+TEXT_LIMIT = 180
+_BATCH_TIMELINE_KINDS = frozenset({
+    'batch.recognize.start', 'batch.recognize.end', 'batch.recognize.fail', 'batch.commit',
+})
 CHANNELS = ('requests', 'events', 'client')
 COMPACT_PATHS = frozenset({
     '/api/live/recordings/<recording_id>/segments',
@@ -159,11 +163,13 @@ def render_timeline(data_dir, *, recording_id=None, since=None):
     earliest = _parse_time(since, local=True) if since else None
     if since and earliest is None:
         raise ValueError('起始时间无效')
+    records = list(_read(data_dir))
+    linked = _linked_batches(records, recording_id) if recording_id else set()
     rows = []
-    for ordinal, record in enumerate(_read(data_dir)):
-        if recording_id and record.get('recording_id') != recording_id:
+    for ordinal, record in enumerate(records):
+        if recording_id and not _on_recording(record, recording_id, linked):
             continue
-        when = _parse_time(record.get('time'))
+        when = _order_time(record)
         if when is None:
             continue
         if earliest is not None and when < earliest:
@@ -174,9 +180,38 @@ def render_timeline(data_dir, *, recording_id=None, since=None):
     return '\n'.join(lines) + ('\n' if lines else '')
 
 
+def _linked_batches(records, recording_id):
+    found = set()
+    for record in records:
+        if record.get('kind') != 'live.recording.link_batch' or record.get('recording_id') != recording_id:
+            continue
+        batch_id = record.get('batch_id')
+        if isinstance(batch_id, str) and batch_id:
+            found.add(batch_id)
+    return found
+
+
+def _on_recording(record, recording_id, linked):
+    if record.get('recording_id') == recording_id:
+        return True
+    return record.get('kind') in _BATCH_TIMELINE_KINDS and record.get('batch_id') in linked
+
+
+def _order_time(record):
+    """Server receipt order when the client also sent its own clock."""
+    received = _parse_time(record.get('received_at')) if record.get('received_at') else None
+    return received or _parse_time(record.get('time'))
+
+
 def _format(when, record):
-    local = when.astimezone()
+    shown = _parse_time(record.get('time')) or when
+    local = shown.astimezone()
     stamp = local.strftime('%Y-%m-%d %H:%M:%S') + f'.{local.microsecond // 1000:03d}'
+    received = _parse_time(record.get('received_at')) if record.get('received_at') else None
+    if received is not None and abs((received - shown).total_seconds()) >= 1:
+        received_local = received.astimezone()
+        received_stamp = received_local.strftime('%H:%M:%S') + f'.{received_local.microsecond // 1000:03d}'
+        stamp = f'{stamp} 收到{received_stamp}'
     if record.get('method') and record.get('path'):
         label = '请求'
         detail = f"{record['method']} {record['path']} {record.get('status', '')} {record.get('ms', '')}ms"
@@ -324,8 +359,8 @@ def _scrub(value, key=''):
     if isinstance(value, str):
         if _SECRET.search(value):
             return None, False
-        if len(value) > 500:
-            value = value[:180]
+        if len(value) > TEXT_LIMIT:
+            value = value[:TEXT_LIMIT]
         return value, True
     if value is None or isinstance(value, bool):
         return value, True

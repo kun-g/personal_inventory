@@ -128,6 +128,12 @@
         "key_parameters": {"label": "关键参数", "required": false, "capture": "阻值、容值、耐压等印字"}
       }
     },
+    "appliance": {
+      "parameters": {
+        "capacity": {"label": "容量", "required": false, "capture": "铭牌或机身上的容量"},
+        "power": {"label": "功率", "required": false, "capture": "铭牌上的功率"}
+      }
+    },
     "consumable": {
       "completion": {
         "fields": [],
@@ -156,13 +162,58 @@
     }
   },
   "schemas": {
-    "数码设备/手机与平板": {"template": "digital"},
+    "数码设备/手机与平板": {
+      "template": "digital",
+      "types": {
+        "手机": {"inherit": true}
+      }
+    },
     "数码设备/音频": {"template": "digital"},
     "数码设备/影像": {"template": "digital"},
     "数码设备/配件": {"template": "digital"},
     "数码设备/可穿戴": {"template": "digital"},
-    "电脑与配件/电脑": {"template": "computer"},
-    "电脑与配件/外设": {"template": "computer"},
+    "电脑与配件/电脑": {
+      "template": "computer",
+      "types": {
+        "笔记本": {"inherit": true},
+        "主机": {"inherit": true},
+        "MacBook": {"inherit": true}
+      }
+    },
+    "电脑与配件/外设": {
+      "completion": {
+        "fields": ["model"],
+        "photos": [
+          {"angle": "front", "label": "主体全貌", "tip": "放在干净的纯色背景上，完整拍下主体正面。"},
+          {"angle": "label", "label": "底壳或规格标签", "tip": "翻到底面，拍清型号和接口标签。"}
+        ]
+      },
+      "parameters": {
+        "serial_number": {"label": "序列号", "required": false, "identity": true, "mask": true, "capture": "只记底壳或包装上看得清的序列号"}
+      },
+      "legacy_parameters": ["processor", "memory", "storage"],
+      "types": {
+        "显示器": {
+          "parameters": {
+            "size": {"label": "尺寸", "required": false, "capture": "铭牌或边框上的尺寸"},
+            "resolution": {"label": "分辨率", "required": false, "capture": "规格标签上的分辨率"},
+            "interfaces": {"label": "接口", "required": false, "capture": "接口处可见的接口"}
+          }
+        },
+        "鼠标": {
+          "parameters": {
+            "connection": {"label": "连接方式", "required": false, "choices": ["有线", "2.4G", "蓝牙"], "capture": "有线、2.4G 或蓝牙"}
+          }
+        },
+        "键盘": {
+          "parameters": {
+            "connection": {"label": "连接方式", "required": false, "choices": ["有线", "2.4G", "蓝牙"], "capture": "有线、2.4G 或蓝牙"},
+            "layout": {"label": "布局", "required": false, "capture": "键位布局，例如 87 键"}
+          }
+        },
+        "扩展坞": {}
+      }
+    },
     "电脑与配件/存储": {"template": "computer"},
     "衣物/上装": {"template": "garment"},
     "衣物/下装": {"template": "garment"},
@@ -202,6 +253,23 @@
     "电子元器件/分立器件": {"template": "component"},
     "电子元器件/机电元件": {"template": "component"},
     "电子元器件/连接器": {"template": "component"},
-    "电子工具与耗材/耗材": {"template": "consumable", "shared_with": "#35"}
+    "电子工具与耗材/耗材": {"template": "consumable", "shared_with": "#35"},
+    "家电/大家电": {
+      "template": "appliance",
+      "types": {
+        "洗衣机": {"inherit": true},
+        "烘干机": {"inherit": true},
+        "电视": {"inherit": true},
+        "冰箱": {"inherit": true}
+      }
+    },
+    "家电/小家电": {
+      "template": "appliance",
+      "types": {
+        "电水壶": {"inherit": true},
+        "咖啡机": {"inherit": true},
+        "吹风机": {"inherit": true}
+      }
+    }
   }
 }

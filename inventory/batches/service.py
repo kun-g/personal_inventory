@@ -1,4 +1,5 @@
 """Shared candidate validation and atomic batch commit for web and agent commands."""
+import hashlib
 import json
 import uuid
 
@@ -7,7 +8,9 @@ from inventory.commands import Command
 from inventory.errors import DomainError, NOT_FOUND_MESSAGE
 from inventory.models.errors import public_failure
 from inventory.jobs import job_ref
-from inventory.items.service import ITEM_FIELDS, validate_candidate, create_candidate
+from inventory.items.service import (
+    ITEM_FIELDS, adopt_candidate_attributes, create_candidate, parse_attribute_selection,
+    seal_attribute_selection, validate_candidate)
 from inventory.values import now, photo_id as validate_photo_id
 from inventory.quantities import quantity_locked
 
@@ -119,9 +122,12 @@ def validate_candidates(ctx, b, rows):
         from inventory.items.service import bound_assessments
         trusted['photo_assessments']=bound_assessments(original.get(rid, {}).get('photo_assessments'), photos)
         trusted['quantity_locked']=quantity_locked({'photos':photos,**trusted},b)
-        # Keep the server's extraction for display. Commit does not write it onto the item.
+        # Keep the server extraction. A client document is not trusted; adoption is a separate selection.
         if isinstance(original.get(rid, {}).get('attributes'), dict):
             trusted['attributes']=original[rid]['attributes']
+        selection = seal_attribute_selection(ctx.actor, parse_attribute_selection(r.get('attribute_selection')))
+        if selection is not None:
+            trusted['attribute_selection'] = selection
         checked.append({**fields,**trusted,'feedback_history':original.get(rid,{}).get('feedback_history',[]),'id':rid,'photos':photos,'selected':r.get('selected') is True,'saved':False})
     if not set(saved).issubset(seen):raise DomainError('invalid','已入库条目不能从批次删除')
     return checked, fields_by_id
@@ -141,6 +147,7 @@ def _commit(ctx, batch, rows, reason, separate_ids=()):
         if row['id'] not in separate_ids and all(photo in batch['existing_links'] for photo in row['photos']):
             raise DomainError('already_linked', '照片已关联库存，请打开已有物品，避免重复入库')
         create_candidate(ctx, row, batch['photos'], reason=reason)
+        adopt_candidate_attributes(ctx, row, reason=reason)
         row.update(saved=True, selected=False)
 
 
@@ -174,7 +181,7 @@ class SaveDraft(Command):
         payload = super()._canonical_payload()
         rows = payload.get('candidates')
         if isinstance(rows, list):
-            accepted = ITEM_FIELDS | {'id', 'selected'}
+            accepted = ITEM_FIELDS | {'id', 'selected', 'attribute_selection'}
             payload['candidates'] = [{key: value for key, value in row.items() if key in accepted}
                                      if isinstance(row, dict) else row for row in rows]
         return payload
@@ -283,60 +290,244 @@ class ManualBatch(Command):
         return public(conn, get(conn, bid))
 
 
+KEPT_SEED_NOTE = '已入库的物品仍留在这一批，请勿把未入库的建议重复入库。'
+
+
+def _json_field(batch, key, fallback):
+    value = batch[key]
+    if isinstance(value, str):
+        try:
+            value = json.loads(value or '')
+        except json.JSONDecodeError:
+            return None
+    return fallback if value is None else value
+
+
+def _candidate_rows(batch):
+    rows = _json_field(batch, 'candidates', [])
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        return None
+    return rows
+
+
+def seed_fingerprint(batch):
+    """Identity of the supplement batch last written by backfill, not of a later draft."""
+    rows = _candidate_rows(batch)
+    photo_notes = _json_field(batch, 'photo_notes', {})
+    dismissed = _json_field(batch, 'dismissed_links', [])
+    if rows is None or not isinstance(photo_notes, dict) or not isinstance(dismissed, list):
+        return ''
+    body = {
+        'note': batch['note'] or '',
+        'candidates': rows,
+        'photo_notes': photo_notes,
+        'dismissed_links': dismissed,
+    }
+    raw = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _feedback_busy(conn, batch_id):
+    return conn.execute(
+        "SELECT 1 FROM batch_feedback WHERE batch_id=? AND status IN ('queued', 'running')",
+        (batch_id,)).fetchone() is not None
+
+
+def _any_saved(batch):
+    rows = _candidate_rows(batch)
+    return rows is None or any(row.get('saved') is True for row in rows)
+
+
+def _stored_fingerprint(conn, batch_id):
+    row = conn.execute(
+        'SELECT fingerprint FROM batch_seed_fingerprints WHERE batch_id=?', (batch_id,)).fetchone()
+    return row['fingerprint'] if row else ''
+
+
+def _remember_fingerprint(conn, batch_id):
+    row = conn.execute('SELECT * FROM batches WHERE id=?', (batch_id,)).fetchone()
+    fingerprint = seed_fingerprint(row)
+    conn.execute(
+        '''INSERT INTO batch_seed_fingerprints(batch_id, fingerprint) VALUES(?,?)
+           ON CONFLICT(batch_id) DO UPDATE SET fingerprint=excluded.fingerprint''',
+        (batch_id, fingerprint))
+    return fingerprint
+
+
+def _untouched_seed(conn, existing, payload):
+    """Replace a supplement only when it is still the batch backfill itself wrote."""
+    if payload.get('replace_unsaved') is not True:
+        return False
+    if existing['status'] != 'ready' or _feedback_busy(conn, existing['id']) or _any_saved(existing):
+        return False
+    stored = _stored_fingerprint(conn, existing['id'])
+    return bool(stored) and stored == seed_fingerprint(existing)
+
+
+def _seed_keep_reason(conn, existing):
+    if existing['status'] != 'ready' or _feedback_busy(conn, existing['id']):
+        return 'busy'
+    if _any_saved(existing):
+        return 'saved'
+    return 'draft'
+
+
+def _batch_id(value, message='批次编号无效'):
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        raise DomainError('invalid', message) from None
+
+
+def write_seed(ctx, payload):
+    """Insert or replace one supplement and store its fingerprint in this transaction."""
+    conn = ctx.conn
+    bid = _batch_id(payload.get('id', ''))
+    photos, loc = payload.get('photos'), payload.get('location_id')
+    note = payload.get('note') or ''
+    incoming = payload.get('candidates')
+    if not isinstance(photos, list) or not 1 <= len(photos) <= BATCH_PHOTO_LIMIT or len(set(photos)) != len(photos):
+        raise DomainError('invalid', f'每批选择 1–{BATCH_PHOTO_LIMIT} 张不同照片')
+    if not isinstance(note, str) or len(note) > NOTE_LIMIT:
+        raise DomainError('invalid', '整批说明需为文本，最多 1000 字')
+    if not isinstance(incoming, list) or not incoming:
+        raise DomainError('invalid', '请提供要核对的候选')
+    if not conn.execute('SELECT 1 FROM locations WHERE id=?', (loc,)).fetchone():
+        raise DomainError('invalid', '请先选择存放位置')
+    for photo in photos:
+        validate_photo_id(photo, message='照片尚未保存')
+        if not ctx.photo_exists(photo):
+            raise DomainError('invalid', '照片尚未保存')
+        ctx.require_user_photo(photo)
+    existing = conn.execute('SELECT * FROM batches WHERE id=?', (bid,)).fetchone()
+    replacing = existing is not None and _untouched_seed(conn, existing, payload)
+    if existing is not None and not replacing:
+        result = public(conn, existing)
+        if payload.get('replace_unsaved') is True:
+            reason = _seed_keep_reason(conn, existing)
+            result['seed_kept'] = reason
+            ctx.record_event('live.backfill.seed_kept', batch_id=bid, reason=reason)
+        result['seed_fingerprint'] = _stored_fingerprint(conn, bid)
+        return result
+    rows = []
+    seen = set()
+    for raw in incoming:
+        if not isinstance(raw, dict):
+            raise DomainError('invalid', '候选无效')
+        cid = _batch_id(raw.get('id', ''), '候选编号无效')
+        if cid in seen:
+            raise DomainError('invalid', '候选编号重复')
+        seen.add(cid)
+        prepared = {**raw, 'id': cid, 'identity': 'pending', 'condition': 'untested'}
+        fields = validate_candidate(ctx, prepared, photos)
+        rows.append({**fields, 'photos': json.loads(fields['photos']), 'id': cid,
+                     'selected': False, 'saved': False, 'identity': 'pending'})
+    if replacing:
+        # A new alignment drops the previous photos, so notes and dismissal
+        # records that named those photos cannot stay behind.
+        conn.execute(
+            '''UPDATE batches
+               SET photos=?, location_id=?, status='ready', progress=?, candidates=?, note=?,
+                   photo_notes='{}', dismissed_links='[]', version=version+1, updated_at=?
+               WHERE id=?''',
+            (json.dumps(photos), loc, len(photos), json.dumps(rows), note, now(), bid))
+    else:
+        conn.execute(
+            '''INSERT INTO batches(id,photos,location_id,status,progress,candidates,created_at,updated_at,note,photo_notes)
+               VALUES(?,?,?,?,?,?,?,?,?,?)''',
+            (bid, json.dumps(photos), loc, 'ready', len(photos), json.dumps(rows), now(), now(), note, '{}'))
+    stored = get(conn, bid)
+    result = public(conn, stored)
+    result['seed_fingerprint'] = _remember_fingerprint(conn, bid)
+    return result
+
+
 class SeedCandidates(Command):
     """Create one ready review batch from prepared candidates, without queueing recognition."""
 
-    fields = frozenset({'id', 'photos', 'location_id', 'note', 'candidates'})
+    fields = frozenset({
+        'id', 'photos', 'location_id', 'note', 'candidates', 'replace_unsaved', 'seed_fingerprint',
+    })
     kind = 'batch.seed'
     required_operation = False
     receipted = False
 
     def _execute(self, ctx):
-        conn, payload = ctx.conn, self.payload
-        try:
-            bid = str(uuid.UUID(payload.get('id', '')))
-        except (ValueError, TypeError, AttributeError):
-            raise DomainError('invalid', '批次编号无效') from None
-        photos, loc = payload.get('photos'), payload.get('location_id')
-        note = payload.get('note') or ''
-        incoming = payload.get('candidates')
-        if not isinstance(photos, list) or not 1 <= len(photos) <= BATCH_PHOTO_LIMIT or len(set(photos)) != len(photos):
-            raise DomainError('invalid', f'每批选择 1–{BATCH_PHOTO_LIMIT} 张不同照片')
-        if not isinstance(note, str) or len(note) > NOTE_LIMIT:
-            raise DomainError('invalid', '整批说明需为文本，最多 1000 字')
-        if not isinstance(incoming, list) or not incoming:
-            raise DomainError('invalid', '请提供要核对的候选')
-        if not conn.execute('SELECT 1 FROM locations WHERE id=?', (loc,)).fetchone():
-            raise DomainError('invalid', '请先选择存放位置')
-        for photo in photos:
-            validate_photo_id(photo, message='照片尚未保存')
-            if not ctx.photo_exists(photo):
-                raise DomainError('invalid', '照片尚未保存')
-            ctx.require_user_photo(photo)
-        existing = conn.execute('SELECT * FROM batches WHERE id=?', (bid,)).fetchone()
-        if existing is not None:
-            return public(conn, existing)
-        rows = []
-        seen = set()
-        for raw in incoming:
-            if not isinstance(raw, dict):
-                raise DomainError('invalid', '候选无效')
-            try:
-                cid = str(uuid.UUID(raw.get('id', '')))
-            except (ValueError, TypeError, AttributeError):
-                raise DomainError('invalid', '候选编号无效') from None
-            if cid in seen:
-                raise DomainError('invalid', '候选编号重复')
-            seen.add(cid)
-            prepared = {**raw, 'id': cid, 'identity': 'pending', 'condition': 'untested'}
-            fields = validate_candidate(ctx, prepared, photos)
-            rows.append({**fields, 'photos': json.loads(fields['photos']), 'id': cid,
-                         'selected': False, 'saved': False, 'identity': 'pending'})
-        conn.execute(
-            '''INSERT INTO batches(id,photos,location_id,status,progress,candidates,created_at,updated_at,note,photo_notes)
-               VALUES(?,?,?,?,?,?,?,?,?,?)''',
-            (bid, json.dumps(photos), loc, 'ready', len(photos), json.dumps(rows), now(), now(), note, '{}'))
-        return public(conn, get(conn, bid))
+        return write_seed(ctx, self.payload)
+
+
+def retire_seed(ctx, batch_id):
+    """Delete a supplement whose stored fingerprint still matches, or say why not."""
+    bid = _batch_id(batch_id)
+    row = ctx.conn.execute('SELECT * FROM batches WHERE id=?', (bid,)).fetchone()
+    if row is None:
+        return {'id': bid, 'retired': False, 'reason': 'missing'}
+    reason = _retire_block(ctx.conn, row)
+    if reason:
+        ctx.record_event('live.backfill.seed_kept', batch_id=bid, reason=reason)
+        return {'id': bid, 'retired': False, 'reason': reason}
+    ctx.conn.execute('DELETE FROM batches WHERE id=?', (bid,))
+    ctx.record_event('live.backfill.seed_retired', batch_id=bid)
+    return {'id': bid, 'retired': True}
+
+
+class RetireUnsavedSeed(Command):
+    """Remove a supplement batch that backfill itself wrote and nobody has edited."""
+
+    fields = frozenset({'id', 'fingerprint'})
+    kind = 'batch.seed_retire'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        return retire_seed(ctx, self.payload.get('id', ''))
+
+
+def _retire_block(conn, row):
+    if row['status'] != 'ready' or _feedback_busy(conn, row['id']):
+        return 'busy'
+    if _any_saved(row) or conn.execute(
+            'SELECT 1 FROM candidate_merges WHERE batch_id=?', (row['id'],)).fetchone() is not None:
+        return 'saved'
+    if conn.execute('SELECT 1 FROM batch_feedback WHERE batch_id=?', (row['id'],)).fetchone() is not None:
+        return 'draft'
+    stored = _stored_fingerprint(conn, row['id'])
+    if not stored or stored != seed_fingerprint(row):
+        return 'draft'
+    return ''
+
+
+def note_kept_seed(ctx, batch_id, base_note):
+    """Append the keep-note when a later alignment still finds saved candidates."""
+    bid = _batch_id(batch_id)
+    row = ctx.conn.execute('SELECT * FROM batches WHERE id=?', (bid,)).fetchone()
+    if row is None or not _any_saved(row):
+        return {'noted': False}
+    note = row['note'] or ''
+    if KEPT_SEED_NOTE in note:
+        return {'noted': True}
+    base = base_note or ''
+    if note != base:
+        return {'noted': False, 'reason': 'saved'}
+    updated = base + '\n' + KEPT_SEED_NOTE
+    if len(updated) > NOTE_LIMIT:
+        return {'noted': False, 'reason': 'saved'}
+    ctx.conn.execute(
+        'UPDATE batches SET note=?, version=version+1, updated_at=? WHERE id=?',
+        (updated, now(), bid))
+    return {'noted': True}
+
+
+class NoteKeptSeed(Command):
+    """Mark a supplement that still holds saved candidates after a later alignment."""
+
+    fields = frozenset({'id', 'note'})
+    kind = 'batch.seed_note'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        return note_kept_seed(ctx, self.payload.get('id', ''), self.payload.get('note') or '')
 
 
 class GiveFeedback(Command):

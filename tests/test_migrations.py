@@ -21,7 +21,8 @@ from manage import backup, import_from_directory, restore
 CURRENT_MIGRATIONS = [
     '0001_baseline.sql', '0002_live_recordings.sql', '0003_live_backfill.sql',
     '0004_purchase_references.sql', '0005_live_recording_batches.sql',
-    '0006_item_purchase_links.sql',
+    '0006_batch_seed_fingerprints.sql',
+    '0007_item_purchase_links.sql',
 ]
 LATER_OBJECTS = {
     'purchase_orders', 'purchase_lines', 'purchase_lines_order', 'purchase_reference_history',
@@ -30,6 +31,7 @@ LATER_OBJECTS = {
     'item_purchase_links', 'item_purchase_links_item', 'item_purchase_links_line',
     'live_recordings', 'live_recording_segments', 'live_recordings_batch', 'live_recordings_purge',
     'live_backfill_jobs', 'live_captures', 'live_recording_batches',
+    'batch_seed_fingerprints',
 }
 
 # Captured from origin/main 1961c7e's unmodified create_app, before this refactor.
@@ -106,6 +108,7 @@ def test_baseline_matches_pre_refactor_schema_and_preserves_all_rows(old_store, 
     assert after[1]['live_recordings'] == [] and after[1]['live_recording_segments'] == []
     assert after[1]['live_backfill_jobs'] == [] and after[1]['live_captures'] == []
     assert after[1]['live_recording_batches'] == []
+    assert after[1]['batch_seed_fingerprints'] == []
     assert state(Path(result['backup'])) == before
     assert Path(result['backup']).stat().st_mode & 0o777 == 0o600
     fresh = tmp_path / 'fresh.sqlite3'
@@ -184,6 +187,32 @@ def test_version_four_store_keeps_purchase_rows_and_linked_recording(tmp_path, m
     assert result['applied'] == [CURRENT_MIGRATIONS[4]] and after[2] == 5
     assert_previous_rows(before, after)
     assert after[1]['live_recording_batches'] == [('rec-linked', 'batch-1', 't1')]
+
+
+def test_main_version_six_store_upgrades_to_purchase_links(tmp_path, monkeypatch):
+    """A store built from main's six migrations gains item purchase tables at version 7."""
+    source = Path(__file__).resolve().parents[1] / 'inventory' / 'migrations'
+    directory = tmp_path / 'migrations'
+    directory.mkdir()
+    for name in CURRENT_MIGRATIONS[:6]:
+        shutil.copyfile(source / name, directory / name)
+    monkeypatch.setattr(runner, 'DIRECTORY', directory)
+    database = tmp_path / 'data' / 'inventory.sqlite3'
+    database.parent.mkdir()
+    assert migrate(database)['applied'] == CURRENT_MIGRATIONS[:6]
+    with sqlite3.connect(database) as conn:
+        assert conn.execute('PRAGMA user_version').fetchone()[0] == 6
+        conn.execute("""INSERT INTO batches(id,photos,location_id,status,created_at,updated_at)
+                        VALUES('batch','[]','loc','saved','t','t')""")
+        conn.execute("INSERT INTO batch_seed_fingerprints(batch_id,fingerprint) VALUES('batch','fp-1')")
+    before = state(database)
+    shutil.copyfile(source / CURRENT_MIGRATIONS[6], directory / CURRENT_MIGRATIONS[6])
+    result = migrate(database)
+    after = state(database)
+    assert result['applied'] == [CURRENT_MIGRATIONS[6]] and after[2] == 7
+    assert_previous_rows(before, after)
+    assert after[1]['batch_seed_fingerprints'] == [('batch', 'fp-1')]
+    assert after[1]['item_purchases'] == [] and after[1]['item_purchase_links'] == []
 
 
 def migration_directory(tmp_path, monkeypatch, additions):

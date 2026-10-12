@@ -82,3 +82,7 @@
 .proc-strip img[data-photo="3"]{--photo:3}
 .review-row .review-open{flex:1}
 #review-one{min-height:44px}
+.attribute-review{margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:12px}
+.attribute-review .check-line{display:flex;align-items:center;gap:8px;margin:8px 0}
+.custom-parameter{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto;gap:8px;margin:8px 0}
+.attribute-retained{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}

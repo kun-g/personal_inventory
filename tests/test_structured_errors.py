@@ -37,7 +37,7 @@ def assert_error(response, status, code, message, retry='never', details=None):
     ('GET', '/no-such-route', None, 404, 'not_found', NotFound.description),
     ('GET', '/api/items?parameter=voltage', None, 400, 'invalid', '参数筛选需要同时给出 parameter 和 value'),
     ('GET', '/api/attributes/search?value=5', None, 400, 'invalid', '参数筛选需要同时给出 parameter 和 value'),
-    ('GET', '/api/attributes/search', None, 400, 'invalid', '请至少给出能力、分类或参数'),
+    ('GET', '/api/attributes/search', None, 400, 'invalid', '请至少给出能力、分类、物品类型或参数'),
     ('POST', '/api/locations', [], 400, 'invalid', '需要 JSON 对象'),
     ('PUT', '/api/items/{id}', {'id': 'different'}, 400, 'invalid', BadRequest.description),
     ('POST', '/api/showcase/photos/invalid', {}, 400, 'invalid', '候选图片来源必须为 reference 或 generated'),

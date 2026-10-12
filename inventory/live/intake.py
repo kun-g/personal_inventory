@@ -325,13 +325,23 @@ def write_transcript(out, transcript):
         f"[{fmt(segment['start'])}-{fmt(segment['end'])}] {segment['text']}\n" for segment in transcript['segments']))
 
 
-def narration_intro(lines):
+NO_AUDIO_INTRO = '这段录像没有音轨，没有讲解。请只根据画面切分。'
+NO_SPEECH_INTRO = '这段录像没有可用讲解。请只根据画面切分。'
+
+
+def narration_intro(lines, *, had_audio=False):
     """Tell the cutter whether it has speech. A silent video is still cut from the frames."""
     if not lines:
-        return '这段录像没有音轨，没有讲解。请只根据画面切分。'
+        return NO_SPEECH_INTRO if had_audio else NO_AUDIO_INTRO
     spoken = '\n'.join(
         f"{index}. [{fmt(line['start'])}-{fmt(line['end'])}] {line['text']}" for index, line in enumerate(lines))
     return '讲解转写（Whisper，可能有错字和漏句）：\n' + spoken
+
+
+def transcript_intro(transcript):
+    """Distinguish a missing audio track from speech that was filtered out."""
+    lines = clean_transcript(transcript)
+    return narration_intro(lines, had_audio=bool(transcript.get('segments')))
 
 
 def extract_to(video, out, *, model='mlx-community/whisper-large-v3-turbo', skip_transcribe=False):
@@ -466,7 +476,7 @@ def segment_items(video, out, *, complete, reuse=False):
     duration = frames[-1]['t'] + 1 / stats['fps']
     lines = clean_transcript(transcript)
     sheet_paths = sheets(video, keyframes(frames, duration), out / 'sheets')
-    content = [{'type': 'text', 'text': f'视频时长 {fmt(duration)}（{duration:.1f} 秒）。{narration_intro(lines)}\n\n'
+    content = [{'type': 'text', 'text': f'视频时长 {fmt(duration)}（{duration:.1f} 秒）。{transcript_intro(transcript)}\n\n'
                                         f'下面是关键帧拼图，每格左上角是时间（分:秒），每 {WINDOW:g} 秒取一帧最清晰的画面。'}]
     for path, begin, finish in sheet_paths:
         content.append({'type': 'text', 'text': f'关键帧 {fmt(begin)}–{fmt(finish)}：'})

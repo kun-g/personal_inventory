@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from attributes import accept_extraction
+from inventory.items.attribute_schema import ITEM_TYPE, mask_agent_batch, suggest_item_type
 from categories import normalize_model_result
 from flask import jsonify, request
 from inventory.activity import event as activity_event
@@ -116,7 +117,12 @@ def _accept_row_attributes(row, batch, photo_names, *, note=''):
               if type(i) is int and 1 <= i <= len(photo_names)]
     document = accept_extraction(row.get('category') or '', raw, note=note,
                                  photo_notes=batch.get('photo_notes'), photos=photos)
-    if document['capabilities'] or document['parameters']:
+    if not document.get(ITEM_TYPE):
+        suggested = suggest_item_type(row.get('category') or '', name=row.get('name') or '',
+                                      model=row.get('model') or '', document=document)
+        if suggested:
+            document = {**document, ITEM_TYPE: suggested}
+    if document['capabilities'] or document['parameters'] or document.get(ITEM_TYPE):
         row['attributes'] = document
     return row
 
@@ -139,12 +145,16 @@ def install(app, validate_item, item_dict, now):
         return recognize_groups(paths, feedback, originals, **recognition_notes(batch),
                                 normalization=context, ctx=operation_context())
 
+    def for_actor(payload):
+        return mask_agent_batch(payload) if operation_context().actor == 'mcp' else payload
+
     @app.get('/api/batches')
     def listing():
-        return jsonify([public(r) for r in app.db().execute('SELECT * FROM batches ORDER BY created_at DESC')])
+        return jsonify([for_actor(public(r)) for r in app.db().execute('SELECT * FROM batches ORDER BY created_at DESC')])
 
     @app.get('/api/batches/<bid>')
-    def detail(bid):return jsonify(public(get(bid)))
+    def detail(bid):
+        return jsonify(for_actor(public(get(bid))))
 
     @app.post('/api/batches')
     def create():

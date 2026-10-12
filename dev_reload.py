@@ -6,7 +6,11 @@ from pathlib import Path
 
 
 def snapshot(root):
-    paths = list(root.glob('*.py')) + list((root / 'static').rglob('*'))
+    paths = list(root.glob('*.py'))
+    inventory = root / 'inventory'
+    if inventory.is_dir():
+        paths.extend(inventory.rglob('*.py'))
+    paths.extend((root / 'static').rglob('*'))
     result = {}
     for p in paths:
         try:

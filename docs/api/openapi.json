@@ -369,6 +369,12 @@
             "title": "Capabilities",
             "type": "array"
           },
+          "item_type": {
+            "default": "",
+            "description": "Optional type within the category. Omitted on documents saved before types existed.",
+            "title": "Item Type",
+            "type": "string"
+          },
           "parameters": {
             "additionalProperties": {
               "$ref": "#/components/schemas/AttributeFact"
@@ -647,6 +653,12 @@
           "category": {
             "default": "",
             "title": "Category",
+            "type": "string"
+          },
+          "item_type": {
+            "default": "",
+            "description": "Exact item type stored on the attribute document, such as 鼠标.",
+            "title": "Item Type",
             "type": "string"
           },
           "parameter": {
@@ -2433,11 +2445,27 @@
             "title": "Extraction",
             "type": "string"
           },
+          "legacy_parameters": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ParameterSchema"
+            },
+            "default": {},
+            "title": "Legacy Parameters",
+            "type": "object"
+          },
           "parameters": {
             "additionalProperties": {
               "$ref": "#/components/schemas/ParameterSchema"
             },
             "title": "Parameters",
+            "type": "object"
+          },
+          "types": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ItemTypeSchema"
+            },
+            "default": {},
+            "title": "Types",
             "type": "object"
           }
         },
@@ -4945,6 +4973,12 @@
             "title": "Category",
             "type": "string"
           },
+          "item_type": {
+            "default": "",
+            "description": "Exact item type stored on the attribute document, such as 鼠标.",
+            "title": "Item Type",
+            "type": "string"
+          },
           "parameter": {
             "default": "",
             "title": "Parameter",
@@ -4957,6 +4991,31 @@
           }
         },
         "title": "ItemQuery",
+        "type": "object"
+      },
+      "ItemTypeSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "custom": {
+            "default": false,
+            "title": "Custom",
+            "type": "boolean"
+          },
+          "inherit": {
+            "default": false,
+            "title": "Inherit",
+            "type": "boolean"
+          },
+          "parameters": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ParameterSchema"
+            },
+            "default": {},
+            "title": "Parameters",
+            "type": "object"
+          }
+        },
+        "title": "ItemTypeSchema",
         "type": "object"
       },
       "ItemsResult": {
@@ -6540,6 +6599,14 @@
           "capture": {
             "title": "Capture",
             "type": "string"
+          },
+          "choices": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Choices",
+            "type": "array"
           },
           "identity": {
             "title": "Identity",
@@ -13049,6 +13116,34 @@
               }
             }
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "rate_limited"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "rate_limited",
+            "x-error-codes": {
+              "rate_limited": {
+                "retry": "wait"
+              }
+            }
+          },
           "500": {
             "content": {
               "application/json": {
@@ -13107,6 +13202,7 @@
           "internal",
           "invalid",
           "payload_too_large",
+          "rate_limited",
           "unsupported_media_type"
         ],
         "x-inventory-alias-of": {
@@ -25097,6 +25193,17 @@
             }
           },
           {
+            "in": "query",
+            "name": "item_type",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Exact item type stored on the attribute document, such as 鼠标.",
+              "title": "Item Type",
+              "type": "string"
+            }
+          },
+          {
             "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
             "in": "header",
             "name": "X-Inventory-Actor",
@@ -30970,6 +31077,34 @@
               }
             }
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "rate_limited"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "rate_limited",
+            "x-error-codes": {
+              "rate_limited": {
+                "retry": "wait"
+              }
+            }
+          },
           "500": {
             "content": {
               "application/json": {
@@ -31028,6 +31163,7 @@
           "internal",
           "invalid",
           "payload_too_large",
+          "rate_limited",
           "unsupported_media_type"
         ]
       }
@@ -31608,6 +31744,17 @@
             "schema": {
               "default": "",
               "title": "Category",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "item_type",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Exact item type stored on the attribute document, such as 鼠标.",
+              "title": "Item Type",
               "type": "string"
             }
           },

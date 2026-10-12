@@ -52,3 +52,14 @@ def test_watch_scope_ignores_data_and_detects_static_changes(tmp_path):
     path=tmp_path/'static'/'app.js';path.write_text('code')
     assert snapshot(tmp_path)!=initial
     path.unlink();assert snapshot(tmp_path)==initial
+
+
+def test_watch_scope_includes_inventory_modules(tmp_path):
+    nested = tmp_path / 'inventory' / 'live'
+    nested.mkdir(parents=True)
+    initial = snapshot(tmp_path)
+    module = nested / 'recordings.py'
+    module.write_text('value = 1\n')
+    assert snapshot(tmp_path) != initial
+    module.write_text('value = 2\n')
+    assert snapshot(tmp_path) != initial

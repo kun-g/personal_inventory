@@ -7,7 +7,7 @@ from functools import lru_cache
 
 from PIL import Image, ImageOps, ImageStat
 
-from inventory.items.attribute_schema import schema_for
+from inventory.items.attribute_schema import parameter_specs
 
 THRESHOLD = 0.72
 WEIGHTS = {'name': 0.4, 'model': 0.35, 'photo': 0.25}
@@ -21,7 +21,7 @@ def normalized(value):
 def unique_identity(category, document):
     # ISBN identifies an edition, not one physical copy. Only masked identity
     # parameters (currently serials) identify an individual owned object.
-    specs = (schema_for(category) or {}).get('parameters', {})
+    specs = parameter_specs(category, document) or {}
     return {key: fact['value'].strip() for key, fact in document.get('parameters', {}).items()
             if specs.get(key, {}).get('identity') and specs[key].get('mask')
             and fact.get('value', '').strip() and '•' not in fact['value']}

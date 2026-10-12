@@ -33,7 +33,12 @@ def actor():
 def context():
     app = current_app
     from inventory.batches.service import merge_attribute_history
+    from inventory.items.attribute_schema import mask_agent_batch
     from inventory.recognition.service import enqueue_in_transaction
+
+    def present(actor, value):
+        return mask_agent_batch(value) if actor == 'mcp' else value
+
     # API routes run after app.protect has verified the session (or explicit NO_AUTH mode).
     return Context(app.db(), actor=actor(), model=app.model_context.model,
                    data_dir=app.model_context.data_dir, photo_exists=app.photo_exists,
@@ -45,7 +50,8 @@ def context():
                    showcase_candidate_view=getattr(app, 'showcase_candidate_view', None),
                    showcase_background=getattr(app, 'showcase_background', None),
                    photo_state=getattr(app, 'showcase_photo_state', None),
-                   merge_attribute_history=merge_attribute_history)
+                   merge_attribute_history=merge_attribute_history,
+                   present=present)
 
 
 def response(result, status=None):
