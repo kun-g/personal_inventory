@@ -245,6 +245,8 @@ def main(argv=None):
     chosen = timeline.add_mutually_exclusive_group(required=True)
     chosen.add_argument('--recording', help='只看这一次录像')
     chosen.add_argument('--since', help='只看这个时间之后。不带时区按服务器本地时间，例如 2026-10-12 16:28')
+    preview = sub.add_parser('preview-attribute-types', help='按名称和已有属性预览物品类型建议，不写库')
+    preview.add_argument('--data', required=True, help='显式指定数据目录')
     args = parser.parse_args(argv)
     if args.command.startswith('purchase-'):
         try:
@@ -288,6 +290,15 @@ def main(argv=None):
             print(render_timeline(args.data, recording_id=args.recording, since=args.since), end='')
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
+    elif args.command == 'preview-attribute-types':
+        from inventory.items.attributes import preview_attribute_types
+        database = Path(args.data) / 'inventory.sqlite3'
+        try:
+            with closing(connect(database, readonly=True)) as conn:
+                result = preview_attribute_types(conn)
+        except (OSError, sqlite3.Error) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     elif args.command == 'backup':
         print(backup(args.data, args.target))
     elif args.command == 'normalize-categories':

@@ -5,7 +5,7 @@ import re
 from datetime import date
 from pathlib import Path
 
-from categories import LEAVES
+from categories import GROUPS, LEAVES
 from inventory.items.prompt import extraction_prompt
 from inventory.quantities import quantity_value
 
@@ -39,8 +39,10 @@ CONSUMABLE_KEYS = {
     'desiccant_replaced_on': '上次更换干燥剂',
 }
 EMPTY = {'capabilities': [], 'parameters': {}}
+ITEM_TYPE = 'item_type'
 _MAX_CAPABILITIES = 12
 _MAX_PARAMETERS = 24
+_CUSTOM_KEY_LIMIT = 32
 
 
 class AttributesInvalid(ValueError):
@@ -83,7 +85,77 @@ def _completion(raw):
     return result
 
 
-def _expand(entry):
+def _keywords(path):
+    parent, _, leaf = path.partition('/')
+    group = GROUPS.get(parent)
+    if group is None:
+        return []
+    for child in group['children']:
+        if child['name'] == leaf:
+            return list(child['keywords'])
+    return []
+
+
+def _parameter_spec(key, spec):
+    if not _KEY.fullmatch(key) or not isinstance(spec, dict) or not spec.get('label'):
+        raise AttributesInvalid(f'属性模式的参数键无效：{key}')
+    choices = spec.get('choices') or []
+    if (not isinstance(choices, list) or any(not isinstance(item, str) or not item.strip() for item in choices)
+            or len(choices) != len(set(choices))):
+        raise AttributesInvalid(f'属性模式的可选值无效：{key}')
+    expanded = {
+        'label': spec['label'],
+        'required': bool(spec.get('required', False)),
+        'identity': bool(spec.get('identity', False)),
+        'mask': bool(spec.get('mask', False)),
+        'capture': spec.get('capture', ''),
+    }
+    if choices:
+        expanded['choices'] = [item.strip() for item in choices]
+    return expanded
+
+
+def _parameters(raw):
+    if not isinstance(raw, dict):
+        raise AttributesInvalid('属性模式的参数必须是对象')
+    return {key: _parameter_spec(key, spec) for key, spec in raw.items()}
+
+
+def _legacy_parameters(raw):
+    if not raw:
+        return {}
+    if not isinstance(raw, list) or len(raw) != len(set(raw)):
+        raise AttributesInvalid('旧参数键无效或重复')
+    source = _RAW['templates']['computer']['parameters']
+    legacy = {}
+    for key in raw:
+        if key not in source:
+            raise AttributesInvalid(f'旧参数不在既有模板中：{key}')
+        legacy[key] = _parameter_spec(key, source[key])
+    return legacy
+
+
+def _types(raw, path):
+    if not raw:
+        return {}
+    if not isinstance(raw, dict):
+        raise AttributesInvalid('物品类型必须是对象')
+    keywords = set(_keywords(path)) if path else set()
+    types = {}
+    for name, spec in raw.items():
+        if path and name not in keywords:
+            raise AttributesInvalid(f'物品类型须使用分类表里已有的关键词：{name}')
+        if not isinstance(spec, dict) or set(spec) - {'inherit', 'parameters'}:
+            raise AttributesInvalid(f'物品类型的配置无效：{name}')
+        inherit = bool(spec.get('inherit', False))
+        if inherit and spec.get('parameters'):
+            raise AttributesInvalid(f'继承分类字段的类型不再单列参数：{name}')
+        parameters = {} if inherit else _parameters(spec.get('parameters') or {})
+        types[name] = {'inherit': inherit, 'parameters': parameters, 'custom': not inherit and not parameters}
+    return types
+
+
+def _expand(entry, path=''):
     if 'template' in entry:
         base = copy.deepcopy(_RAW['templates'][entry['template']])
         overlay = {key: value for key, value in entry.items() if key != 'template'}
@@ -92,21 +164,17 @@ def _expand(entry):
             parameters[key] = {**parameters.get(key, {}), **spec}
         capabilities = overlay.get('capabilities', base.get('capabilities', []))
         entry = {**base, **overlay, 'parameters': parameters, 'capabilities': capabilities}
-    parameters = {}
-    for key, spec in entry.get('parameters', {}).items():
-        if not _KEY.fullmatch(key) or not spec.get('label'):
-            raise AttributesInvalid(f'属性模式的参数键无效：{key}')
-        parameters[key] = {
-            'label': spec['label'],
-            'required': bool(spec.get('required', False)),
-            'identity': bool(spec.get('identity', False)),
-            'mask': bool(spec.get('mask', False)),
-            'capture': spec.get('capture', ''),
-        }
+    parameters = _parameters(entry.get('parameters', {}))
     capabilities = list(entry.get('capabilities', []))
     if any(not isinstance(name, str) or not name.strip() for name in capabilities) or len(capabilities) != len(set(capabilities)):
         raise AttributesInvalid('属性模式的能力词无效或重复')
     expanded = {'capabilities': capabilities, 'parameters': parameters}
+    types = _types(entry.get('types'), path)
+    legacy = _legacy_parameters(entry.get('legacy_parameters'))
+    if types:
+        expanded['types'] = types
+    if legacy:
+        expanded['legacy_parameters'] = legacy
     if 'completion' in entry:
         expanded['completion'] = _completion(entry['completion'])
     if entry.get('shared_with'):
@@ -114,7 +182,7 @@ def _expand(entry):
     return expanded
 
 
-SCHEMAS = {path: _expand(entry) for path, entry in _RAW['schemas'].items()}
+SCHEMAS = {path: _expand(entry, path) for path, entry in _RAW['schemas'].items()}
 if set(SCHEMAS) - LEAVES:
     raise AttributesInvalid('属性模式引用了分类表中没有的分类：' + '、'.join(sorted(set(SCHEMAS) - LEAVES)))
 
@@ -282,6 +350,116 @@ def _grounded(fact, notes, narrations, *, parameter):
     return fact['value'] in evidence if parameter else True
 
 
+def _choice_ok(spec, value):
+    choices = (spec or {}).get('choices') or []
+    return not choices or value in choices
+
+
+def _custom_key(key):
+    if not isinstance(key, str) or key != key.strip() or not key or len(key) > _CUSTOM_KEY_LIMIT:
+        return False
+    return not any(character.isspace() for character in key) and '•' not in key
+
+
+def _stored_type(document):
+    if not isinstance(document, dict):
+        return ''
+    value = document.get(ITEM_TYPE) or ''
+    return value if isinstance(value, str) else ''
+
+
+def extraction_parameters(schema):
+    """Category fields plus every type's own fields. Legacy computer fields stay out of new extractions."""
+    parameters = dict(schema.get('parameters') or {})
+    for spec in (schema.get('types') or {}).values():
+        if spec.get('inherit'):
+            continue
+        for key, field in (spec.get('parameters') or {}).items():
+            parameters.setdefault(key, field)
+    return parameters
+
+
+def _effective_parameters(schema, item_type):
+    shared = dict(schema.get('parameters') or {})
+    if not item_type:
+        return shared
+    spec = (schema.get('types') or {}).get(item_type)
+    if spec is None or spec.get('inherit'):
+        return shared
+    return {**shared, **spec.get('parameters', {})}
+
+
+def parameter_specs(category, document=None):
+    """Fields that apply to this document. Unknown or empty types use the category fields."""
+    schema = schema_for(category)
+    if schema is None:
+        return None
+    item_type = _stored_type(document)
+    if item_type not in (schema.get('types') or {}):
+        item_type = ''
+    return _effective_parameters(schema, item_type)
+
+
+def _writable_specs(schema, item_type):
+    specs = _effective_parameters(schema, item_type)
+    if not item_type:
+        specs = {**specs, **(schema.get('legacy_parameters') or {})}
+    return specs
+
+
+def allows_custom(category, item_type=''):
+    schema = schema_for(category)
+    if schema is None:
+        return True
+    spec = (schema.get('types') or {}).get(item_type or '')
+    return bool(spec and spec.get('custom'))
+
+
+def _clean_item_type(value, schema):
+    if value is None or value == '':
+        return ''
+    if not isinstance(value, str) or value != value.strip() or len(value) > _CUSTOM_KEY_LIMIT:
+        raise AttributesInvalid('物品类型无效')
+    if schema is None:
+        return value
+    if value not in (schema.get('types') or {}):
+        raise AttributesInvalid('该分类没有这个物品类型')
+    return value
+
+
+def suggest_item_type(category, *, name='', model='', document=None):
+    """Pick one type when the name or distinctive fields identify it. Ambiguous cases stay empty."""
+    schema = schema_for(category)
+    types = (schema or {}).get('types') or {}
+    if not types:
+        return ''
+    current = _stored_type(document)
+    if current in types:
+        return current
+    words = f'{name or ""} {model or ""}'.casefold()
+    hits = [label for label in sorted(types, key=len, reverse=True) if label.casefold() in words]
+    chosen = []
+    for label in hits:
+        folded = label.casefold()
+        if any(folded in earlier.casefold() and folded != earlier.casefold() for earlier in chosen):
+            continue
+        chosen.append(label)
+    if len(chosen) == 1:
+        return chosen[0]
+    owners = {}
+    for label, spec in types.items():
+        for key in spec.get('parameters') or {}:
+            owners.setdefault(key, set()).add(label)
+    pointed = set()
+    for key in (document or {}).get('parameters') or {}:
+        labels = owners.get(key)
+        if labels and len(labels) == 1:
+            pointed |= labels
+    if len(pointed) == 1:
+        return next(iter(pointed))
+    return ''
+
+
 def accept_extraction(category, raw, *, note='', photo_notes=None, photos=None):
     """Keep only schema fields the model could point at. Unclear or invented values are omitted."""
     schema = schema_for(category)
@@ -299,55 +477,77 @@ def accept_extraction(category, raw, *, note='', photo_notes=None, photos=None):
                 continue
             seen.add(fact['value'])
             capabilities.append(fact)
+    allowed = extraction_parameters(schema)
     parameters = {}
     raw_parameters = raw.get('parameters')
     if isinstance(raw_parameters, dict):
         for key, item in raw_parameters.items():
-            if key not in schema['parameters']:
+            spec = allowed.get(key)
+            if spec is None:
                 continue
             fact = _loose_fact(item)
-            if fact is None or not consumable_value_ok(key, fact['value']):
+            if fact is None or not consumable_value_ok(key, fact['value']) or not _choice_ok(spec, fact['value']):
                 continue
             if not _grounded(fact, notes, narrations, parameter=True):
                 continue
             parameters[key] = fact
-    return {'capabilities': capabilities, 'parameters': parameters}
+    document = {'capabilities': capabilities, 'parameters': parameters}
+    item_type = raw.get(ITEM_TYPE)
+    if isinstance(item_type, str) and item_type in schema.get('types', {}):
+        document[ITEM_TYPE] = item_type
+    return document
+
+
+def _normalize_capabilities(schema, capabilities):
+    if not isinstance(capabilities, list) or len(capabilities) > _MAX_CAPABILITIES:
+        raise AttributesInvalid('能力最多 12 项')
+    allowed = set((schema or {}).get('capabilities') or [])
+    seen = set()
+    normalized = []
+    for raw in capabilities:
+        fact = _fact(raw)
+        if schema is None or fact['value'] not in allowed:
+            raise AttributesInvalid('该分类还没有属性模式' if schema is None else '只能使用该分类列出的能力')
+        if fact['value'] in seen:
+            raise AttributesInvalid('能力不能重复')
+        seen.add(fact['value'])
+        normalized.append(fact)
+    return normalized
+
+
+def _normalize_parameters(specs, parameters, *, custom):
+    if not isinstance(parameters, dict) or len(parameters) > _MAX_PARAMETERS:
+        raise AttributesInvalid('参数最多 24 项')
+    normalized = {}
+    for key, raw in parameters.items():
+        spec = specs.get(key) if specs is not None else None
+        if spec is None and not custom:
+            raise AttributesInvalid('该分类没有这个参数')
+        if spec is None and not _custom_key(key):
+            raise AttributesInvalid('自定义参数名需为 1–32 字且不含空白')
+        fact = _fact(raw)
+        if spec is not None and (not consumable_value_ok(key, fact['value']) or not _choice_ok(spec, fact['value'])):
+            raise AttributesInvalid(f'{spec["label"]}的写法无效')
+        normalized[key] = fact
+    return normalized
 
 
 def normalize_document(category, document, model):
     schema = schema_for(category)
-    if schema is None:
-        raise AttributesInvalid('该分类还没有属性模式')
-    if not isinstance(document, dict) or set(document) - {'capabilities', 'parameters'}:
-        raise AttributesInvalid('属性只接受 capabilities 和 parameters')
+    if not isinstance(document, dict) or set(document) - {'capabilities', 'parameters', ITEM_TYPE}:
+        raise AttributesInvalid('属性只接受 capabilities、parameters 和 item_type')
     if 'capabilities' not in document or 'parameters' not in document:
         raise AttributesInvalid('需要同时给出 capabilities 和 parameters；未给出的部分不会保留')
+    item_type = _clean_item_type(document.get(ITEM_TYPE, ''), schema)
     capabilities = document['capabilities']
-    parameters = document['parameters']
-    if not isinstance(capabilities, list) or len(capabilities) > _MAX_CAPABILITIES:
+    if not isinstance(capabilities, list):
         raise AttributesInvalid('能力最多 12 项')
-    if not isinstance(parameters, dict) or len(parameters) > _MAX_PARAMETERS:
-        raise AttributesInvalid('参数最多 24 项')
-    allowed = set(schema['capabilities'])
-    seen = set()
-    normalized_capabilities = []
-    for raw in capabilities:
-        fact = _fact(raw)
-        if fact['value'] not in allowed:
-            raise AttributesInvalid('只能使用该分类列出的能力')
-        if fact['value'] in seen:
-            raise AttributesInvalid('能力不能重复')
-        seen.add(fact['value'])
-        normalized_capabilities.append(fact)
-    normalized_parameters = {}
-    for key, raw in parameters.items():
-        if key not in schema['parameters']:
-            raise AttributesInvalid('该分类没有这个参数')
-        fact = _fact(raw)
-        if not consumable_value_ok(key, fact['value']):
-            label = schema['parameters'][key]['label']
-            raise AttributesInvalid(f'{label}的写法无效')
-        normalized_parameters[key] = fact
+    if schema is None and capabilities:
+        raise AttributesInvalid('该分类还没有属性模式')
+    normalized_capabilities = _normalize_capabilities(schema, capabilities) if schema is not None else []
+    specs = None if schema is None else _writable_specs(schema, item_type)
+    normalized_parameters = _normalize_parameters(
+        specs, document['parameters'], custom=allows_custom(category, item_type))
     facts = normalized_capabilities + list(normalized_parameters.values())
     # Books use their validated ISBN as the edition identifier, without duplicating it in model.
     book_isbn = False
@@ -360,7 +560,62 @@ def normalize_document(category, document, model):
             pass
     if any(fact['source'] == 'datasheet' for fact in facts) and not (str(model or '').strip() or book_isbn):
         raise AttributesInvalid('型号未确认，不能按资料补属性')
-    return {'capabilities': normalized_capabilities, 'parameters': normalized_parameters}
+    normalized = {'capabilities': normalized_capabilities, 'parameters': normalized_parameters}
+    if item_type:
+        normalized[ITEM_TYPE] = item_type
+    return normalized
+
+
+def adopted_document(category, extracted, selection, model=''):
+    """Turn an explicit review selection into a document. None means nothing was adopted."""
+    if not isinstance(selection, dict) or set(selection) - {ITEM_TYPE, 'parameters', 'capabilities'}:
+        raise AttributesInvalid('属性采用的格式无效')
+    extracted = extracted if isinstance(extracted, dict) else empty_document()
+    if ITEM_TYPE in selection:
+        item_type = selection.get(ITEM_TYPE) or ''
+    else:
+        item_type = _stored_type(extracted)
+    if not isinstance(item_type, str):
+        raise AttributesInvalid('物品类型无效')
+    raw_parameters = selection.get('parameters', {})
+    raw_capabilities = selection.get('capabilities', [])
+    if not isinstance(raw_parameters, dict) or not isinstance(raw_capabilities, list):
+        raise AttributesInvalid('属性采用的格式无效')
+    extracted_parameters = extracted.get('parameters') or {}
+    extracted_capabilities = {
+        fact.get('value'): fact for fact in extracted.get('capabilities') or [] if isinstance(fact, dict)}
+    parameters = {}
+    for key, value in raw_parameters.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise AttributesInvalid('属性采用的格式无效')
+        value = value.strip()
+        if not value:
+            continue
+        previous = extracted_parameters.get(key)
+        if isinstance(previous, dict) and previous.get('value') == value:
+            parameters[key] = {
+                'value': previous['value'], 'source': previous.get('source'),
+                'confidence': previous.get('confidence'), 'evidence': previous.get('evidence', '')}
+        else:
+            parameters[key] = {'value': value, 'source': 'user', 'confidence': 'confirmed', 'evidence': ''}
+    capabilities = []
+    for name in raw_capabilities:
+        if not isinstance(name, str) or not name.strip():
+            raise AttributesInvalid('属性采用的格式无效')
+        previous = extracted_capabilities.get(name)
+        if isinstance(previous, dict) and previous.get('value') == name:
+            capabilities.append({
+                'value': previous['value'], 'source': previous.get('source'),
+                'confidence': previous.get('confidence'), 'evidence': previous.get('evidence', '')})
+        else:
+            capabilities.append({'value': name.strip(), 'source': 'user', 'confidence': 'confirmed', 'evidence': ''})
+    item_type = item_type.strip()
+    if not item_type and not parameters and not capabilities:
+        return None
+    document = {'capabilities': capabilities, 'parameters': parameters}
+    if item_type:
+        document[ITEM_TYPE] = item_type
+    return normalize_document(category, document, model)
 
 
 def gap_report(category, document):
@@ -371,16 +626,20 @@ def gap_report(category, document):
             'has_schema': False,
             'missing': [],
             'optional_missing': [],
-            'unknown_keys': sorted(document.get('parameters', {})),
+            'unknown_keys': [],
             'unknown_capabilities': sorted(fact.get('value', '') for fact in document.get('capabilities', [])),
         }
-    unknown_keys = sorted(key for key in document.get('parameters', {}) if key not in schema['parameters'])
+    specs = parameter_specs(category, document) or {}
+    retained = set(specs)
+    if not _stored_type(document) or _stored_type(document) not in (schema.get('types') or {}):
+        retained |= set(schema.get('legacy_parameters') or {})
+    unknown_keys = sorted(key for key in document.get('parameters', {}) if key not in retained)
     allowed = set(schema['capabilities'])
     unknown_capabilities = sorted(
         fact.get('value', '') for fact in document.get('capabilities', []) if fact.get('value') not in allowed)
     missing = []
     optional_missing = []
-    for key, spec in schema['parameters'].items():
+    for key, spec in specs.items():
         fact = document.get('parameters', {}).get(key)
         if fact and str(fact.get('value', '')).strip():
             continue
@@ -395,8 +654,10 @@ def gap_report(category, document):
     }
 
 
-def matches(document, *, capability='', parameter='', value=''):
+def matches(document, *, capability='', parameter='', value='', item_type=''):
     document = document or empty_document()
+    if item_type and document.get(ITEM_TYPE) != item_type:
+        return False
     if capability and not any(fact.get('value') == capability for fact in document.get('capabilities', [])):
         return False
     if parameter and document.get('parameters', {}).get(parameter, {}).get('value') != value:
@@ -413,11 +674,18 @@ def masked_serial(value):
 
 
 def mask_flags():
-    """Parameter keys whose schema sets mask, across every category."""
+    """Parameter keys whose schema sets mask, across every category and type."""
     flags = {}
-    for schema in SCHEMAS.values():
-        for key, spec in schema['parameters'].items():
+
+    def absorb(parameters):
+        for key, spec in (parameters or {}).items():
             flags[key] = flags.get(key, False) or bool(spec.get('mask'))
+
+    for schema in SCHEMAS.values():
+        absorb(schema['parameters'])
+        absorb(schema.get('legacy_parameters'))
+        for spec in (schema.get('types') or {}).values():
+            absorb(spec.get('parameters'))
     return flags
 
 

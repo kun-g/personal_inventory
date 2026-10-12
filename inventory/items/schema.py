@@ -76,6 +76,7 @@ class ItemQuery(WireModel):
     parameter: str = ''
     value: str = ''
     category: str = ''
+    item_type: str = Field(default='', description='Exact item type stored on the attribute document, such as 鼠标.')
 
 
 class AttributeQuery(WireModel):
@@ -107,6 +108,7 @@ class AttributeFact(WireModel):
 class AttributeDocument(WireModel):
     capabilities: list[AttributeFact] = []
     parameters: dict[str, AttributeFact] = {}
+    item_type: str = Field(default='', description='Optional type within the category. Omitted on documents saved before types existed.')
 
 
 class SetAttributes(VersionRequest):
@@ -183,12 +185,21 @@ class ParameterSchema(WireModel):
     capture: str
     identity: bool
     mask: bool = Field(description=MASK_DESCRIPTION)
+    choices: list[str] = []
+
+
+class ItemTypeSchema(WireModel):
+    inherit: bool = False
+    custom: bool = False
+    parameters: dict[str, ParameterSchema] = {}
 
 
 class CategoryAttributeSchema(WireModel):
     capabilities: list[str]
     parameters: dict[str, ParameterSchema]
     extraction: str
+    types: dict[str, ItemTypeSchema] = {}
+    legacy_parameters: dict[str, ParameterSchema] = {}
 
 
 class AttributeSchemas(WireModel):

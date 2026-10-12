@@ -7,7 +7,8 @@ from inventory.commands import Command
 from inventory.errors import DomainError, NOT_FOUND_MESSAGE
 from inventory.models.errors import public_failure
 from inventory.jobs import job_ref
-from inventory.items.service import ITEM_FIELDS, validate_candidate, create_candidate
+from inventory.items.service import (
+    ITEM_FIELDS, adopt_candidate_attributes, create_candidate, parse_attribute_selection, validate_candidate)
 from inventory.values import now, photo_id as validate_photo_id
 from inventory.quantities import quantity_locked
 
@@ -119,9 +120,12 @@ def validate_candidates(ctx, b, rows):
         from inventory.items.service import bound_assessments
         trusted['photo_assessments']=bound_assessments(original.get(rid, {}).get('photo_assessments'), photos)
         trusted['quantity_locked']=quantity_locked({'photos':photos,**trusted},b)
-        # Keep the server's extraction for display. Commit does not write it onto the item.
+        # Keep the server extraction. A client document is not trusted; adoption is a separate selection.
         if isinstance(original.get(rid, {}).get('attributes'), dict):
             trusted['attributes']=original[rid]['attributes']
+        selection = parse_attribute_selection(r.get('attribute_selection'))
+        if selection is not None:
+            trusted['attribute_selection'] = selection
         checked.append({**fields,**trusted,'feedback_history':original.get(rid,{}).get('feedback_history',[]),'id':rid,'photos':photos,'selected':r.get('selected') is True,'saved':False})
     if not set(saved).issubset(seen):raise DomainError('invalid','已入库条目不能从批次删除')
     return checked, fields_by_id
@@ -141,6 +145,7 @@ def _commit(ctx, batch, rows, reason, separate_ids=()):
         if row['id'] not in separate_ids and all(photo in batch['existing_links'] for photo in row['photos']):
             raise DomainError('already_linked', '照片已关联库存，请打开已有物品，避免重复入库')
         create_candidate(ctx, row, batch['photos'], reason=reason)
+        adopt_candidate_attributes(ctx, row, reason=reason)
         row.update(saved=True, selected=False)
 
 
@@ -174,7 +179,7 @@ class SaveDraft(Command):
         payload = super()._canonical_payload()
         rows = payload.get('candidates')
         if isinstance(rows, list):
-            accepted = ITEM_FIELDS | {'id', 'selected'}
+            accepted = ITEM_FIELDS | {'id', 'selected', 'attribute_selection'}
             payload['candidates'] = [{key: value for key, value in row.items() if key in accepted}
                                      if isinstance(row, dict) else row for row in rows]
         return payload

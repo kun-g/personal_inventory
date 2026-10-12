@@ -186,3 +186,22 @@ def assert_attribute_revert(ctx, item_id, history_id, current_version, restored_
     links = restorations(ctx.conn, item_id, 'attributes')
     if history_id in protected or active_events(current_version, links, events) != active_events(restored_version, links, events):
         raise DomainError('stock_committed', '这条属性历史跨过候选合并，请撤销整次合并')
+
+
+def preview_attribute_types(conn):
+    """List type suggestions for stored attribute documents. This never writes."""
+    from inventory.items.attribute_schema import ITEM_TYPE, suggest_item_type
+    suggestions = []
+    rows = conn.execute('''SELECT i.id, i.name, i.model, i.category, a.document
+        FROM item_attributes a JOIN items i ON i.id = a.item_id ORDER BY i.created_at''')
+    for row in rows:
+        document = json.loads(row['document']) if row['document'] else {}
+        if not isinstance(document, dict) or document.get(ITEM_TYPE):
+            continue
+        suggested = suggest_item_type(row['category'], name=row['name'], model=row['model'] or '', document=document)
+        if not suggested:
+            continue
+        suggestions.append({
+            'item_id': row['id'], 'name': row['name'], 'category': row['category'], ITEM_TYPE: suggested,
+        })
+    return {'applied': False, 'suggestions': suggestions}

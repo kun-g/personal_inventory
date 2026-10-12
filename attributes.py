@@ -8,7 +8,7 @@ from inventory.operations import apply
 from operation_http import context as operation_context, response as operation_response
 from inventory.items.attribute_schema import (
     PAIRS, EXTRACTION_SOURCES, CONSUMABLE_CATEGORY, CONSUMABLE_KEYS,
-    EMPTY, AttributesInvalid, SCHEMAS, schema_for,
+    EMPTY, ITEM_TYPE, AttributesInvalid, SCHEMAS, schema_for,
     extraction_prompt, extraction_instructions, public_schemas, threshold_parts,
     consumable_value_ok, consumable_traits, source_texts, accept_extraction,
     normalize_document, gap_report, matches, masked_serial,
@@ -88,10 +88,11 @@ def install(app, body, identifier, now=None):
         category = request.args.get('category', '').strip()
         parameter = request.args.get('parameter', '').strip()
         value = request.args.get('value', '').strip()
+        item_type = request.args.get(ITEM_TYPE, '').strip()
         if bool(parameter) != bool(value):
             raise DomainError('invalid', '参数筛选需要同时给出 parameter 和 value')
-        if not capability and not category and not parameter:
-            raise DomainError('invalid', '请至少给出能力、分类或参数')
+        if not capability and not category and not parameter and not item_type:
+            raise DomainError('invalid', '请至少给出能力、分类、物品类型或参数')
         reveal = reveal_requested()
         matches_found = []
         conn = app.db()
@@ -101,7 +102,7 @@ def install(app, body, identifier, now=None):
             if category and row['category'] != category:
                 continue
             document = json.loads(row['document']) if row['document'] else empty_document()
-            if not matches(document, capability=capability, parameter=parameter, value=value):
+            if not matches(document, capability=capability, parameter=parameter, value=value, item_type=item_type):
                 continue
             matches_found.append({
                 'id': row['id'], 'name': row['name'], 'model': row['model'], 'category': row['category'],

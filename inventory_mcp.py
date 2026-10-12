@@ -706,12 +706,14 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
     def search_items(query: str = '', name: str = '', model: str = '', category: str = '',
                      location_id: str | None = None, location: str = '',
                      condition: str | None = None, identity: str | None = None,
-                     capability: str = '', parameter: str = '', value: str = '') -> list[dict]:
-        """按名称、型号、分类、位置、状态筛选。capability 是属性能力词，例如「联网」；parameter 与 value 成对精确匹配。"""
+                     capability: str = '', parameter: str = '', value: str = '',
+                     item_type: str = '') -> list[dict]:
+        """按名称、型号、分类、位置、状态筛选。capability 是属性能力词，例如「联网」；parameter 与 value 成对精确匹配。item_type 是属性文档里的物品类型，例如「鼠标」。"""
         if bool(parameter) != bool(value):
             raise InventoryError('参数筛选需要同时给出 parameter 和 value')
         params = {key: item for key, item in
-                  (('capability', capability), ('parameter', parameter), ('value', value)) if item}
+                  (('capability', capability), ('parameter', parameter), ('value', value),
+                   ('item_type', item_type)) if item}
         locations = {r['id']: r for r in client.json('GET', '/api/locations')}
         matches = []
         for item in client.json('GET', '/api/items', params=params):
@@ -1133,17 +1135,18 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     @tool(annotations=READ)
     def search_attributes(capability: str = '', category: str = '', parameter: str = '', value: str = '',
-                          reveal: bool = False) -> dict:
-        """按能力、分类或参数精确筛选。能力用模式里的词，例如「联网」。参数须同时给出 parameter 和 value。打码字段默认隐藏，reveal=true 才返回完整值。"""
+                          item_type: str = '', reveal: bool = False) -> dict:
+        """按能力、分类、物品类型或参数精确筛选。能力用模式里的词，例如「联网」。item_type 例如「鼠标」「显示器」。参数须同时给出 parameter 和 value。打码字段默认隐藏，reveal=true 才返回完整值。"""
         params = {key: item for key, item in
-                  (('capability', capability), ('category', category), ('parameter', parameter), ('value', value)) if item}
+                  (('capability', capability), ('category', category), ('parameter', parameter),
+                   ('value', value), ('item_type', item_type)) if item}
         if not params or bool(parameter) != bool(value):
-            raise InventoryError('请给出能力、分类，或成对的参数名和参数值')
+            raise InventoryError('请给出能力、分类、物品类型，或成对的参数名和参数值')
         if reveal:
             params['reveal'] = '1'
         return client.json('GET', '/api/attributes/search', params=params)
 
-    @tool(annotations=WRITE, description='整份替换该物品的属性。document 同时包含 capabilities 和 parameters；每项含 value、source、confidence，资料来源另含 evidence。不能新增或改写 user/confirmed；与当前存储逐字段相同的可以保留。打码字段原样写回打码值会保留库里的原值，其他含 • 的值会拒绝。自动读取最新 version。必须提供 request_key：相同参数与 request_key 重放；再次修改须使用新 request_key。409 后重新查看。撤销用 revert_change 且 entity=attributes。回执里的打码字段只有末四位。' + ATTRIBUTE_RETRY)
+    @tool(annotations=WRITE, description='整份替换该物品的属性。document 同时包含 capabilities 和 parameters，可选 item_type。每项含 value、source、confidence，资料来源另含 evidence。没有固定模式的分类用 parameters 记录自定义参数。不能新增或改写 user/confirmed；与当前存储逐字段相同的可以保留。打码字段原样写回打码值会保留库里的原值，其他含 • 的值会拒绝。自动读取最新 version。必须提供 request_key：相同参数与 request_key 重放；再次修改须使用新 request_key。409 后重新查看。撤销用 revert_change 且 entity=attributes。回执里的打码字段只有末四位。' + ATTRIBUTE_RETRY)
     def set_item_attributes(item_id: str, document: dict, reason: str, request_key: str) -> dict:
         require_request_key(request_key, ATTRIBUTE_RETRY)
         item_id = str(uuid.UUID(item_id))
