@@ -17,7 +17,11 @@ test('recording status tells the user what is still on this phone', () => {
  assert.equal(recorder.recordStatus({recording: false, pending: 3}), '待上传 3 段');
  assert.equal(recorder.recordStatus({uploaded: 4}), '已上传');
  assert.equal(recorder.recordStatus({serverStatus: 'ready'}), '已上传');
- assert.equal(recorder.recordStatus({ending: true, pending: 2}), '还有 2 段没传完，请不要关闭页面');
+ assert.equal(recorder.recordStatus({ending: true, pending: 2}), '还有 2 段没传完（已上传 0/2），请不要关闭页面');
+ assert.equal(recorder.recordStatus({ending: true, pending: 2, uploaded: 3}), '还有 2 段没传完（已上传 3/5），请不要关闭页面');
+ assert.equal(recorder.recordStatus({recording: true, pending: 6}), '录制中 · 待上传 6 段');
+ assert.equal(recorder.recordStatus({recording: true, pending: 7, sliceMs: 5000}), '上传落后 35 秒，建议连 Wi-Fi');
+ assert.equal(recorder.backlogSeconds(6, 5000), 30);
  assert.equal(recorder.recordStatus({serverStatus: 'concat_failed'}), '拼接失败，片段已保留');
  assert.equal(recorder.recordStatus({failed: true}), '录像未开始，拍照不受影响');
 });
@@ -65,7 +69,8 @@ test('missing sequence numbers stay missing until those bytes arrive', () => {
 test('mime selection prefers a complete mp4 and still has a webm fallback', () => {
  assert.equal(recorder.pickMime(type => type === 'video/webm'), 'video/webm');
  assert.equal(recorder.pickMime(type => type.startsWith('video/mp4')), 'video/mp4');
- assert.equal(recorder.BITS_PER_SECOND, 2000000);
+ assert.equal(recorder.BITS_PER_SECOND, 1000000);
+ assert.equal(recorder.BACKLOG_SEGMENTS, 6);
 });
 
 const fs = require('node:fs');
@@ -188,4 +193,31 @@ test('backfill status and capture alignment stay explicit', () => {
  assert.deepEqual(recorder.captureRecords([
   {id: 'a.jpg', liveOffset: 1, liveRecording: 'rec-1'},
  ], ''), []);
+ assert.deepEqual(recorder.captureRecords([
+  {id: 'same.jpg', liveOffset: 1.1, liveItem: 1, liveLabel: '螺丝', liveRecording: 'rec-1'},
+  {id: 'same.jpg', liveOffset: 1.4, liveItem: 1, liveLabel: '螺丝', liveRecording: 'rec-1'},
+ ], 'rec-1'), [{photo_id: 'same.jpg', offset_seconds: 1.1, item_index: 1, label: '螺丝'}]);
+});
+
+test('a reopened page links a batch with the capture saved when the photo was taken', async () => {
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ async function api(requestPath, options) {
+  calls.push({path: String(requestPath), body: options && options.body});
+  if (String(requestPath).includes('/batch')) return {status: 'recording', batch_id: 'batch-1', backfill: {status: ''}};
+  return {status: 'recording'};
+ }
+ const first = loadRecorder(indexedDB, {api});
+ await first.rememberCapture({sessionId: 'rec-1', draftKey: 'draft-1', offset: 4.5, itemIndex: 2, label: 'Ola Friend'});
+ await first.notePendingLink('rec-1', 'batch-1');
+ assert.equal(await first.resumeLinks(), true);
+ assert.equal(calls.some(call => call.path.includes('/batch')), false);
+ await first.rememberCapture({
+  sessionId: 'rec-1', draftKey: 'draft-1', offset: 4.5, itemIndex: 2, label: 'Ola Friend', photoId: 'photo-1', batchId: 'batch-1',
+ });
+ const second = loadRecorder(indexedDB, {api});
+ assert.equal(await second.resumeLinks(), false);
+ const link = calls.find(call => call.path.includes('/batch'));
+ assert.equal(link.body.batch_id, 'batch-1');
+ assert.deepEqual(JSON.parse(JSON.stringify(link.body.captures)), [{photo_id: 'photo-1', offset_seconds: 4.5, item_index: 2, label: 'Ola Friend'}]);
 });

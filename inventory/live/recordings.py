@@ -237,13 +237,26 @@ class LinkBatch(Command):
         batch = ctx.conn.execute('SELECT id FROM batches WHERE id=?', (batch_id,)).fetchone()
         if batch is None:
             raise DomainError('not_found', '批次不存在')
-        if row['batch_id'] and row['batch_id'] != batch_id:
-            raise DomainError('invalid_state', '这段录像已经关联了另一个批次')
-        ctx.conn.execute(
-            'UPDATE live_recordings SET batch_id=?, updated_at=? WHERE id=?',
-            (batch_id, now(), recording_id))
+        # A recording can keep several live batches. The first one stays in
+        # batch_id; later ones only extend the link list. Backfill still waits
+        # until the video is ready.
+        linked = _linked_batch_ids(ctx.conn, row)
+        stamp = now()
+        if batch_id not in linked:
+            ctx.conn.execute(
+                '''INSERT INTO live_recording_batches(recording_id, batch_id, linked_at)
+                   VALUES(?,?,?)''',
+                (recording_id, batch_id, stamp))
+        if not row['batch_id']:
+            ctx.conn.execute(
+                'UPDATE live_recordings SET batch_id=?, updated_at=? WHERE id=?',
+                (batch_id, stamp, recording_id))
+        else:
+            ctx.conn.execute(
+                'UPDATE live_recordings SET updated_at=? WHERE id=?',
+                (stamp, recording_id))
         if 'captures' in self.payload:
-            _replace_captures(ctx, recording_id, self.payload.get('captures'), batch_id)
+            _merge_captures(ctx, recording_id, self.payload.get('captures'), batch_id)
         _queue_backfill(ctx, recording_id)
         return public(ctx.conn, _get(ctx.conn, recording_id))
 
@@ -356,6 +369,7 @@ def public(conn, row):
         'ended_at': row['ended_at'],
         'duration_seconds': duration,
         'batch_id': row['batch_id'],
+        'batch_ids': _linked_batch_ids(conn, row),
         'video_ready': row['status'] == 'ready' and bool(row['video_relpath']),
         'error': row['error'] or '',
         'backfill': _backfill_view(conn, row['id']),
@@ -440,21 +454,24 @@ def _mark_reviewed(conn):
     marked = 0
     rows = conn.execute(
         '''SELECT * FROM live_recordings
-           WHERE batch_id IS NOT NULL AND status != 'deleted' ''')
+           WHERE status != 'deleted'
+             AND (batch_id IS NOT NULL
+                  OR id IN (SELECT recording_id FROM live_recording_batches))''')
     for row in rows:
-        batch = conn.execute(
-            'SELECT status, candidates, updated_at FROM batches WHERE id=?', (row['batch_id'],)).fetchone()
-        if batch is None or batch['status'] != 'ready':
+        batch_ids = _linked_batch_ids(conn, row)
+        if not batch_ids:
             continue
-        try:
-            candidates = json.loads(batch['candidates'] or '[]')
-        except json.JSONDecodeError:
+        stamps = []
+        waiting = False
+        for batch_id in batch_ids:
+            stamp = _batch_saved_stamp(conn, batch_id)
+            if stamp is None:
+                waiting = True
+                break
+            stamps.append(stamp)
+        if waiting:
             continue
-        if not isinstance(candidates, list):
-            continue
-        if any(not isinstance(candidate, dict) or candidate.get('saved') is not True for candidate in candidates):
-            continue
-        decision, anchor = _retention_decision(conn, row, batch['updated_at'])
+        decision, anchor = _retention_decision(conn, row, max(stamps))
         if decision == 'keep':
             continue
         if decision == 'clear':
@@ -494,12 +511,45 @@ def _queue_backfill(ctx, recording_id):
     ctx._notify('backfill')
 
 
-def _replace_captures(ctx, recording_id, captures, batch_id):
+def _linked_batch_ids(conn, row):
+    found = []
+    if row['batch_id']:
+        found.append(row['batch_id'])
+    extras = conn.execute(
+        'SELECT batch_id FROM live_recording_batches WHERE recording_id=? ORDER BY linked_at, batch_id',
+        (row['id'],)).fetchall()
+    for item in extras:
+        if item['batch_id'] not in found:
+            found.append(item['batch_id'])
+    return found
+
+
+def _batch_saved_stamp(conn, batch_id):
+    batch = conn.execute(
+        'SELECT status, candidates, updated_at FROM batches WHERE id=?', (batch_id,)).fetchone()
+    if batch is None or batch['status'] != 'ready':
+        return None
+    try:
+        candidates = json.loads(batch['candidates'] or '[]')
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(candidates, list):
+        return None
+    if any(not isinstance(candidate, dict) or candidate.get('saved') is not True for candidate in candidates):
+        return None
+    return batch['updated_at']
+
+
+def _merge_captures(ctx, recording_id, captures, batch_id):
+    """Replace this batch's stamps and leave captures from the recording's other batches."""
     if not isinstance(captures, list) or len(captures) > 20:
         raise DomainError('invalid', '抓拍时间无效')
     batch = ctx.conn.execute('SELECT photos FROM batches WHERE id=?', (batch_id,)).fetchone()
     photos = set(json.loads(batch['photos'])) if batch else set()
-    ctx.conn.execute('DELETE FROM live_captures WHERE recording_id=?', (recording_id,))
+    for photo_id in photos:
+        ctx.conn.execute(
+            'DELETE FROM live_captures WHERE recording_id=? AND photo_id=?',
+            (recording_id, photo_id))
     seen = set()
     for item in captures:
         if not isinstance(item, dict):

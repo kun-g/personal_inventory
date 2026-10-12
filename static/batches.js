@@ -120,7 +120,7 @@ $('batch-note').oninput=async()=>{
  batchUpload.note=$('batch-note').value;
  try{await persistBatchUpload();}catch{batchDraftError('说明草稿保存失败，请保持页面打开后重试。');}
 };
-async function submitBatchUpload(){
+async function submitBatchUpload(options={}){
  if(batchBusy||!batchRestored)return;clearBatchConflict();if(!batchUpload.photos.length||!$('batch-location').value){$('batch-upload-status').textContent='请先选择照片和统一存放位置';return;}
  if(batchUpload.photos.length>BATCH_PHOTO_LIMIT){$('batch-upload-status').textContent=`每批最多保留 ${BATCH_PHOTO_LIMIT} 张照片，请先保存这一批`;return;}
  batchBusy=true;batchStopped=false;batchControls();let submitted=false;
@@ -129,14 +129,18 @@ async function submitBatchUpload(){
   batchUpload.location_id=$('batch-location').value;await persistBatchUpload();
   for(let i=0;i<batchUpload.photos.length;i++){
    if(batchStopped)throw new Error('已停止上传');
-   const p=batchUpload.photos[i];if(p.id)continue;batchCurrentPhoto=i;renderBatchPhotos();
+   const p=batchUpload.photos[i];
+   if(p.id){if(p.source==='live'&&typeof noteLivePhotoId==='function') await noteLivePhotoId(p);continue;}
+   batchCurrentPhoto=i;renderBatchPhotos();
    const prefix=`照片 ${i+1} / ${batchUpload.photos.length}`;
    $('batch-upload-status').textContent=prefix+' 正在上传…';
    let bytes;
    try{bytes=await photoBytes(p);}catch{const error=new Error(`第 ${i+1} 张照片的本机缓存已失效，请移除该照片后从相册重新选择`);error.reselectPhoto=true;throw error;}
    const form=new FormData();form.append('photo',new Blob([bytes],{type:p.type}),p.name||'photo');
    const transfer=batchTransfer=uploadPhotoWithProgress(form,progress=>{renderBatchProgress(i,progress.total?progress.sent/progress.total:0,progress.phase==='processing');$('batch-upload-status').textContent=prefix+(progress.phase==='processing'?' 已发送，等待原文件保存':progress.total?` 上传 ${Math.floor(progress.sent/progress.total*100)}%`:' 正在发送…');});
-   try{p.id=(await transfer.promise).id;}finally{batchTransfer=null;}await persistBatchUpload();renderBatchPhotos();renderBatchProgress(i);
+   try{p.id=(await transfer.promise).id;}finally{batchTransfer=null;}
+   if(p.source==='live'&&typeof noteLivePhotoId==='function') await noteLivePhotoId(p);
+   await persistBatchUpload();renderBatchPhotos();renderBatchProgress(i);
   }
   if(batchStopped)throw new Error('已停止上传');
   $('batch-stop').disabled=true;$('batch-progress-label').textContent='照片已保存，正在提交整理';
@@ -147,7 +151,9 @@ async function submitBatchUpload(){
   if(Object.keys(photoNotes).length) body.photo_notes=photoNotes;
   const b=await api('/api/batches',{method:'POST',body});
   submitted=true;batchRetry=false;clearBatchConflict();
-  await resetBatchUpload(b.photos);await loadBatchList();switchView('batch');$('batch-upload-status').textContent='照片已保存，后台整理中。可以继续上传下一批。';
+  await resetBatchUpload(b.photos);await loadBatchList();
+  if(options.stay) return b;
+  switchView('batch');$('batch-upload-status').textContent='照片已保存，后台整理中。可以继续上传下一批。';
  }catch(e){
   batchRetry=true;
   if(e.status===409&&e.code==='batch_notes_conflict'&&e.batch_id){
@@ -214,7 +220,7 @@ async function stageLivePhotos(photos, locationId){
  }
  renderBatchPhotos();
 }
-async function finishLiveBatch({note, locationId}={}){
+async function finishLiveBatch({note, locationId, stay}={}){
  let closing=false;
  try{
  if(typeof settleLiveDraft==='function'){await settleLiveDraft();closing=true;}
@@ -231,7 +237,7 @@ async function finishLiveBatch({note, locationId}={}){
  if(typeof enhanceLocationSelect==='function') enhanceLocationSelect('batch-location');
  await persistBatchUpload();
  renderBatchPhotos();
- return await submitBatchUpload();
+ return await submitBatchUpload({stay: stay === true});
  }finally{
   if(closing&&typeof releaseLiveDraft==='function') releaseLiveDraft();
  }

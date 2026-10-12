@@ -5,7 +5,8 @@
 const LiveRecorder = (() => {
  const SLICE_MODE = 'A';
  const SLICE_MS = 5000;
- const BITS_PER_SECOND = 2000000;
+ const BITS_PER_SECOND = 1000000;
+ const BACKLOG_SEGMENTS = 6;
  const MAX_SEGMENT_BYTES = 10 * 1024 * 1024;
  const END_TIMEOUT_MS = 360000;
  const DB_NAME = 'you-wu-live-recordings';
@@ -22,12 +23,18 @@ const LiveRecorder = (() => {
   const value = Number(params && typeof params.get === 'function' ? params.get('liveSliceMs') : '');
   return value >= 200 && value <= 30000 ? value : SLICE_MS;
  }
+ function backlogSeconds(pending, sliceMs) {
+  const slice = Number(sliceMs) > 0 ? Number(sliceMs) : SLICE_MS;
+  return Math.max(0, Math.round((Number(pending) || 0) * slice / 1000));
+ }
  function recordStatus(state) {
   const pending = state && state.pending || 0;
+  const uploaded = Number(state && state.uploaded) || 0;
   if (state && state.oversized) return '有片段超过 10 MB，已留在本机，成片不会生成，拍照不受影响';
-  if (state && state.ending && pending > 0) return '还有 ' + pending + ' 段没传完，请不要关闭页面';
+  if (state && state.ending && pending > 0) return '还有 ' + pending + ' 段没传完（已上传 ' + uploaded + '/' + (uploaded + pending) + '），请不要关闭页面';
   if (state && state.serverStatus === 'concat_failed') return '拼接失败，片段已保留';
   if (state && state.serverStatus === 'awaiting_segments') return '等待补传 ' + ((state.missing && state.missing.length) || pending) + ' 段';
+  if (state && state.recording && pending > BACKLOG_SEGMENTS) return '上传落后 ' + backlogSeconds(pending, state && state.sliceMs) + ' 秒，建议连 Wi-Fi';
   if (state && state.recording && pending > 0) return '录制中 · 待上传 ' + pending + ' 段';
   if (state && state.recording) return '录制中';
   if (pending > 0) return '待上传 ' + pending + ' 段';
@@ -256,8 +263,14 @@ const LiveRecorder = (() => {
   session.pending = Math.max(0, (session.pending || 1) - 1);
   emit();
  }
+ function ensureRecording(owner) {
+  if (!owner || !owner.id) return Promise.resolve(null);
+  return api('/api/live/recordings', {
+   method: 'POST', body: {id: owner.id, slice_mode: owner.mode || 'A', started_at: owner.startedAt || ''}, background: true,
+  });
+ }
  async function uploadOwned(owner, record) {
-  await api('/api/live/recordings', {method: 'POST', body: {id: owner.id, slice_mode: owner.mode, started_at: owner.startedAt}, background: true});
+  await ensureRecording(owner);
   const type = record.type || 'video/webm';
   const extension = type.indexOf('mp4') >= 0 ? 'mp4' : 'webm';
   const form = new FormData();
@@ -352,8 +365,13 @@ const LiveRecorder = (() => {
    await remember(next);
    session.recording = true;
    emit();
+   void ensureRecording(session).catch(() => {});
    beginRecorder(stream);
-   void settleOpen().catch(error => {
+   void resumeLinks().catch(error => {
+    if (session) session.detail = error && error.message || '';
+    emit();
+   });
+   void settleOpen().then(() => resumeLinks()).catch(error => {
     if (session) session.detail = error && error.message || '';
     emit();
     scheduleRetry();
@@ -370,9 +388,12 @@ const LiveRecorder = (() => {
   clearTimeout(retryTimer);
   retryTimer = setTimeout(() => {
    const job = session && session.recording && session.ending !== true ? settleOpen() : finish();
-   Promise.resolve(job).catch(error => {
+   Promise.resolve(job).then(async () => {
+    if (await resumeLinks()) scheduleRetry();
+   }, async error => {
     if (session) session.detail = error && error.message || '';
     emit();
+    await resumeLinks().catch(() => {});
     scheduleRetry();
    });
   }, 3000);
@@ -420,12 +441,20 @@ const LiveRecorder = (() => {
  }
  function captureRecords(photos, recordingId) {
   if (!Array.isArray(photos) || !recordingId) return [];
-  return photos.filter(photo => photo && photo.id && photo.liveRecording === recordingId && typeof photo.liveOffset === 'number' && photo.liveOffset >= 0).map(photo => ({
-   photo_id: photo.id,
-   offset_seconds: photo.liveOffset,
-   item_index: Number.isInteger(photo.liveItem) && photo.liveItem > 0 ? photo.liveItem : 1,
-   label: typeof photo.liveLabel === 'string' ? photo.liveLabel : '',
-  }));
+  const seen = new Set();
+  const records = [];
+  for (const photo of photos) {
+   if (!photo || !photo.id || photo.liveRecording !== recordingId || typeof photo.liveOffset !== 'number' || photo.liveOffset < 0) continue;
+   if (seen.has(photo.id)) continue;
+   seen.add(photo.id);
+   records.push({
+    photo_id: photo.id,
+    offset_seconds: photo.liveOffset,
+    item_index: Number.isInteger(photo.liveItem) && photo.liveItem > 0 ? photo.liveItem : 1,
+    label: typeof photo.liveLabel === 'string' ? photo.liveLabel : '',
+   });
+  }
+  return records;
  }
  function backfillStatus(backfill) {
   const status = backfill && backfill.status || '';
@@ -435,12 +464,98 @@ const LiveRecorder = (() => {
   if (status === 'failed') return backfill.error ? '录像整理失败：' + backfill.error : '录像整理失败';
   return '';
  }
- async function linkBatch(batchId, captures) {
-  if (!batchId || !session || !session.id) return null;
+ function captureKey(sessionId, draftKey) {
+  return 'capture:' + sessionId + ':' + draftKey;
+ }
+ function linkKey(sessionId, batchId) {
+  return 'link:' + sessionId + ':' + batchId;
+ }
+ async function rememberCapture(record) {
+  if (!record || !record.sessionId || !record.draftKey) return;
+  const key = captureKey(record.sessionId, record.draftKey);
+  const existing = await transact('meta', 'readonly', store => store.get(key));
+  const next = {
+   kind: 'capture',
+   sessionId: record.sessionId,
+   draftKey: record.draftKey,
+   offset: record.offset != null ? record.offset : existing && existing.offset,
+   itemIndex: record.itemIndex != null ? record.itemIndex : existing && existing.itemIndex,
+   label: record.label != null ? record.label : (existing && existing.label) || '',
+   photoId: record.photoId || (existing && existing.photoId) || '',
+   batchId: record.batchId || (existing && existing.batchId) || '',
+  };
+  await transact('meta', 'readwrite', store => store.put(next, key));
+ }
+ async function notePendingLink(sessionId, batchId) {
+  if (!sessionId || !batchId) return;
+  const key = linkKey(sessionId, batchId);
+  const existing = await transact('meta', 'readonly', store => store.get(key));
+  if (existing && existing.linked === true) return;
+  await transact('meta', 'readwrite', store => store.put({kind: 'link', sessionId, batchId, linked: false}, key));
+ }
+ async function markLinkDone(sessionId, batchId) {
+  if (!sessionId || !batchId) return;
+  await transact('meta', 'readwrite', store => store.put({
+   kind: 'link', sessionId, batchId, linked: true,
+  }, linkKey(sessionId, batchId)));
+ }
+ async function resumeLinks() {
+  const rows = await transact('meta', 'readonly', store => store.getAll()).then(list => list || []);
+  const pending = rows.filter(row => row && row.kind === 'link' && row.linked !== true && row.sessionId && row.batchId);
+  let remaining = false;
+  for (const link of pending) {
+   const captures = (rows || []).filter(row => row && row.kind === 'capture' && row.sessionId === link.sessionId);
+   const assigned = captures.filter(row => row.batchId === link.batchId);
+   const source = assigned.length ? assigned : captures.filter(row => !row.batchId);
+   if (source.some(row => !row.photoId)) { remaining = true; continue; }
+   const owner = (rows || []).find(row => row && row.id === link.sessionId && row.startedAt);
+   const ready = source.filter(row => row.photoId && typeof row.offset === 'number' && row.offset >= 0);
+   const seenPhotos = new Set();
+   const payload = [];
+   for (const row of ready) {
+    if (seenPhotos.has(row.photoId)) continue;
+    seenPhotos.add(row.photoId);
+    payload.push({
+     photo_id: row.photoId,
+     offset_seconds: row.offset,
+     item_index: Number.isInteger(row.itemIndex) && row.itemIndex > 0 ? row.itemIndex : 1,
+     label: typeof row.label === 'string' ? row.label : '',
+    });
+   }
+   try {
+    if (owner) await ensureRecording(owner);
+    const body = {batch_id: link.batchId};
+    if (payload.length) body.captures = payload;
+    await api('/api/live/recordings/' + link.sessionId + '/batch', {method: 'POST', body, background: true});
+    await markLinkDone(link.sessionId, link.batchId);
+   } catch (error) {
+    remaining = true;
+    if (session && session.id === link.sessionId) session.detail = error && error.message || '';
+    emit();
+   }
+  }
+  return remaining;
+ }
+ async function linkBatch(batchId, captures, recordingId) {
+  const id = recordingId || (session && session.id) || '';
+  if (!batchId || !id) return null;
   const body = {batch_id: batchId};
   if (Array.isArray(captures) && captures.length) body.captures = captures;
-  try { return await api('/api/live/recordings/' + session.id + '/batch', {method: 'POST', body, background: true}); }
-  catch (error) { if (session) session.detail = error.message; emit(); return null; }
+  try {
+   if (session && session.id === id) await ensureRecording(session);
+   return await api('/api/live/recordings/' + id + '/batch', {method: 'POST', body, background: true});
+  }
+  catch (error) { if (session && session.id === id) session.detail = error.message; emit(); return null; }
+ }
+ async function armFinish() {
+  if (session && session.id && session.ended !== true) {
+   session.ending = true;
+   session.recording = false;
+   await remember(session);
+   await stopRecorder();
+   emit();
+  }
+  void finish();
  }
  function resume() {
   const seen = epoch;
@@ -453,6 +568,7 @@ const LiveRecorder = (() => {
     }, saved);
     if (typeof window !== 'undefined') window.__liveRecordingId = saved.id;
    }
+   await resumeLinks();
    return settleOpen();
   }).catch(error => {
    if (session) session.detail = error && error.message || '';
@@ -462,9 +578,10 @@ const LiveRecorder = (() => {
  }
 
  return {
-  SLICE_MODE, SLICE_MS, BITS_PER_SECOND, MAX_SEGMENT_BYTES, END_TIMEOUT_MS, configuredMode, configuredSliceMs,
-  recordStatus, takeSequence, resumePlan, segmentTooLarge, handoff, pendingSessions, chunkPlan, pickMime, missingSequences,
-  bindStatus, start, pause, finish, linkBatch, resume, pendingCount,
+  SLICE_MODE, SLICE_MS, BITS_PER_SECOND, BACKLOG_SEGMENTS, MAX_SEGMENT_BYTES, END_TIMEOUT_MS, configuredMode, configuredSliceMs,
+  recordStatus, backlogSeconds, takeSequence, resumePlan, segmentTooLarge, handoff, pendingSessions, chunkPlan, pickMime, missingSequences,
+  bindStatus, start, pause, armFinish, finish, linkBatch, resume, pendingCount,
+  rememberCapture, notePendingLink, markLinkDone, resumeLinks,
   currentId, currentStartedAt, captureOffset, captureRecords, backfillStatus,
  };
 })();

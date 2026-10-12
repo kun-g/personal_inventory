@@ -40,6 +40,108 @@ def jpeg():
     return raw.getvalue()
 
 
+def exercise_link_while_upload_lags(app, port):
+    """Finish links the batch while segment uploads are held, then a refresh can finish a failed link."""
+    app.live_model.response = dict(HINT)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            executable_path=os.environ.get('CHROME_PATH', CHROME), headless=True,
+            args=['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'])
+        context = browser.new_context(viewport={'width': 390, 'height': 844}, permissions=['camera'])
+        page = context.new_page()
+        page.add_init_script("""
+          window.__releaseUploads = false;
+          window.__failLinks = sessionStorage.getItem('failLinks') === '1';
+          const original = window.fetch.bind(window);
+          window.fetch = async (url, options) => {
+            const target = String(url);
+            const method = String(options && options.method || 'GET').toUpperCase();
+            if (target.includes('/api/live/recordings/') && (target.endsWith('/segments') || target.endsWith('/end'))) {
+              while (!window.__releaseUploads) await new Promise(resolve => setTimeout(resolve, 40));
+            }
+            if (window.__failLinks && method === 'POST' && target.includes('/api/live/recordings/') && target.endsWith('/batch')) {
+              return new Response(JSON.stringify({error: '关联失败', code: 'unavailable', retry: 'refresh', details: {}}),
+                {status: 500, headers: {'content-type': 'application/json'}});
+            }
+            return original(url, options);
+          };
+        """)
+        page.goto(f'http://127.0.0.1:{port}/?view=live&liveSample=400&liveSliceMs=5000')
+        page.locator('#password').fill('live-test')
+        page.locator('#login-form button').click()
+        expect(page.locator('#view-live')).to_be_visible()
+        page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+        expect(page.locator('#live-groups img')).to_have_count(1, timeout=8000)
+        page.evaluate("""() => {
+          const loc = locations.find(item => item.code === 'BOX');
+          const select = document.querySelector('#live-location');
+          select.value = loc.id;
+          select.dispatchEvent(new Event('change', {bubbles: true}));
+        }""")
+        page.locator('#live-finish').click()
+        expect(page.locator('#view-batch')).to_be_visible(timeout=20000)
+        recording_id = page.evaluate('window.__liveRecordingId')
+        linked = page.evaluate("""async id => {
+          const response = await fetch('/api/live/recordings/' + id, {headers: {'X-Inventory-Client': 'web'}});
+          return response.json();
+        }""", recording_id)
+        assert linked['batch_id'], linked
+        assert linked['backfill']['status'] == ''
+        assert linked['video_ready'] is False
+        page.evaluate('window.__releaseUploads = true')
+        deadline = time.monotonic() + 30
+        ready = None
+        while time.monotonic() < deadline:
+            ready = page.evaluate("""async id => {
+              const response = await fetch('/api/live/recordings/' + id, {headers: {'X-Inventory-Client': 'web'}});
+              return response.json();
+            }""", recording_id)
+            if ready['status'] == 'ready' and ready['backfill']['status'] == 'queued':
+                break
+            page.wait_for_timeout(400)
+        else:
+            raise AssertionError(ready)
+        page.evaluate("sessionStorage.setItem('failLinks', '1')")
+        page.goto(f'http://127.0.0.1:{port}/?view=live&liveSample=8000&liveSliceMs=5000')
+        if page.locator('#login').is_visible():
+            page.locator('#password').fill('live-test')
+            page.locator('#login-form button').click()
+        expect(page.locator('#view-live')).to_be_visible()
+        page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+        page.locator('#live-shutter').click()
+        expect(page.locator('#live-groups img')).not_to_have_count(0, timeout=8000)
+        page.evaluate("""() => {
+          const loc = locations.find(item => item.code === 'BOX');
+          const select = document.querySelector('#live-location');
+          select.value = loc.id;
+          select.dispatchEvent(new Event('change', {bubbles: true}));
+        }""")
+        retry_id = page.evaluate('window.__liveRecordingId')
+        page.locator('#live-finish').click()
+        expect(page.locator('#live-backfill')).to_contain_text('刷新页面后会继续', timeout=20000)
+        page.evaluate("sessionStorage.setItem('failLinks', '0'); window.__releaseUploads = true")
+        page.reload()
+        if page.locator('#login').is_visible():
+            page.locator('#password').fill('live-test')
+            page.locator('#login-form button').click()
+        expect(page.locator('#shell')).to_be_visible()
+        deadline = time.monotonic() + 20
+        resumed = None
+        while time.monotonic() < deadline:
+            resumed = page.evaluate("""async id => {
+              const response = await fetch('/api/live/recordings/' + id, {headers: {'X-Inventory-Client': 'web'}});
+              if (!response.ok) return null;
+              return response.json();
+            }""", retry_id)
+            if resumed and resumed.get('batch_id'):
+                break
+            page.wait_for_timeout(400)
+        else:
+            raise AssertionError(resumed)
+        assert resumed['batch_id']
+        browser.close()
+
+
 def exercise_slice_modes(app, port):
     """Chrome's fake camera records webm. Cover timeslice concat and stop/start concat."""
     with sync_playwright() as pw:
@@ -228,23 +330,29 @@ with tempfile.TemporaryDirectory() as temp:
         assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
         page.evaluate('switchView("live")')
         page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+        page.set_default_timeout(120000)
         page.evaluate("""async () => {
           const hint = {name: '螺丝', model_visible: false, missing_evidence: '', action: '拍全', degraded: '', capture_suggested: false};
-          while (livePhotos().length < batchPhotoLimit()) {
+          const limit = batchPhotoLimit();
+          for (let i = 0; i < limit; i++) {
             const before = livePhotos().length;
             await rememberLiveStill(hint);
-            if (livePhotos().length === before) throw new Error('抓拍没有增加');
+            if (i + 1 < limit && livePhotos().length !== before + 1) throw new Error('抓拍没有增加');
           }
         }""")
-        limit = page.evaluate('batchPhotoLimit()')
-        assert page.evaluate('livePhotos().length') == limit
+        page.set_default_timeout(30000)
+        assert page.evaluate('livePhotos().length') < page.evaluate('batchPhotoLimit()')
+        expect(page.locator('#live-status')).to_contain_text('新的一批')
+        rotated = page.evaluate("""async () => {
+          const response = await fetch('/api/live/recordings/' + window.__liveRecordingId, {headers: {'X-Inventory-Client': 'web'}});
+          return response.json();
+        }""")
+        assert rotated['batch_id'] and rotated['batch_ids'] == [rotated['batch_id']]
         page.evaluate("""() => rememberLiveStill({name: '螺丝', model_visible: false, missing_evidence: '', action: '再来一张', degraded: '', capture_suggested: false})""")
-        expect(page.locator('#live-status')).to_contain_text('已经满了')
-        assert page.evaluate('livePhotos().length') == limit
+        expect(page.locator('#live-groups img')).to_have_count(1)
         app.live_model.response = {**HINT, 'name': '新零件', 'action': '拍标签', 'capture_suggested': True}
+        page.evaluate('resetLiveItem()')
         expect(page.locator('#live-overlay')).to_contain_text('新零件', timeout=8000)
-        expect(page.locator('#live-status')).to_contain_text('已经满了')
-        assert page.evaluate('livePhotos().length') == limit
 
         def wait_until(predicate, timeout_ms=8000):
             waited = 0
@@ -258,12 +366,15 @@ with tempfile.TemporaryDirectory() as temp:
         marked = len(app.live_model.calls)
         wait_until(lambda: any('前面几帧已经看到' in call.prompt and '新零件' in call.prompt
                                for call in app.live_model.calls[marked:]))
+        app.live_model.response = {**HINT, 'name': '', 'action': '', 'missing_evidence': '', 'seen': '', 'capture_suggested': False, 'same_item': True}
+        page.wait_for_function('() => !liveHinting')
         expect(page.locator('#live-next')).to_have_text('下一件')
+        held = page.evaluate('livePhotos().length')
         page.locator('#live-next').click()
         expect(page.locator('#live-overlay')).to_have_text('下一件：把物品拿到画面中央')
         cleared = len(app.live_model.calls)
         wait_until(lambda: any('前面几帧已经看到' not in call.prompt for call in app.live_model.calls[cleared:]))
-        assert page.evaluate('livePhotos().length') == limit
+        assert page.evaluate('livePhotos().length') == held
         page.locator('#logout').click()
         expect(page.locator('#login')).to_be_visible()
         assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
@@ -282,5 +393,6 @@ with tempfile.TemporaryDirectory() as temp:
         assert errors == [], errors
         browser.close()
     exercise_slice_modes(app, server.server_port)
+    exercise_link_while_upload_lags(app, server.server_port)
     server.shutdown()
 print('browser_live ok')

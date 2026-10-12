@@ -5158,6 +5158,13 @@
             "default": null,
             "title": "Batch Id"
           },
+          "batch_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Batch Ids",
+            "type": "array"
+          },
           "duration_seconds": {
             "anyOf": [
               {

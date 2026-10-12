@@ -26,6 +26,7 @@ OWNERS = {
     'location_audits': 'inventory/audits/', 'location_audit_lines': 'inventory/audits/',
     'live_recordings': 'inventory/live/', 'live_recording_segments': 'inventory/live/',
     'live_backfill_jobs': 'inventory/live/', 'live_captures': 'inventory/live/',
+    'live_recording_batches': 'inventory/live/',
     'history': 'inventory/_operations_impl.py', 'location_history': 'inventory/_operations_impl.py',
     'showcase_history': 'inventory/_operations_impl.py', 'operations': 'inventory/_operations_impl.py',
 }

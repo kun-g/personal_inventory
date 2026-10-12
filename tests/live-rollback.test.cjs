@@ -189,6 +189,21 @@ test('two consecutive false frames open a second item and keep the first', async
  assert.equal(next.memorySeen.join('、'), '封底');
  assert.equal(page.context.liveGroupKeys().join(','), '1,2');
  assert.equal(page.context.liveItemRecord().labels, '笔,笔记本');
+ const notes = page.context.liveItemRecord().notes.split('|');
+ assert.match(notes[0], /^笔 /);
+ assert.equal(notes[0].includes('笔记本'), false);
+ assert.match(notes[1], /^笔记本 /);
+});
+
+test('a later name does not replace the name stamped on an earlier photo', async () => {
+ const page = harness(20);
+ await page.context.applyLiveHint(liveFrame('磁吸无线充移动电源', '正面', true), false);
+ await page.context.applyLiveHint(liveFrame('Ola Friend', '耳机', true), true);
+ const notes = page.context.liveItemRecord().notes.split('|');
+ assert.match(notes[0], /磁吸无线充移动电源/);
+ assert.equal(notes[0].includes('Ola Friend'), false);
+ assert.match(notes[1], /Ola Friend/);
+ assert.equal(notes[1].includes('磁吸无线充移动电源'), false);
 });
 
 test('false then true then false does not switch items', async () => {

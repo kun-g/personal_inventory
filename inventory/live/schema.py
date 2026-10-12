@@ -69,6 +69,7 @@ class LiveRecording(WireModel):
     ended_at: str | None = None
     duration_seconds: float | None = None
     batch_id: str | None = None
+    batch_ids: list[str] = Field(default_factory=list)
     video_ready: bool
     error: str = ''
     backfill: LiveBackfill
