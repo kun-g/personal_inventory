@@ -86,6 +86,13 @@ function memoryIndexedDb() {
   if (value === undefined) return undefined;
   return structuredClone(value);
  }
+ function inRange(key, range) {
+  if (range == null) return true;
+  const text = String(key);
+  const lower = range.lower == null ? '' : String(range.lower);
+  const upper = range.upper == null ? '\uffff\uffff' : String(range.upper);
+  return text >= lower && text <= upper;
+ }
  function transaction(storeName) {
   const store = stores[storeName];
   const tx = {};
@@ -93,7 +100,11 @@ function memoryIndexedDb() {
    put(value, key) { store.set(key, clone(value)); return {}; },
    delete(key) { store.delete(key); return {}; },
    get(key) { return {result: clone(store.get(key))}; },
-   getAll() { return {result: [...store.values()].map(clone)}; },
+   getAll(range) {
+    const rows = [];
+    for (const [key, value] of store.entries()) if (inRange(key, range)) rows.push(clone(value));
+    return {result: rows};
+   },
   });
   queueMicrotask(() => { if (typeof tx.oncomplete === 'function') tx.oncomplete(); });
   return tx;
@@ -305,16 +316,15 @@ test('a missing batch waits instead of retrying the link', async () => {
  });
  assert.equal(await live.resumeLinks(), false);
  assert.equal(calls.length, 1);
- const link = [...indexedDB.stores.meta.values()].find(row => row.kind === 'link');
- assert.equal(link.linked, false);
+ assert.equal([...indexedDB.stores.meta.values()].some(row => row.kind === 'link'), false);
  assert.equal(await live.resumeLinks(), false);
  assert.equal(calls.length, 1);
  const refreshed = loadRecorder(indexedDB, {api, setTimeout, clearTimeout});
  assert.equal(await refreshed.resumeLinks(), false);
- assert.equal(calls.length, 2);
+ assert.equal(calls.length, 1);
  live.noteBatchReady('batch-missing');
  assert.equal(await live.resumeLinks(), false);
- assert.equal(calls.length, 3);
+ assert.equal(calls.length, 1);
 });
 
 test('releasing a failed batch clears its capture tags and keeps a finished link', async () => {
@@ -333,12 +343,12 @@ test('releasing a failed batch clears its capture tags and keeps a finished link
  assert.equal(cleared.find(row => row.draftKey === 'dA').offset, 3);
  assert.equal(rows.find(row => row.draftKey === 'dC').batchId, 'OTHER');
  await live.notePendingLink('rec', 'KEPT');
- await live.markLinkDone('rec', 'KEPT');
  await live.rememberCapture({sessionId: 'rec', draftKey: 'dK', offset: 2, itemIndex: 1, label: '留下', photoId: 'pK', batchId: 'KEPT'});
+ await live.markLinkDone('rec', 'KEPT');
  await live.releaseFailedBatch('rec', 'KEPT');
  const kept = [...indexedDB.stores.meta.values()];
- assert.equal(kept.find(row => row.kind === 'link' && row.batchId === 'KEPT').linked, true);
- assert.equal(kept.find(row => row.draftKey === 'dK').batchId, 'KEPT');
+ assert.equal(kept.some(row => row.kind === 'link' && row.batchId === 'KEPT'), false);
+ assert.equal(kept.some(row => row.draftKey === 'dK'), false);
 });
 
 test('segment retries wait instead of posting a batch that is not saved', async () => {
@@ -387,13 +397,12 @@ test('segment retries wait instead of posting a batch that is not saved', async 
  live.noteBatchReady('BATCH');
  assert.equal(await live.resumeLinks(), false);
  assert.equal(batchPosts(), 1);
- const held = [...indexedDB.stores.meta.values()].find(row => row.kind === 'link');
- assert.equal(held.linked, false);
+ assert.equal([...indexedDB.stores.meta.values()].some(row => row && row.kind === 'link'), false);
  for (let step = 0; step < 3; step += 1) await fireNext();
  assert.equal(batchPosts(), 1);
 });
 
-test('forgetting a pending link leaves a finished one in place', async () => {
+test('forgetting a pending link does not bring back a finished one', async () => {
  const indexedDB = memoryIndexedDb();
  const live = loadRecorder(indexedDB, {api: async () => ({})});
  await live.notePendingLink('rec', 'batch');
@@ -402,5 +411,187 @@ test('forgetting a pending link leaves a finished one in place', async () => {
  await live.notePendingLink('rec', 'kept');
  await live.markLinkDone('rec', 'kept');
  await live.forgetPendingLink('rec', 'kept');
- assert.equal([...indexedDB.stores.meta.values()].find(row => row.batchId === 'kept').linked, true);
+ assert.equal([...indexedDB.stores.meta.values()].some(row => row && row.batchId === 'kept'), false);
+});
+
+test('start and onerror with an audio track fall back to silence', async () => {
+ const indexedDB = memoryIndexedDb();
+ class StartFails {
+  constructor(stream) {
+   this.stream = stream;
+   this.state = 'inactive';
+   StartFails.made += 1;
+  }
+  static isTypeSupported() { return true; }
+  start() {
+   if (this.stream.getAudioTracks().length) throw new Error('start failed');
+   this.state = 'recording';
+   StartFails.last = this;
+  }
+  stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+ }
+ StartFails.made = 0;
+ const started = loadRecorder(indexedDB, {
+  MediaRecorder: StartFails, setTimeout, clearTimeout,
+  uid() { return '55555555-5555-4555-8555-555555555555'; },
+  async api() { return {status: 'recording'}; },
+ });
+ const track = {stop() { track.stopped = true; }};
+ const tracks = [track];
+ const stream = {
+  getAudioTracks() { return tracks.slice(); },
+  removeTrack(value) { const index = tracks.indexOf(value); if (index >= 0) tracks.splice(index, 1); },
+ };
+ await started.start(stream, {silent: false});
+ await flush();
+ assert.equal(StartFails.made, 2);
+ assert.equal(track.stopped, true);
+ assert.equal(indexedDB.stores.meta.get('active').silent, true);
+
+ class ErrorFails {
+  constructor(stream) {
+   this.stream = stream;
+   this.state = 'inactive';
+   ErrorFails.made += 1;
+   ErrorFails.last = this;
+  }
+  static isTypeSupported() { return true; }
+  start() {
+   this.state = 'recording';
+   if (this.stream.getAudioTracks().length) queueMicrotask(() => { if (this.onerror) this.onerror(); });
+  }
+  stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+ }
+ ErrorFails.made = 0;
+ const indexedDB2 = memoryIndexedDb();
+ const erred = loadRecorder(indexedDB2, {
+  MediaRecorder: ErrorFails, setTimeout, clearTimeout,
+  uid() { return '66666666-6666-4666-8666-666666666666'; },
+  async api() { return {status: 'recording'}; },
+ });
+ const track2 = {stop() { track2.stopped = true; }};
+ const tracks2 = [track2];
+ const stream2 = {
+  getAudioTracks() { return tracks2.slice(); },
+  removeTrack(value) { const index = tracks2.indexOf(value); if (index >= 0) tracks2.splice(index, 1); },
+ };
+ await erred.start(stream2, {silent: false});
+ await flush();
+ assert.equal(ErrorFails.made, 2);
+ assert.equal(track2.stopped, true);
+ assert.equal(indexedDB2.stores.meta.get('active').silent, true);
+});
+
+test('a deleted recording and a hole that is not on this phone both stop', async () => {
+ assert.equal(recorder.recordingGone(Object.assign(new Error('这段录像已经删除'), {code: 'invalid_state', status: 409})), true);
+ assert.equal(recorder.recordingGone(null, {status: 'deleted'}), true);
+ assert.equal(recorder.recordingGone(Object.assign(new Error('批次不存在'), {status: 404, code: 'not_found'})), false);
+ assert.deepEqual(recorder.unrecoverableMissing([2], [1]), [2]);
+ assert.deepEqual(recorder.unrecoverableMissing([1], [1]), []);
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ async function api(requestPath) {
+  calls.push(String(requestPath));
+  if (String(requestPath).endsWith('/end')) throw Object.assign(new Error('这段录像已经删除'), {code: 'invalid_state', status: 409});
+  return {status: 'recording'};
+ }
+ const timers = heldTimers();
+ const live = loadRecorder(indexedDB, {
+  api, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+  uid() { return '77777777-7777-4777-8777-777777777777'; },
+ });
+ await live.start({});
+ FakeRecorder.last.ondataavailable({data: new Blob([Uint8Array.from([1, 2, 3])])});
+ await flush();
+ await live.armFinish();
+ await flush();
+ assert.equal(calls.filter(path => path.endsWith('/end')).length, 1);
+ assert.deepEqual([...indexedDB.stores.segments.keys()], []);
+ assert.match(recorder.recordStatus({terminal: true, detail: '这段录像已在服务器删除，本机残留已清理'}), /已在服务器删除/);
+ const again = loadRecorder(indexedDB, {
+  api(requestPath) {
+   calls.push('again:' + requestPath);
+   return Promise.resolve({status: 'awaiting_segments', missing: [2]});
+  },
+  setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+  uid() { return '88888888-8888-4888-8888-888888888888'; },
+ });
+ await again.start({});
+ FakeRecorder.last.ondataavailable({data: new Blob([Uint8Array.from([9])])});
+ await flush();
+ await again.armFinish();
+ await flush();
+ assert.ok(calls.some(path => String(path).includes('again:') && String(path).endsWith('/end')));
+ assert.match(recorder.recordStatus({terminal: true, detail: '服务器缺了本机没有的片段，已停止重试'}), /本机没有的片段/);
+ assert.deepEqual([...indexedDB.stores.segments.keys()], []);
+});
+
+test('mode B keeps an oversized slice only long enough to export it', async () => {
+ const indexedDB = memoryIndexedDb();
+ const reloaded = loadRecorder(indexedDB, {
+  location: {search: '?liveSlice=B'},
+  setTimeout, clearTimeout,
+  uid() { return '99999999-9999-4999-8999-999999999999'; },
+  async api(requestPath) {
+   if (String(requestPath).endsWith('/end')) return {status: 'concat_failed', missing: []};
+   return {status: 'recording'};
+  },
+ });
+ const blob = new Blob([new Uint8Array(reloaded.MAX_SEGMENT_BYTES + 8)]);
+ const seen = [];
+ reloaded.bindStatus(state => seen.push(state));
+ await reloaded.start({}, {silent: true});
+ FakeRecorder.last.ondataavailable({data: blob});
+ await flush();
+ assert.equal([...indexedDB.stores.segments.keys()].length, 1);
+ await reloaded.armFinish();
+ await flush();
+ assert.deepEqual([...indexedDB.stores.segments.keys()], []);
+ const exported = seen.find(state => state && state.oversizedExports && state.oversizedExports.length);
+ assert.ok(exported);
+ assert.equal(exported.oversizedExports[0].bytes > reloaded.MAX_SEGMENT_BYTES, true);
+ assert.match(reloaded.recordStatus(exported), /可导出后离开/);
+});
+
+test('finish retries back off and then stop', () => {
+ assert.equal(recorder.FINISH_RETRY_LIMIT, 6);
+ assert.equal(recorder.finishRetryDelay(1), 3000);
+ assert.equal(recorder.finishRetryDelay(2), 6000);
+ assert.equal(recorder.finishRetryDelay(3), 12000);
+ assert.ok(recorder.finishRetryDelay(8) <= 30000);
+});
+
+test('resume reads link rows without scanning the whole store', async () => {
+ const indexedDB = memoryIndexedDb();
+ const queries = [];
+ const original = indexedDB.open;
+ indexedDB.open = () => {
+  const request = original();
+  const tx = request.result.transaction;
+  request.result.transaction = storeName => {
+   const transaction = tx(storeName);
+   const objectStore = transaction.objectStore;
+   transaction.objectStore = () => {
+    const store = objectStore();
+    const getAll = store.getAll;
+    store.getAll = range => { queries.push(range); return getAll(range); };
+    return store;
+   };
+   return transaction;
+  };
+  return request;
+ };
+ const live = loadRecorder(indexedDB, {api: async () => ({status: 'recording'}), setTimeout, clearTimeout});
+ indexedDB.stores.meta.set('session:rec-1', {id: 'rec-1', startedAt: '2026-10-12T00:00:00.000Z', ended: false});
+ indexedDB.stores.meta.set('active', {id: 'rec-1', startedAt: '2026-10-12T00:00:00.000Z', ended: false});
+ await live.notePendingLink('rec-1', 'batch-1');
+ await live.rememberCapture({
+  sessionId: 'rec-1', draftKey: 'd', offset: 1, itemIndex: 1, label: '杯子', photoId: 'p', batchId: 'batch-1',
+ });
+ queries.length = 0;
+ assert.equal(await live.resumeLinks(), false);
+ assert.ok(queries.some(range => range && String(range.lower).startsWith('link:')));
+ assert.equal(queries.some(range => range == null), false);
+ assert.equal([...indexedDB.stores.meta.keys()].some(key => String(key).startsWith('capture:')), false);
+ assert.equal([...indexedDB.stores.meta.keys()].some(key => String(key).startsWith('link:')), false);
 });

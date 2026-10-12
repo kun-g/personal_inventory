@@ -6,8 +6,9 @@ const fs = require('node:fs');
 function harness(limit) {
  const elements = new Map();
  const element = () => ({
-  value: 'loc', textContent: '', disabled: false, innerHTML: '',
+  value: 'loc', textContent: '', disabled: false, innerHTML: '', checked: false,
   classList: {contains() { return false; }, add() {}, remove() {}, toggle() {}},
+  play() { return Promise.resolve(); },
  });
  const $ = id => {
   if (!elements.has(id)) elements.set(id, element());
@@ -20,7 +21,16 @@ function harness(limit) {
   uid: () => 'k' + (++seq),
   location: {search: ''},
   window: {addEventListener() {}},
-  document: {querySelectorAll: () => []},
+  document: {
+   hidden: false,
+   visibilityState: 'visible',
+   _listeners: [],
+   querySelectorAll: () => [],
+   addEventListener(type, fn) { this._listeners.push({type, fn}); },
+   getElementById(id) { return $(id); },
+   createElement() { return element(); },
+   body: {appendChild() {}, removeChild() {}},
+  },
   URL: {createObjectURL: () => 'blob:live', revokeObjectURL() {}},
   $, escapeHTML: value => String(value ?? ''), photoBlob: () => new Blob(['x']),
   snapshotBatchPhoto: async file => ({name: `still-${saved.length}-${file.name}`, type: 'image/jpeg', bytes: new ArrayBuffer(1)}),
@@ -439,6 +449,13 @@ function memoryIndexedDb() {
   if (value === undefined) return undefined;
   return structuredClone(value);
  }
+ function inRange(key, range) {
+  if (range == null) return true;
+  const text = String(key);
+  const lower = range.lower == null ? '' : String(range.lower);
+  const upper = range.upper == null ? '\uffff\uffff' : String(range.upper);
+  return text >= lower && text <= upper;
+ }
  function transaction(storeName) {
   const store = stores[storeName];
   const tx = {};
@@ -446,7 +463,11 @@ function memoryIndexedDb() {
    put(value, key) { store.set(key, clone(value)); return {}; },
    delete(key) { store.delete(key); return {}; },
    get(key) { return {result: clone(store.get(key))}; },
-   getAll() { return {result: [...store.values()].map(clone)}; },
+   getAll(range) {
+    const rows = [];
+    for (const [key, value] of store.entries()) if (inRange(key, range)) rows.push(clone(value));
+    return {result: rows};
+   },
   });
   queueMicrotask(() => { if (typeof tx.oncomplete === 'function') tx.oncomplete(); });
   return tx;
@@ -511,7 +532,7 @@ test('a tab killed after the server saves still links that recording on refresh'
  assert.equal(link.body.batch_id, 'BATCH');
  assert.equal(link.body.captures[0].photo_id, 'pA');
  assert.equal(link.body.captures[0].offset_seconds, 300);
- assert.equal([...indexedDB.stores.meta.values()].find(row => row && row.kind === 'link').linked, true);
+ assert.equal([...indexedDB.stores.meta.values()].some(row => row && row.kind === 'link'), false);
  assert.equal(page.status(), '录像已关联');
  assert.equal(page.context.$('live-backfill').textContent, '');
 });
@@ -573,7 +594,7 @@ test('a failed save clears the old batch tag so the next save can still link', a
  assert.equal(link.body.batch_id, nextId);
  assert.equal(link.body.captures.length, 1);
  assert.equal(link.body.captures[0].photo_id, 'pA');
- assert.equal([...indexedDB.stores.meta.values()].find(row => row && row.kind === 'link').linked, true);
+ assert.equal([...indexedDB.stores.meta.values()].some(row => row && row.kind === 'link'), false);
 });
 
 test('a deleted photo that already uploaded is not sent with the next batch', async () => {
@@ -604,5 +625,105 @@ test('a deleted photo that already uploaded is not sent with the next batch', as
  assert.equal(link.body.batch_id, nextId);
  assert.equal(link.body.captures.length, 1);
  assert.equal(link.body.captures[0].photo_id, 'pA');
- assert.equal([...indexedDB.stores.meta.values()].find(row => row && row.kind === 'link' && row.batchId === nextId).linked, true);
+ assert.equal([...indexedDB.stores.meta.values()].some(row => row && row.kind === 'link' && row.batchId === nextId), false);
+});
+
+test('finish without a location keeps an in-flight still', async () => {
+ const page = harness(20);
+ await page.context.rememberLiveStill(liveHint('笔'));
+ page.context.$('live-location').value = '';
+ const waiting = [];
+ page.context.grabLiveFrame = () => new Promise(resolve => waiting.push(resolve));
+ const still = page.context.rememberLiveStill({...liveHint('笔'), name: '夹子'});
+ let armed = false;
+ page.context.LiveRecorder = {armFinish: async () => { armed = true; }, currentId: () => ''};
+ const ending = page.context.$('live-finish').onclick();
+ await flush();
+ await ending;
+ assert.equal(armed, false);
+ assert.match(page.status(), /存放位置/);
+ assert.equal(page.context.window.__liveFinishNotice, false);
+ waiting[0](new Blob(['jpeg'], {type: 'image/jpeg'}));
+ await still;
+ assert.equal(page.context.livePhotos().length, 2);
+ assert.equal(page.context.$('live-finish').disabled, false);
+});
+
+test('a failed finish clears the pause and resumes sampling', async () => {
+ const page = harness(20);
+ await page.context.rememberLiveStill(liveHint('笔'));
+ const scheduled = [];
+ page.context.scheduleLiveSample = delay => { scheduled.push(delay); };
+ page.context.finishLiveBatch = async () => { throw new Error('保存失败'); };
+ page.context.LiveRecorder = {armFinish: async () => {}, currentId: () => '', pendingCount: async () => 0};
+ await page.context.$('live-finish').onclick();
+ assert.equal(page.context.window.__liveFinishNotice, false);
+ assert.ok(scheduled.length >= 1);
+ assert.match(page.status(), /保存失败/);
+ assert.equal(page.context.$('live-finish').disabled, false);
+});
+
+test('a shutter failure is shown and does not reject the click', async () => {
+ const page = harness(20);
+ page.context.snapshotBatchPhoto = async () => { throw new Error('预览失败'); };
+ await page.context.$('live-shutter').onclick();
+ assert.match(page.status(), /预览失败/);
+ assert.equal(page.context.livePhotos().length, 0);
+});
+
+test('a thrown client log still re-enables finish', async () => {
+ const page = harness(20);
+ await page.context.rememberLiveStill(liveHint('笔'));
+ page.context.ClientLog = {record() { throw new Error('log down'); }};
+ page.context.finishLiveBatch = async () => ({id: 'BATCH'});
+ page.context.LiveRecorder = {armFinish: async () => {}, currentId: () => '', pendingCount: async () => 1};
+ const button = page.context.$('live-finish');
+ await button.onclick();
+ assert.equal(button.disabled, false);
+});
+
+test('hiding the page stops the camera and showing it opens the camera again', async () => {
+ const page = harness(20);
+ const video = page.context.$('live-video');
+ const track = {stop() { track.stopped = true; }};
+ video.srcObject = {getTracks: () => [track]};
+ page.context.locationOptions = () => '';
+ page.context.enhanceLocationSelect = () => {};
+ page.context.restoreBatchUpload = async () => {};
+ page.context.navigator = {mediaDevices: {getUserMedia: async () => ({getTracks() { return []; }, getAudioTracks() { return []; }})}};
+ page.context.scheduleLiveSample = () => {};
+ page.context.LiveRecorder = {
+  start() { page.context.started = true; },
+  pause() { page.context.paused = true; },
+  bindStatus() {},
+  resume() {},
+  currentId() { return ''; },
+ };
+ const handler = page.context.document._listeners.find(item => item.type === 'visibilitychange');
+ assert.ok(handler);
+ page.context.document.hidden = true;
+ page.context.document.visibilityState = 'hidden';
+ handler.fn();
+ assert.equal(video.srcObject, null);
+ assert.equal(track.stopped, true);
+ assert.equal(page.context.paused, true);
+ page.context.document.hidden = false;
+ page.context.document.visibilityState = 'visible';
+ const opening = handler.fn();
+ await opening;
+ await flush();
+ assert.equal(page.context.started, true);
+ assert.ok(video.srcObject);
+});
+
+test('an open microphone suppresses the spoken hint', () => {
+ const page = harness(20);
+ const spoken = [];
+ page.context.window.speechSynthesis = {cancel() {}, speak() { spoken.push(1); }};
+ page.context.$('live-speech').checked = true;
+ page.context.LiveRecorder = {audible: () => true};
+ page.context.showLiveHint({name: '笔', model_visible: false, missing_evidence: '', action: '正面', degraded: '', capture_suggested: false}, false);
+ assert.equal(page.context.$('live-speech').checked, false);
+ assert.match(page.context.$('live-speech-note').textContent, /语音播报/);
+ assert.equal(spoken.length, 0);
 });

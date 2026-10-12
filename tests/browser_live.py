@@ -237,10 +237,21 @@ with tempfile.TemporaryDirectory() as temp:
         expect(page.locator('#live-overlay')).to_contain_text('翻过来拍铭牌')
         expect(page.locator('#live-matches')).to_contain_text('读写器')
         expect(page.locator('#live-matches')).to_contain_text('元件盒')
-        page.wait_for_function('() => window.__spoken.length === 1')
-        page.wait_for_timeout(3500)
-        assert page.evaluate('window.__spoken.length') == 1
-        assert '读写器' in page.evaluate('window.__spoken[0]')
+        page.wait_for_function('''() => {
+          const status = document.querySelector('#live-record-status').textContent || '';
+          if (!status.includes('录制')) return false;
+          const note = document.querySelector('#live-speech-note');
+          const held = note && note.textContent.includes('语音播报');
+          if (held) return window.__spoken.length === 0;
+          return window.__spoken.length === 1;
+        }''')
+        if page.evaluate('window.__spoken.length') == 1:
+            page.wait_for_timeout(3500)
+            assert page.evaluate('window.__spoken.length') == 1
+            assert '读写器' in page.evaluate('window.__spoken[0]')
+        else:
+            expect(page.locator('#live-speech-note')).to_contain_text('语音播报')
+            expect(page.locator('#live-speech')).not_to_be_checked()
         expect(page.locator('#live-groups img')).to_have_count(1)
         expect(page.locator('#live-count')).to_have_text('当前 1 件 · 1 张')
         expect(page.locator('#live-flash')).to_contain_text('已抓拍 · 第 1 件 · 共 1 张')

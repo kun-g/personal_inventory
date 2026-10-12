@@ -11,9 +11,11 @@ let liveMemory = LiveLogic.emptyMemory(), liveMemoryEpoch = 0, liveCapture = Liv
 const liveVideo = () => $('live-video');
 
 function liveLog(kind, fields) {
- if (typeof ClientLog === 'undefined') return;
- const recording = typeof LiveRecorder !== 'undefined' && LiveRecorder.currentId ? LiveRecorder.currentId() : '';
- ClientLog.record(kind, Object.assign({recording_id: recording}, fields || {}));
+ try {
+  if (typeof ClientLog === 'undefined') return;
+  const recording = typeof LiveRecorder !== 'undefined' && LiveRecorder.currentId ? LiveRecorder.currentId() : '';
+  ClientLog.record(kind, Object.assign({recording_id: recording}, fields || {}));
+ } catch { /* A log failure must not leave the finish button disabled. */ }
 }
 
 function livePhotos() { return liveGroups.flatMap(group => group.photos); }
@@ -193,19 +195,33 @@ async function rememberLiveStill(hint, shot) {
   settle(saved);
  } catch (error) {
   settle(false);
-  throw error;
+  const status = $('live-status');
+  if (status) status.textContent = error && error.message || '这一张没有拍下';
  } finally {
   livePendingStills--;
   $('live-shutter').disabled = !liveStillRoom();
  }
 }
 
+function liveAudible() {
+ return typeof LiveRecorder !== 'undefined' && typeof LiveRecorder.audible === 'function' && LiveRecorder.audible() === true;
+}
+function showSpeechHeld() {
+ const box = $('live-speech');
+ if (box) box.checked = false;
+ const note = $('live-speech-note');
+ if (!note) return;
+ note.textContent = LiveLogic.SPEECH_HELD;
+ if (note.classList) note.classList.remove('hidden');
+}
 function showLiveHint(hint, capture) {
  liveHint = hint;
  $('live-overlay').textContent = LiveLogic.overlayText(hint);
  renderLiveMatches(hint.possible_matches);
+ const audible = liveAudible();
+ if (audible && $('live-speech').checked) showSpeechHeld();
  const spoken = LiveLogic.speechText(hint);
- if (LiveLogic.shouldSpeak($('live-speech').checked, liveLastSpoken, spoken) && window.speechSynthesis) {
+ if (LiveLogic.shouldSpeak($('live-speech').checked, liveLastSpoken, spoken, audible) && window.speechSynthesis) {
   liveLastSpoken = spoken;
   speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(spoken);
@@ -290,11 +306,44 @@ async function sampleLiveFrame() {
  if (!liveFinishNotice && liveFrameCurrent(token)) scheduleLiveSample();
 }
 
+function offerOversizedExports(files) {
+ if (typeof document === 'undefined' || typeof document.getElementById !== 'function' || typeof document.createElement !== 'function') return;
+ let button = document.getElementById('live-export-oversized');
+ if (!files || !files.length) {
+  if (button && button.classList) button.classList.add('hidden');
+  return;
+ }
+ if (!button) {
+  button = document.createElement('button');
+  button.id = 'live-export-oversized';
+  button.type = 'button';
+  button.className = 'secondary';
+  button.textContent = '导出超限片段';
+  const status = $('live-record-status');
+  if (status && status.parentNode) status.parentNode.insertBefore(button, status.nextSibling);
+ }
+ if (button.classList) button.classList.remove('hidden');
+ button.onclick = () => {
+  for (const file of files) {
+   if (!file || !file.blob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') continue;
+   const url = URL.createObjectURL(file.blob);
+   const link = document.createElement('a');
+   link.href = url;
+   const extension = String(file.type || '').includes('mp4') ? 'mp4' : 'webm';
+   link.download = 'live-segment-' + file.sequence + '.' + extension;
+   document.body.appendChild(link);
+   link.click();
+   link.remove();
+   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+ };
+}
 function renderRecordStatus(state) {
  if (typeof LiveRecorder === 'undefined') return;
  const text = LiveRecorder.recordStatus(state || {});
  const node = $('live-record-status');
  if (node) node.textContent = text;
+ offerOversizedExports(state && state.oversizedExports);
  const backfill = $('live-backfill');
  if (backfill && state && state.ending && (state.pending || 0) > 0) backfill.textContent = text;
  if (state && state.ended && state.id && !(state.pending > 0)) pollLiveBackfill(state.id);
@@ -401,9 +450,14 @@ function resetLiveItem() {
 }
 
 let liveFinishNotice = false;
+function setLiveFinishNotice(value) {
+ liveFinishNotice = value === true;
+ if (typeof window !== 'undefined') window.__liveFinishNotice = liveFinishNotice;
+}
+setLiveFinishNotice(false);
 
 async function openLiveCapture() {
- liveFinishNotice = false;
+ setLiveFinishNotice(false);
  liveMemoryEpoch++;
  const current = ++liveToken;
  clearTimeout(liveTimer);
@@ -430,12 +484,18 @@ async function openLiveCapture() {
  await video.play().catch(() => {});
  if (!$('live-status').textContent.startsWith('收集页')) $('live-status').textContent = '把物品拿到画面中央。认出一件就会自动抓一张，看到另一面再补一张。';
  if (opened.silent && !$('live-status').textContent.includes('没有录到声音')) $('live-status').textContent = '没有录到声音。' + $('live-status').textContent;
+ // Keep prompts off while the microphone is open. The server has no field for "this interval is the app speaking",
+ // and this client cannot change that contract. A silent recording can still speak.
+ if (!opened.silent && $('live-speech') && $('live-speech').checked) showSpeechHeld();
  scheduleLiveSample(Math.min(LIVE_SAMPLE_MS, 400));
  if (typeof LiveRecorder !== 'undefined') LiveRecorder.start(stream, {silent: opened.silent});
 }
 
 $('open-live').onclick = () => switchView('live');
-$('live-shutter').onclick = () => rememberLiveStill(liveHint);
+$('live-shutter').onclick = () => Promise.resolve(rememberLiveStill(liveHint)).catch(error => {
+ const status = $('live-status');
+ if (status) status.textContent = error && error.message || '这一张没有拍下';
+});
 $('live-next').onclick = () => resetLiveItem();
 $('live-close').onclick = () => switchView('collect');
 $('live-location').onchange = async () => {
@@ -549,6 +609,9 @@ async function commitLiveBatch(photos, options) {
   if (!linked) { failed = true; continue; }
   if (LiveRecorder.markLinkDone) await LiveRecorder.markLinkDone(sessionId, savedId);
  }
+ if (LiveRecorder.settleSessionMeta) {
+  for (const [sessionId] of groups) await LiveRecorder.settleSessionMeta(sessionId);
+ }
  if (failed) throw new Error('录像关联未完成，刷新页面后会继续');
  return savedId;
 }
@@ -626,27 +689,53 @@ $('live-finish').onclick = async () => {
  const button = $('live-finish');
  button.disabled = true;
  liveFinishing = true;
- liveLog('live.finish_click', {});
  try {
+  liveLog('live.finish_click', {});
   if (liveRotateTask) {
    try { await liveRotateTask; }
    catch { /* The rotate path already explained a save failure. */ }
   }
-  liveFinishNotice = true;
+  const photos = livePhotos().slice();
+  const pendingStill = livePendingStills > 0;
+  if ((photos.length || pendingStill) && !$('live-location').value) {
+   showLiveFlowMessage('请先选择存放位置');
+   return;
+  }
+  if ((photos.length || pendingStill) && liveForeignDraft()) {
+   showLiveFlowMessage('收集页还有未提交的照片，请先保存或清空后再结束边拍边录');
+   return;
+  }
+  setLiveFinishNotice(true);
   clearTimeout(liveTimer);
   if (typeof LiveRecorder !== 'undefined' && LiveRecorder.armFinish) await LiveRecorder.armFinish();
-  const photos = livePhotos().slice();
   if (photos.length) await commitLiveBatch(photos, {stay: false});
-  else if (typeof LiveRecorder !== 'undefined' && LiveRecorder.resumeLinks) await LiveRecorder.resumeLinks();
+  else if (typeof LiveRecorder !== 'undefined' && LiveRecorder.resumeLinks) {
+   await LiveRecorder.resumeLinks();
+   if (LiveRecorder.settleSessionMeta && LiveRecorder.currentId) await LiveRecorder.settleSessionMeta(LiveRecorder.currentId());
+  }
   const recordingId = typeof LiveRecorder !== 'undefined' ? LiveRecorder.currentId() : '';
   if (recordingId && typeof LiveRecorder.pendingCount === 'function' && await LiveRecorder.pendingCount() === 0) pollLiveBackfill(recordingId);
   if ($('view-batch').classList.contains('hidden')) $('live-status').textContent = $('batch-upload-status').textContent;
  } catch (error) {
-  liveFinishNotice = false;
+  setLiveFinishNotice(false);
   showLiveFlowMessage(error.message);
   liveLog('live.error', {message: error && error.message || ''});
+  scheduleLiveSample();
  } finally { liveFinishing = false; button.disabled = false; }
 };
 if (typeof LiveRecorder !== 'undefined') LiveRecorder.bindStatus(renderRecordStatus);
 if (typeof LiveRecorder !== 'undefined') LiveRecorder.resume();
+function onLiveVisibility() {
+ if (typeof document === 'undefined') return;
+ const liveOpen = $('view-live') && !$('view-live').classList.contains('hidden');
+ if (!liveOpen) return;
+ if (document.hidden === true || document.visibilityState === 'hidden') {
+  stopLiveCapture();
+  return;
+ }
+ return openLiveCapture();
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+ document.addEventListener('visibilitychange', onLiveVisibility);
+}
 window.addEventListener('pagehide', stopLiveCapture);

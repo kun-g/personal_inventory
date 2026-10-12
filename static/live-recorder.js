@@ -9,6 +9,7 @@ const LiveRecorder = (() => {
  const BACKLOG_SEGMENTS = 6;
  const MAX_SEGMENT_BYTES = 10 * 1024 * 1024;
  const END_TIMEOUT_MS = 360000;
+ const FINISH_RETRY_LIMIT = 6;
  const DB_NAME = 'you-wu-live-recordings';
 
  function pageParams() {
@@ -27,11 +28,29 @@ const LiveRecorder = (() => {
   const slice = Number(sliceMs) > 0 ? Number(sliceMs) : SLICE_MS;
   return Math.max(0, Math.round((Number(pending) || 0) * slice / 1000));
  }
+ function finishRetryDelay(attempt) {
+  const step = Math.max(1, Math.min(FINISH_RETRY_LIMIT, Number(attempt) || 1));
+  return Math.min(30000, 3000 * (2 ** (step - 1)));
+ }
+ function unrecoverableMissing(missing, localSequences) {
+  const have = new Set((localSequences || []).map(sequence => Number(sequence)));
+  return (missing || []).filter(sequence => Number.isInteger(sequence) && !have.has(sequence));
+ }
+ function recordingGone(error, result) {
+  if (result && result.status === 'deleted') return true;
+  if (!error) return false;
+  const message = String(error.message || error.error || '');
+  if (error.code === 'invalid_state' && message.includes('删除')) return true;
+  if ((error.status === 404 || error.code === 'not_found') && message.includes('录像')) return true;
+  return false;
+ }
  function recordStatus(state) {
   const pending = state && state.pending || 0;
   const uploaded = Number(state && state.uploaded) || 0;
   let text = '';
-  if (state && state.oversized) text = '有片段超过 10 MB，已留在本机，成片不会生成，拍照不受影响';
+  if (state && state.terminal) text = state.detail || '录像已停止，不再重试';
+  else if (state && state.oversizedExports && state.oversizedExports.length) text = '有片段超过 10 MB，已从本机库取出，可导出后离开，成片不会生成，拍照不受影响';
+  else if (state && state.oversized) text = '有片段超过 10 MB，已留在本机，成片不会生成，拍照不受影响';
   else if (state && state.ending && pending > 0) text = '还有 ' + pending + ' 段没传完（已上传 ' + uploaded + '/' + (uploaded + pending) + '），请不要关闭页面';
   else if (state && state.serverStatus === 'concat_failed') text = '拼接失败，片段已保留';
   else if (state && state.serverStatus === 'awaiting_segments') text = '等待补传 ' + ((state.missing && state.missing.length) || pending) + ' 段';
@@ -41,6 +60,7 @@ const LiveRecorder = (() => {
   else if (pending > 0) text = '待上传 ' + pending + ' 段';
   else if (state && (state.uploaded > 0 || state.serverStatus === 'ready')) text = '已上传';
   else if (state && state.failed) text = '录像未开始，拍照不受影响';
+  if (state && state.linkNotice) text = text ? state.linkNotice + '。' + text : state.linkNotice;
   if (state && state.silent) return text ? '没有录到声音。' + text : '没有录到声音';
   return text;
  }
@@ -94,6 +114,8 @@ const LiveRecorder = (() => {
  let writes = Promise.resolve();
  let uploads = Promise.resolve();
  let retryTimer = 0;
+ let finishTries = 0;
+ let retryQueued = false;
  let epoch = 0;
  let finishFlight = null;
  let closing = new Map();
@@ -149,6 +171,18 @@ const LiveRecorder = (() => {
    tx.onerror = () => reject(tx.error || new Error('本地存储失败'));
    tx.onabort = () => reject(tx.error || new Error('本地存储失败'));
   }));
+ }
+ function keyRange(prefix) {
+  const lower = prefix;
+  const upper = prefix + '\uffff';
+  if (typeof IDBKeyRange !== 'undefined') return IDBKeyRange.bound(lower, upper);
+  return {lower, upper};
+ }
+ function listMeta(prefix) {
+  return transact('meta', 'readonly', store => store.getAll(keyRange(prefix))).then(rows => rows || []);
+ }
+ function deleteMeta(key) {
+  return transact('meta', 'readwrite', store => store.delete(key));
  }
  function metaRecord(value) {
   return {
@@ -245,32 +279,48 @@ const LiveRecorder = (() => {
  }
  function beginRecorder(stream) {
   if (typeof MediaRecorder === 'undefined') { fail(new Error('浏览器不能录像')); return; }
-  const audible = stream && typeof stream.getAudioTracks === 'function' && stream.getAudioTracks().length > 0;
+  if (!session) return;
+  const audible = !!(stream && typeof stream.getAudioTracks === 'function' && stream.getAudioTracks().length);
   let mime = pickMime(type => MediaRecorder.isTypeSupported(type), audible);
-  let rec;
   const optionsFor = chosen => (chosen ? {mimeType: chosen, videoBitsPerSecond: BITS_PER_SECOND} : {videoBitsPerSecond: BITS_PER_SECOND});
+  let rec;
   try {
    rec = new MediaRecorder(stream, optionsFor(mime));
   } catch (error) {
-   if (!dropAudio(stream)) { fail(error); return; }
-   if (session) session.silent = true;
-   mime = pickMime(type => MediaRecorder.isTypeSupported(type), false);
-   try { rec = new MediaRecorder(stream, optionsFor(mime)); }
-   catch (again) { fail(again); return; }
+   if (!(audible && dropAudio(stream))) { fail(error); return; }
+   session.silent = true;
+   beginRecorder(stream);
+   return;
   }
   recorder = rec;
   session.stream = stream;
   rec.ondataavailable = event => {
    track(() => acceptBlob(event.data, mime)).catch(error => fail(error));
   };
-  rec.onerror = () => fail(new Error('录像中断'));
+  // start() and onerror can fail only after the constructor accepted the audio track.
+  // Fall back once, before any chunk is numbered, so a later recorder does not splice a new file header.
+  const fallback = () => {
+   if (session.silent || (Number(session.nextSequence) || 1) > 1 || (session.pending || 0) > 0) return false;
+   if (!dropAudio(stream)) return false;
+   session.silent = true;
+   try { if (rec.state === 'recording') rec.stop(); } catch { /* The failed recorder never started. */ }
+   beginRecorder(stream);
+   void remember(session);
+   emit();
+   return true;
+  };
+  rec.onerror = () => {
+   if (!fallback()) fail(new Error('录像中断'));
+  };
   try {
    if (session.mode === 'A') rec.start(session.sliceMs);
    else {
     rec.start();
     session.rotateTimer = setTimeout(() => rotate(), session.sliceMs);
    }
-  } catch (error) { fail(error); }
+  } catch (error) {
+   if (!fallback()) fail(error);
+  }
  }
  function rotate() {
   const rec = recorder;
@@ -325,7 +375,73 @@ const LiveRecorder = (() => {
   closing.set(owner.id, run);
   return run;
  }
+ async function deleteMetaRows(rows, keyFor) {
+  for (const row of rows || []) {
+   const key = keyFor(row);
+   if (key) await deleteMeta(key);
+  }
+ }
+ async function dropLink(sessionId, batchId) {
+  if (!sessionId || !batchId) return;
+  await deleteMeta(linkKey(sessionId, batchId));
+  const captures = await listMeta('capture:' + sessionId + ':');
+  const assigned = captures.filter(row => row && row.batchId === batchId);
+  const source = assigned.length ? assigned : captures.filter(row => row && !row.batchId);
+  await deleteMetaRows(source, row => captureKey(row.sessionId, row.draftKey));
+ }
+ async function releaseSessionMeta(sessionId) {
+  if (!sessionId) return;
+  const links = await listMeta('link:' + sessionId + ':');
+  if (links.some(row => row && row.linked !== true)) return;
+  const captures = await listMeta('capture:' + sessionId + ':');
+  await deleteMetaRows(captures, row => captureKey(row.sessionId, row.draftKey));
+  await deleteMetaRows(links, row => linkKey(row.sessionId, row.batchId));
+ }
+ async function discardSessionMeta(sessionId) {
+  if (!sessionId) return;
+  const links = await listMeta('link:' + sessionId + ':');
+  const captures = await listMeta('capture:' + sessionId + ':');
+  await deleteMetaRows(captures, row => captureKey(row.sessionId, row.draftKey));
+  await deleteMetaRows(links, row => linkKey(row.sessionId, row.batchId));
+ }
+ async function discardRecording(owner, message) {
+  const rows = await listSegments(owner.id);
+  for (const row of rows) await deleteSegment(owner.id, row.sequence);
+  await discardSessionMeta(owner.id);
+  const current = session && session.id === owner.id;
+  await saveSession({
+   id: owner.id, mode: owner.mode, startedAt: owner.startedAt, nextSequence: owner.nextSequence,
+   ending: true, ended: true, oversized: owner.oversized === true,
+  }, {current});
+  if (current) {
+   session.ended = true;
+   session.terminal = true;
+   session.pending = 0;
+   session.recording = false;
+   session.detail = message;
+   session.serverStatus = 'deleted';
+   clearTimeout(retryTimer);
+   retryQueued = false;
+   emit();
+  }
+ }
+ async function takeOversized(sessionId, rows) {
+  const oversizedRows = (rows || []).filter(row => row && row.oversized);
+  const files = oversizedRows.map(row => ({
+   sequence: row.sequence, blob: row.blob, type: row.type || 'video/webm', bytes: row.bytes,
+  }));
+  for (const row of oversizedRows) await deleteSegment(sessionId, row.sequence);
+  return files;
+ }
  async function finishOwned(owner) {
+  try {
+   await completeOwned(owner);
+  } catch (error) {
+   if (!recordingGone(error)) throw error;
+   await discardRecording(owner, '这段录像已在服务器删除，本机残留已清理');
+  }
+ }
+ async function completeOwned(owner) {
   const rows = (await listSegments(owner.id)).slice().sort((left, right) => left.sequence - right.sequence);
   const pendingRows = rows.filter(row => !row.oversized);
   if (session && session.id === owner.id) {
@@ -345,8 +461,18 @@ const LiveRecorder = (() => {
   const oversized = owner.oversized === true || refreshed.some(row => row.oversized);
   const highest = refreshed.reduce((max, row) => Math.max(max, Number(row.sequence) || 0), 0);
   const total = Math.max(highest, (Number(owner.nextSequence) || 1) - 1);
+  let result = null;
   if (total >= 1) {
-   const result = await api('/api/live/recordings/' + owner.id + '/end', {method: 'POST', body: {segment_count: total, incomplete: oversized}, timeout: END_TIMEOUT_MS, background: true});
+   result = await api('/api/live/recordings/' + owner.id + '/end', {method: 'POST', body: {segment_count: total, incomplete: oversized}, timeout: END_TIMEOUT_MS, background: true});
+   if (recordingGone(null, result)) {
+    await discardRecording(owner, '这段录像已在服务器删除，本机残留已清理');
+    return;
+   }
+   const holes = unrecoverableMissing(result && result.missing, refreshed.map(row => row.sequence));
+   if (holes.length) {
+    await discardRecording(owner, '服务器缺了本机没有的片段，已停止重试');
+    return;
+   }
    const terminal = result && (result.status === 'ready' || result.status === 'concat_failed');
    if (session && session.id === owner.id) {
     session.serverStatus = result && result.status;
@@ -354,6 +480,7 @@ const LiveRecorder = (() => {
    }
    if (!terminal) throw new Error('片段还没齐');
   }
+  const files = await takeOversized(owner.id, refreshed);
   const current = session && session.id === owner.id;
   await saveSession({
    id: owner.id, mode: owner.mode, startedAt: owner.startedAt, nextSequence: owner.nextSequence,
@@ -362,8 +489,9 @@ const LiveRecorder = (() => {
   if (current) {
    session.ended = true;
    session.oversized = oversized;
+   session.oversizedExports = files;
    session.pending = 0;
-   session.serverStatus = oversized ? 'concat_failed' : session.serverStatus;
+   session.serverStatus = oversized ? 'concat_failed' : (result && result.status) || session.serverStatus;
    emit();
   }
  }
@@ -448,6 +576,28 @@ const LiveRecorder = (() => {
    });
   }, 3000);
  }
+ function scheduleFinishRetry() {
+  finishTries += 1;
+  if (finishTries > FINISH_RETRY_LIMIT) {
+   retryQueued = false;
+   if (session && !session.terminal) {
+    session.terminal = true;
+    session.detail = '结束重试已达到上限，请再次点击结束';
+    emit();
+   }
+   return;
+  }
+  clearTimeout(retryTimer);
+  retryQueued = true;
+  retryTimer = setTimeout(() => {
+   retryQueued = false;
+   Promise.resolve(finish()).then(async () => {
+    if (session && (session.terminal || session.ended)) return;
+    const again = await resumeLinks().catch(() => false);
+    if (again) scheduleFinishRetry();
+   });
+  }, finishRetryDelay(finishTries));
+ }
  function finish() {
   if (finishFlight) return finishFlight;
   finishFlight = runFinish().finally(() => { finishFlight = null; });
@@ -468,18 +618,25 @@ const LiveRecorder = (() => {
     await stopRecorder();
    }
    await settleOpen();
-   if (session && session.ended) clearTimeout(retryTimer);
+   if (session && (session.ended || session.terminal)) {
+    finishTries = 0;
+    retryQueued = false;
+    clearTimeout(retryTimer);
+   }
    emit();
    return session && session.ended !== true ? (session.pending || 1) : 0;
   } catch (error) {
    if (session) session.detail = error.message;
    emit();
-   scheduleRetry();
+   if (!(session && session.terminal)) scheduleFinishRetry();
    return session && session.pending || 1;
   }
  }
  function currentId() {
   return session && session.id || '';
+ }
+ function audible() {
+  return !!(session && session.recording && session.silent !== true && session.failed !== true);
  }
  function currentStartedAt() {
   return session && session.startedAt || '';
@@ -553,32 +710,31 @@ const LiveRecorder = (() => {
  async function releaseFailedBatch(sessionId, batchId) {
   if (!sessionId || !batchId) return;
   const existing = await transact('meta', 'readonly', store => store.get(linkKey(sessionId, batchId)));
-  if (existing && existing.linked === true) return;
+  // A finished link row is already gone. Leave captures that belong to a later attempt alone.
+  if (!existing || existing.linked === true) return;
   await forgetPendingLink(sessionId, batchId);
-  const rows = await transact('meta', 'readonly', store => store.getAll()).then(list => list || []);
+  const rows = await listMeta('capture:' + sessionId + ':');
   for (const row of rows) {
-   if (!row || row.kind !== 'capture' || row.sessionId !== sessionId || row.batchId !== batchId) continue;
+   if (!row || row.batchId !== batchId) continue;
    await transact('meta', 'readwrite', store => store.put(Object.assign({}, row, {batchId: ''}), captureKey(row.sessionId, row.draftKey)));
   }
  }
  async function markLinkDone(sessionId, batchId) {
   if (!sessionId || !batchId) return;
-  await transact('meta', 'readwrite', store => store.put({
-   kind: 'link', sessionId, batchId, linked: true,
-  }, linkKey(sessionId, batchId)));
+  await dropLink(sessionId, batchId);
  }
  async function resumeLinks() {
-  const rows = await transact('meta', 'readonly', store => store.getAll()).then(list => list || []);
-  const pending = rows.filter(row => row && row.kind === 'link' && row.linked !== true && row.sessionId && row.batchId);
+  const pending = (await listMeta('link:')).filter(row => row && row.kind === 'link' && row.linked !== true && row.sessionId && row.batchId);
   let remaining = false;
   let waiting = false;
+  let abandoned = false;
   for (const link of pending) {
    if (linkHold.get(link.batchId)) { waiting = true; continue; }
-   const captures = (rows || []).filter(row => row && row.kind === 'capture' && row.sessionId === link.sessionId);
-   const assigned = captures.filter(row => row.batchId === link.batchId);
-   const source = assigned.length ? assigned : captures.filter(row => !row.batchId);
+   const captures = await listMeta('capture:' + link.sessionId + ':');
+   const assigned = captures.filter(row => row && row.batchId === link.batchId);
+   const source = assigned.length ? assigned : captures.filter(row => row && !row.batchId);
    if (source.some(row => !row.photoId)) { remaining = true; continue; }
-   const owner = (rows || []).find(row => row && row.id === link.sessionId && row.startedAt);
+   const owner = await transact('meta', 'readonly', store => store.get('session:' + link.sessionId));
    const ready = source.filter(row => row.photoId && typeof row.offset === 'number' && row.offset >= 0);
    const seenPhotos = new Set();
    const payload = [];
@@ -593,15 +749,19 @@ const LiveRecorder = (() => {
     });
    }
    try {
-    if (owner) await ensureRecording(owner);
+    if (owner && owner.startedAt) await ensureRecording(owner);
     const body = {batch_id: link.batchId};
     if (payload.length) body.captures = payload;
     await api('/api/live/recordings/' + link.sessionId + '/batch', {method: 'POST', body, background: true});
     await markLinkDone(link.sessionId, link.batchId);
    } catch (error) {
     if (error && (error.status === 404 || error.code === 'not_found')) {
-     linkHold.set(link.batchId, 'missing');
-     waiting = true;
+     await dropLink(link.sessionId, link.batchId);
+     abandoned = true;
+     if (session && session.id === link.sessionId) {
+      session.linkNotice = '批次已经不在，不再重试关联';
+      emit();
+     }
      continue;
     }
     remaining = true;
@@ -609,7 +769,7 @@ const LiveRecorder = (() => {
     emit();
    }
   }
-  if (pending.length && !remaining && !waiting && typeof window !== 'undefined' && typeof window.clearLiveLinkFailure === 'function') {
+  if (pending.length && !remaining && !waiting && !abandoned && typeof window !== 'undefined' && typeof window.clearLiveLinkFailure === 'function') {
    window.clearLiveLinkFailure();
   }
   return remaining;
@@ -626,6 +786,8 @@ const LiveRecorder = (() => {
   catch (error) { if (session && session.id === id) session.detail = error.message; emit(); return null; }
  }
  async function armFinish() {
+  finishTries = 0;
+  retryQueued = false;
   if (session && session.id && session.ended !== true) {
    session.ending = true;
    session.recording = false;
@@ -647,7 +809,9 @@ const LiveRecorder = (() => {
     if (typeof window !== 'undefined') window.__liveRecordingId = saved.id;
    }
    await resumeLinks();
-   return settleOpen();
+   const settled = await settleOpen();
+   if (session && session.id && (session.ended === true || session.terminal === true)) await releaseSessionMeta(session.id);
+   return settled;
   }).catch(error => {
    if (session) session.detail = error && error.message || '';
    emit();
@@ -656,11 +820,11 @@ const LiveRecorder = (() => {
  }
 
  return {
-  SLICE_MODE, SLICE_MS, BITS_PER_SECOND, BACKLOG_SEGMENTS, MAX_SEGMENT_BYTES, END_TIMEOUT_MS, configuredMode, configuredSliceMs,
-  recordStatus, backlogSeconds, takeSequence, resumePlan, segmentTooLarge, handoff, pendingSessions, chunkPlan, pickMime, missingSequences,
+  SLICE_MODE, SLICE_MS, BITS_PER_SECOND, BACKLOG_SEGMENTS, MAX_SEGMENT_BYTES, END_TIMEOUT_MS, FINISH_RETRY_LIMIT, configuredMode, configuredSliceMs,
+  recordStatus, backlogSeconds, finishRetryDelay, unrecoverableMissing, recordingGone, takeSequence, resumePlan, segmentTooLarge, handoff, pendingSessions, chunkPlan, pickMime, missingSequences,
   bindStatus, start, pause, armFinish, finish, linkBatch, resume, pendingCount,
-  rememberCapture, notePendingLink, forgetPendingLink, releaseFailedBatch, holdBatchUntilSaved, noteBatchReady, markLinkDone, resumeLinks,
-  currentId, currentStartedAt, captureOffset, captureRecords, backfillStatus,
+  rememberCapture, notePendingLink, forgetPendingLink, releaseFailedBatch, holdBatchUntilSaved, noteBatchReady, markLinkDone, resumeLinks, settleSessionMeta: releaseSessionMeta,
+  currentId, audible, currentStartedAt, captureOffset, captureRecords, backfillStatus,
  };
 })();
 if (typeof module !== 'undefined') module.exports = LiveRecorder;
