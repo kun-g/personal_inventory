@@ -17,9 +17,15 @@ test('recording status tells the user what is still on this phone', () => {
  assert.equal(recorder.recordStatus({recording: false, pending: 3}), '待上传 3 段');
  assert.equal(recorder.recordStatus({uploaded: 4}), '已上传');
  assert.equal(recorder.recordStatus({serverStatus: 'ready'}), '已上传');
- assert.equal(recorder.recordStatus({ending: true, pending: 2}), '还有 2 段没传完，请不要关闭页面');
+ assert.equal(recorder.recordStatus({ending: true, pending: 2}), '还有 2 段没传完（已上传 0/2），请不要关闭页面');
+ assert.equal(recorder.recordStatus({ending: true, pending: 2, uploaded: 3}), '还有 2 段没传完（已上传 3/5），请不要关闭页面');
+ assert.equal(recorder.recordStatus({recording: true, pending: 6}), '录制中 · 待上传 6 段');
+ assert.equal(recorder.recordStatus({recording: true, pending: 7, sliceMs: 5000}), '上传落后 35 秒，建议连 Wi-Fi');
+ assert.equal(recorder.backlogSeconds(6, 5000), 30);
  assert.equal(recorder.recordStatus({serverStatus: 'concat_failed'}), '拼接失败，片段已保留');
  assert.equal(recorder.recordStatus({failed: true}), '录像未开始，拍照不受影响');
+ assert.equal(recorder.recordStatus({recording: true, pending: 0, silent: true}), '没有录到声音。录制中');
+ assert.equal(recorder.recordStatus({silent: true}), '没有录到声音');
 });
 
 test('sequence numbers continue after a refresh and do not reuse a stored segment', () => {
@@ -65,7 +71,9 @@ test('missing sequence numbers stay missing until those bytes arrive', () => {
 test('mime selection prefers a complete mp4 and still has a webm fallback', () => {
  assert.equal(recorder.pickMime(type => type === 'video/webm'), 'video/webm');
  assert.equal(recorder.pickMime(type => type.startsWith('video/mp4')), 'video/mp4');
- assert.equal(recorder.BITS_PER_SECOND, 2000000);
+ assert.equal(recorder.pickMime(type => type.includes('opus'), true), 'video/webm;codecs=vp9,opus');
+ assert.equal(recorder.BITS_PER_SECOND, 1000000);
+ assert.equal(recorder.BACKLOG_SEGMENTS, 6);
 });
 
 const fs = require('node:fs');
@@ -169,6 +177,45 @@ test('an offline reopen keeps every unfinished session until each one uploads an
  assert.deepEqual([...indexedDB.stores.meta.keys()].filter(key => String(key).startsWith('session:')), []);
 });
 
+test('a recorder that rejects audio drops the track and remembers the silence', async () => {
+ const indexedDB = memoryIndexedDb();
+ let attempts = 0;
+ class ChoosyRecorder {
+  constructor(stream) {
+   attempts += 1;
+   this.state = 'inactive';
+   if (stream && typeof stream.getAudioTracks === 'function' && stream.getAudioTracks().length) {
+    throw new Error('audio mime unsupported');
+   }
+  }
+  static isTypeSupported() { return true; }
+  start() { this.state = 'recording'; }
+  stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+ }
+ const live = loadRecorder(indexedDB, {
+  MediaRecorder: ChoosyRecorder, setTimeout, clearTimeout,
+  uid() { return '33333333-3333-4333-8333-333333333333'; },
+  async api() { return {status: 'recording'}; },
+ });
+ const statuses = [];
+ live.bindStatus(state => statuses.push(live.recordStatus(state)));
+ const track = {stop() { track.stopped = true; }};
+ const tracks = [track];
+ const stream = {
+  getAudioTracks() { return tracks.slice(); },
+  removeTrack(value) {
+   const index = tracks.indexOf(value);
+   if (index >= 0) tracks.splice(index, 1);
+  },
+ };
+ await live.start(stream, {silent: false});
+ await flush();
+ assert.equal(attempts, 2);
+ assert.equal(track.stopped, true);
+ assert.equal(statuses.at(-1), '没有录到声音。录制中');
+ assert.equal(indexedDB.stores.meta.get('active').silent, true);
+});
+
 test('backfill status and capture alignment stay explicit', () => {
  assert.equal(recorder.backfillStatus({status: 'queued'}), '录像整理排队中');
  assert.equal(recorder.backfillStatus({status: 'retrying'}), '录像整理排队中');
@@ -188,4 +235,172 @@ test('backfill status and capture alignment stay explicit', () => {
  assert.deepEqual(recorder.captureRecords([
   {id: 'a.jpg', liveOffset: 1, liveRecording: 'rec-1'},
  ], ''), []);
+ assert.deepEqual(recorder.captureRecords([
+  {id: 'same.jpg', liveOffset: 1.1, liveItem: 1, liveLabel: '螺丝', liveRecording: 'rec-1'},
+  {id: 'same.jpg', liveOffset: 1.4, liveItem: 1, liveLabel: '螺丝', liveRecording: 'rec-1'},
+ ], 'rec-1'), [{photo_id: 'same.jpg', offset_seconds: 1.1, item_index: 1, label: '螺丝'}]);
+});
+
+test('a reopened page links a batch with the capture saved when the photo was taken', async () => {
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ async function api(requestPath, options) {
+  calls.push({path: String(requestPath), body: options && options.body});
+  if (String(requestPath).includes('/batch')) return {status: 'recording', batch_id: 'batch-1', backfill: {status: ''}};
+  return {status: 'recording'};
+ }
+ const first = loadRecorder(indexedDB, {api});
+ await first.rememberCapture({sessionId: 'rec-1', draftKey: 'draft-1', offset: 4.5, itemIndex: 2, label: 'Ola Friend'});
+ await first.notePendingLink('rec-1', 'batch-1');
+ assert.equal(await first.resumeLinks(), true);
+ assert.equal(calls.some(call => call.path.includes('/batch')), false);
+ await first.rememberCapture({
+  sessionId: 'rec-1', draftKey: 'draft-1', offset: 4.5, itemIndex: 2, label: 'Ola Friend', photoId: 'photo-1', batchId: 'batch-1',
+ });
+ const second = loadRecorder(indexedDB, {api});
+ assert.equal(await second.resumeLinks(), false);
+ const link = calls.find(call => call.path.includes('/batch'));
+ assert.equal(link.body.batch_id, 'batch-1');
+ assert.deepEqual(JSON.parse(JSON.stringify(link.body.captures)), [{photo_id: 'photo-1', offset_seconds: 4.5, item_index: 2, label: 'Ola Friend'}]);
+});
+
+test('resume keeps each recording on its own capture times', async () => {
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ async function api(requestPath, options) {
+  calls.push({path: String(requestPath), body: options && options.body});
+  return {status: 'recording'};
+ }
+ const live = loadRecorder(indexedDB, {api, setTimeout, clearTimeout});
+ await live.notePendingLink('OLD', 'BATCH');
+ await live.rememberCapture({
+  sessionId: 'OLD', draftKey: 'dA', offset: 300, itemIndex: 1, label: '旧杯子', photoId: 'pA', batchId: 'BATCH',
+ });
+ await live.notePendingLink('NEW', 'BATCH');
+ await live.rememberCapture({
+  sessionId: 'NEW', draftKey: 'dB', offset: 4, itemIndex: 2, label: '新杯子', photoId: 'pB', batchId: 'BATCH',
+ });
+ assert.equal(await live.resumeLinks(), false);
+ const links = calls.filter(call => String(call.path).endsWith('/batch')).map(call => ({
+  recording: call.path.split('/')[4],
+  captures: JSON.parse(JSON.stringify(call.body.captures)),
+ }));
+ assert.deepEqual(links, [
+  {recording: 'OLD', captures: [{photo_id: 'pA', offset_seconds: 300, item_index: 1, label: '旧杯子'}]},
+  {recording: 'NEW', captures: [{photo_id: 'pB', offset_seconds: 4, item_index: 2, label: '新杯子'}]},
+ ]);
+});
+
+test('a missing batch waits instead of retrying the link', async () => {
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ async function api() {
+  calls.push('batch');
+  throw Object.assign(new Error('批次不存在'), {status: 404, code: 'not_found'});
+ }
+ const live = loadRecorder(indexedDB, {api, setTimeout, clearTimeout});
+ await live.notePendingLink('rec-1', 'batch-missing');
+ await live.rememberCapture({
+  sessionId: 'rec-1', draftKey: 'd', offset: 1, itemIndex: 1, label: '杯子', photoId: 'p', batchId: 'batch-missing',
+ });
+ assert.equal(await live.resumeLinks(), false);
+ assert.equal(calls.length, 1);
+ const link = [...indexedDB.stores.meta.values()].find(row => row.kind === 'link');
+ assert.equal(link.linked, false);
+ assert.equal(await live.resumeLinks(), false);
+ assert.equal(calls.length, 1);
+ const refreshed = loadRecorder(indexedDB, {api, setTimeout, clearTimeout});
+ assert.equal(await refreshed.resumeLinks(), false);
+ assert.equal(calls.length, 2);
+ live.noteBatchReady('batch-missing');
+ assert.equal(await live.resumeLinks(), false);
+ assert.equal(calls.length, 3);
+});
+
+test('releasing a failed batch clears its capture tags and keeps a finished link', async () => {
+ const indexedDB = memoryIndexedDb();
+ const live = loadRecorder(indexedDB, {api: async () => ({})});
+ await live.notePendingLink('rec', 'BATCH');
+ await live.rememberCapture({sessionId: 'rec', draftKey: 'dA', offset: 3, itemIndex: 1, label: '杯子', photoId: 'pA', batchId: 'BATCH'});
+ await live.rememberCapture({sessionId: 'rec', draftKey: 'dB', offset: 4, itemIndex: 1, label: '杯子', batchId: 'BATCH'});
+ await live.rememberCapture({sessionId: 'rec', draftKey: 'dC', offset: 1, itemIndex: 1, label: '别的', photoId: 'pC', batchId: 'OTHER'});
+ await live.releaseFailedBatch('rec', 'BATCH');
+ const rows = [...indexedDB.stores.meta.values()];
+ assert.equal(rows.some(row => row.kind === 'link' && row.batchId === 'BATCH'), false);
+ const cleared = rows.filter(row => row.kind === 'capture' && (row.draftKey === 'dA' || row.draftKey === 'dB'));
+ assert.deepEqual(cleared.map(row => row.batchId), ['', '']);
+ assert.equal(cleared.find(row => row.draftKey === 'dA').photoId, 'pA');
+ assert.equal(cleared.find(row => row.draftKey === 'dA').offset, 3);
+ assert.equal(rows.find(row => row.draftKey === 'dC').batchId, 'OTHER');
+ await live.notePendingLink('rec', 'KEPT');
+ await live.markLinkDone('rec', 'KEPT');
+ await live.rememberCapture({sessionId: 'rec', draftKey: 'dK', offset: 2, itemIndex: 1, label: '留下', photoId: 'pK', batchId: 'KEPT'});
+ await live.releaseFailedBatch('rec', 'KEPT');
+ const kept = [...indexedDB.stores.meta.values()];
+ assert.equal(kept.find(row => row.kind === 'link' && row.batchId === 'KEPT').linked, true);
+ assert.equal(kept.find(row => row.draftKey === 'dK').batchId, 'KEPT');
+});
+
+test('segment retries wait instead of posting a batch that is not saved', async () => {
+ const indexedDB = memoryIndexedDb();
+ const calls = [];
+ async function api(requestPath) {
+  const path = String(requestPath);
+  calls.push(path);
+  if (path.endsWith('/segments')) throw new Error('segment failed');
+  if (path.endsWith('/batch')) throw Object.assign(new Error('批次不存在'), {status: 404, code: 'not_found'});
+  return {status: 'recording'};
+ }
+ const queued = [];
+ const timers = {
+  setTimeout(fn) { queued.push(fn); return queued.length; },
+  clearTimeout(id) { if (id) queued[id - 1] = null; },
+ };
+ const live = loadRecorder(indexedDB, {
+  api, timers, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+  uid() { return '44444444-4444-4444-8444-444444444444'; },
+ });
+ await live.start({});
+ FakeRecorder.last.ondataavailable({data: new Blob([Uint8Array.from([1, 2, 3, 4])])});
+ await flush();
+ const sessionId = live.currentId();
+ live.holdBatchUntilSaved('BATCH');
+ await live.notePendingLink(sessionId, 'BATCH');
+ await live.rememberCapture({
+  sessionId, draftKey: 'dA', offset: 1, itemIndex: 1, label: '杯子', photoId: 'pA', batchId: 'BATCH',
+ });
+ await live.armFinish();
+ await flush();
+ const batchPosts = () => calls.filter(path => path.endsWith('/batch')).length;
+ assert.equal(batchPosts(), 0);
+ async function fireNext() {
+  const index = queued.findIndex(fn => typeof fn === 'function');
+  assert.notEqual(index, -1);
+  const fn = queued[index];
+  queued[index] = null;
+  fn();
+  await flush();
+ }
+ for (let step = 0; step < 3; step += 1) await fireNext();
+ assert.equal(batchPosts(), 0);
+ assert.ok(calls.filter(path => path.endsWith('/segments')).length >= 3);
+ live.noteBatchReady('BATCH');
+ assert.equal(await live.resumeLinks(), false);
+ assert.equal(batchPosts(), 1);
+ const held = [...indexedDB.stores.meta.values()].find(row => row.kind === 'link');
+ assert.equal(held.linked, false);
+ for (let step = 0; step < 3; step += 1) await fireNext();
+ assert.equal(batchPosts(), 1);
+});
+
+test('forgetting a pending link leaves a finished one in place', async () => {
+ const indexedDB = memoryIndexedDb();
+ const live = loadRecorder(indexedDB, {api: async () => ({})});
+ await live.notePendingLink('rec', 'batch');
+ await live.forgetPendingLink('rec', 'batch');
+ assert.equal([...indexedDB.stores.meta.values()].some(row => row.kind === 'link'), false);
+ await live.notePendingLink('rec', 'kept');
+ await live.markLinkDone('rec', 'kept');
+ await live.forgetPendingLink('rec', 'kept');
+ assert.equal([...indexedDB.stores.meta.values()].find(row => row.batchId === 'kept').linked, true);
 });

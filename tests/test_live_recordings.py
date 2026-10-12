@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -410,6 +411,56 @@ def test_stale_recording_is_abandoned_and_a_later_purge_removes_it(client):
     assert status == 'deleted'
 
 
+def _insert_batch(app, photos):
+    batch_id = uid()
+    stamp = datetime.now(timezone.utc).isoformat()
+    with app.app_context():
+        app.db().execute(
+            '''INSERT INTO batches(id,photos,location_id,status,candidates,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?)''',
+            (batch_id, json.dumps(photos), 'loc', 'queued', '[]', stamp, stamp))
+        app.db().commit()
+    return batch_id
+
+
+def test_link_before_ready_keeps_every_batch_and_queues_backfill_later(client, tmp_path):
+    app, http = client
+    recording = _start(http, 'A')
+    first_photo, second_photo = uid(), uid()
+    first_batch = _insert_batch(app, [first_photo])
+    linked = http.post(f'/api/live/recordings/{recording}/batch', json={
+        'batch_id': first_batch,
+        'captures': [{'photo_id': first_photo, 'offset_seconds': 1.25, 'item_index': 1, 'label': '磁吸无线充移动电源'}],
+    }, headers=H)
+    assert linked.status_code == 200, linked.json
+    assert linked.json['status'] == 'recording'
+    assert linked.json['batch_id'] == first_batch
+    assert linked.json['batch_ids'] == [first_batch]
+    assert linked.json['backfill']['status'] == ''
+    second_batch = _insert_batch(app, [second_photo])
+    again = http.post(f'/api/live/recordings/{recording}/batch', json={
+        'batch_id': second_batch,
+        'captures': [{'photo_id': second_photo, 'offset_seconds': 8.5, 'item_index': 2, 'label': 'Ola Friend'}],
+    }, headers=H)
+    assert again.status_code == 200, again.json
+    assert again.json['batch_id'] == first_batch
+    assert again.json['batch_ids'] == [first_batch, second_batch]
+    with app.app_context():
+        labels = [row['label'] for row in app.db().execute(
+            'SELECT label FROM live_captures WHERE recording_id=? ORDER BY offset_seconds', (recording,))]
+    assert labels == ['磁吸无线充移动电源', 'Ola Friend']
+    sample = _sample(tmp_path, 'A', seconds=0.3)
+    assert _upload(http, recording, 1, sample).status_code == 200
+    ended = http.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 1}, headers=H)
+    assert ended.status_code == 200, ended.json
+    assert ended.json['status'] == 'ready'
+    assert ended.json['backfill']['status'] == 'queued'
+    with app.app_context():
+        labels = [row['label'] for row in app.db().execute(
+            'SELECT label FROM live_captures WHERE recording_id=? ORDER BY offset_seconds', (recording,))]
+    assert labels == ['磁吸无线充移动电源', 'Ola Friend']
+
+
 def _start(http, mode, started=''):
     response = http.post('/api/live/recordings', json={'id': uid(), 'slice_mode': mode, 'started_at': started}, headers=H)
     assert response.status_code == 201, response.json
@@ -464,6 +515,67 @@ def _due_recording(app, http, tmp_path):
             ('{"batch_ids":[]}', reviewed, recording))
         app.db().commit()
     return recording
+
+
+def _open_batch(app, photo):
+    batch_id = uid()
+    stamp = datetime.now(timezone.utc).isoformat()
+    with app.app_context():
+        app.db().execute(
+            '''INSERT INTO batches(id,photos,location_id,status,candidates,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?)''',
+            (batch_id, json.dumps([photo]), 'loc', 'ready', '[{"id":"open","saved":false}]', stamp, stamp))
+        app.db().commit()
+    return batch_id
+
+
+def test_late_unreviewed_batch_clears_a_started_retention_clock(client, tmp_path):
+    app, http = client
+    recording = _due_recording(app, http, tmp_path)
+    video = app.config['DATA_DIR'] / 'live-recordings' / recording / 'video.webm'
+    started = _plan(app)
+    assert recording in {item['id'] for item in started['removed']}
+    assert video.is_file()
+    photo = uid()
+    batch_id = _open_batch(app, photo)
+    linked = http.post(f'/api/live/recordings/{recording}/batch', json={
+        'batch_id': batch_id,
+        'captures': [{'photo_id': photo, 'offset_seconds': 3, 'item_index': 1, 'label': '后补'}],
+    }, headers=H)
+    assert linked.status_code == 200, linked.json
+    removed = _purge(app)
+    assert recording not in {item['id'] for item in removed['removed']}
+    assert video.is_file()
+    with app.app_context():
+        row = app.db().execute(
+            'SELECT status, reviewed_at, purge_after FROM live_recordings WHERE id=?', (recording,)).fetchone()
+    assert row['status'] == 'ready'
+    assert row['reviewed_at'] is None and row['purge_after'] is None
+
+
+def test_abandoned_recording_keeps_its_clock_after_a_late_open_batch(client, tmp_path):
+    app, http = client
+    recording = _due_recording(app, http, tmp_path)
+    video = app.config['DATA_DIR'] / 'live-recordings' / recording / 'video.webm'
+    with app.app_context():
+        app.db().execute("UPDATE live_recordings SET status='abandoned' WHERE id=?", (recording,))
+        app.db().commit()
+    started = _plan(app)
+    assert recording in {item['id'] for item in started['removed']}
+    with app.app_context():
+        clock = app.db().execute(
+            'SELECT purge_after FROM live_recordings WHERE id=?', (recording,)).fetchone()['purge_after']
+    assert clock
+    photo = uid()
+    batch_id = _open_batch(app, photo)
+    linked = http.post(f'/api/live/recordings/{recording}/batch', json={
+        'batch_id': batch_id,
+        'captures': [{'photo_id': photo, 'offset_seconds': 4, 'item_index': 1, 'label': '未核对'}],
+    }, headers=H)
+    assert linked.status_code == 200, linked.json
+    removed = _purge(app)
+    assert recording in {item['id'] for item in removed['removed']}
+    assert not video.exists()
 
 
 def _sample(tmp_path, mode, name='clip', color='red', seconds=0.4):

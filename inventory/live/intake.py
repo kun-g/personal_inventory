@@ -89,6 +89,26 @@ def parse_json(text):
     return json.loads(body[start:])
 
 
+def _compact_output(raw):
+    if isinstance(raw, bytes):
+        raw = raw.decode('utf-8', 'replace')
+    if not isinstance(raw, str):
+        return ''
+    text = ' '.join(raw.split())
+    if len(text) > 160:
+        text = '…' + text[-160:].lstrip()
+    return text
+
+
+def _local_failure(args, stderr, *, reason):
+    tool = Path(str(args[0])).name if args else 'ffmpeg'
+    detail = _compact_output(stderr)
+    message = f'{tool} 失败，录像整理没有完成。' if not detail else f'{tool} 失败：{detail}'
+    if reason == 'whisper':
+        message = '讲解转写失败，可以重试。' if not detail else f'讲解转写失败：{detail}'
+    raise DomainError('invalid', message, details={'reason': reason})
+
+
 def _run(args, timeout=FFMPEG_TIMEOUT):
     try:
         return subprocess.run(args, check=True, capture_output=True, timeout=timeout)
@@ -96,6 +116,8 @@ def _run(args, timeout=FFMPEG_TIMEOUT):
         raise ModelError('local_timeout', retryable=True) from None
     except FileNotFoundError:
         raise DomainError('invalid', '本机没有 ffmpeg，无法整理录像。') from None
+    except subprocess.CalledProcessError as exc:
+        _local_failure(args, exc.stderr, reason='ffmpeg')
 
 
 def probe(video):
@@ -112,6 +134,10 @@ def display_size(info):
     if abs(rotation) % 180 == 90:
         width, height = height, width
     return width, height
+
+
+def has_audio(info):
+    return any(stream.get('codec_type') == 'audio' for stream in info.get('streams', []) if isinstance(stream, dict))
 
 
 def extract_audio(video, out):
@@ -136,7 +162,7 @@ def transcribe(audio, model='mlx-community/whisper-large-v3-turbo'):
     command = whisper_command(audio, output, model=model, prompt=WHISPER_PROMPT)
     proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        proc.communicate(timeout=WHISPER_TIMEOUT)
+        _stdout, stderr = proc.communicate(timeout=WHISPER_TIMEOUT)
     except subprocess.TimeoutExpired:
         _stop_group(proc)
         try:
@@ -145,6 +171,9 @@ def transcribe(audio, model='mlx-community/whisper-large-v3-turbo'):
             pass
         raise ModelError('local_timeout', retryable=True) from None
     if proc.returncode != 0 or not output.is_file():
+        detail = _compact_output(stderr)
+        if detail:
+            _local_failure(command, stderr, reason='whisper')
         raise ModelError('whisper_failed', retryable=True)
     return json.loads(output.read_text(encoding='utf-8'))
 
@@ -290,6 +319,21 @@ def frame_stats(video, info):
     return rows
 
 
+def write_transcript(out, transcript):
+    (out / 'transcript.json').write_text(json.dumps(transcript, ensure_ascii=False, indent=1))
+    (out / 'transcript.txt').write_text(''.join(
+        f"[{fmt(segment['start'])}-{fmt(segment['end'])}] {segment['text']}\n" for segment in transcript['segments']))
+
+
+def narration_intro(lines):
+    """Tell the cutter whether it has speech. A silent video is still cut from the frames."""
+    if not lines:
+        return '这段录像没有音轨，没有讲解。请只根据画面切分。'
+    spoken = '\n'.join(
+        f"{index}. [{fmt(line['start'])}-{fmt(line['end'])}] {line['text']}" for index, line in enumerate(lines))
+    return '讲解转写（Whisper，可能有错字和漏句）：\n' + spoken
+
+
 def extract_to(video, out, *, model='mlx-community/whisper-large-v3-turbo', skip_transcribe=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -297,11 +341,12 @@ def extract_to(video, out, *, model='mlx-community/whisper-large-v3-turbo', skip
     (out / 'probe.json').write_text(json.dumps(info, indent=1))
     transcript = None
     if not skip_transcribe:
-        extract_audio(video, out / 'audio.wav')
-        transcript = transcribe(out / 'audio.wav', model)
-        (out / 'transcript.json').write_text(json.dumps(transcript, ensure_ascii=False, indent=1))
-        (out / 'transcript.txt').write_text(''.join(
-            f"[{fmt(segment['start'])}-{fmt(segment['end'])}] {segment['text']}\n" for segment in transcript['segments']))
+        if has_audio(info):
+            extract_audio(video, out / 'audio.wav')
+            transcript = transcribe(out / 'audio.wav', model)
+        else:
+            transcript = {'text': '', 'segments': []}
+        write_transcript(out, transcript)
     rows = frame_stats(video, info)
     (out / 'frames.json').write_text(json.dumps({'fps': SAMPLE_FPS, 'size': display_size(info), 'frames': rows}))
     return {'probe': info, 'transcript': transcript, 'frames': rows}
@@ -421,8 +466,7 @@ def segment_items(video, out, *, complete, reuse=False):
     duration = frames[-1]['t'] + 1 / stats['fps']
     lines = clean_transcript(transcript)
     sheet_paths = sheets(video, keyframes(frames, duration), out / 'sheets')
-    spoken = '\n'.join(f"{index}. [{fmt(line['start'])}-{fmt(line['end'])}] {line['text']}" for index, line in enumerate(lines))
-    content = [{'type': 'text', 'text': f'视频时长 {fmt(duration)}（{duration:.1f} 秒）。讲解转写（Whisper，可能有错字和漏句）：\n{spoken}\n\n'
+    content = [{'type': 'text', 'text': f'视频时长 {fmt(duration)}（{duration:.1f} 秒）。{narration_intro(lines)}\n\n'
                                         f'下面是关键帧拼图，每格左上角是时间（分:秒），每 {WINDOW:g} 秒取一帧最清晰的画面。'}]
     for path, begin, finish in sheet_paths:
         content.append({'type': 'text', 'text': f'关键帧 {fmt(begin)}–{fmt(finish)}：'})
