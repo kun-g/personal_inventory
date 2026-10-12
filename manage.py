@@ -238,6 +238,11 @@ def main(argv=None):
     mig.add_argument('--data', default=os.environ.get('INVENTORY_DATA', 'data'))
     mig.add_argument('--dry-run', action='store_true', help='只读列出待执行迁移')
     mig.add_argument('--legacy', action='store_true', help='显式补齐版本化之前的旧库，先备份再事务升级')
+    timeline = sub.add_parser('timeline', help='合并请求、领域事件和客户端事件，按本地时间输出')
+    timeline.add_argument('--data', default=os.environ.get('INVENTORY_DATA', 'data'))
+    chosen = timeline.add_mutually_exclusive_group(required=True)
+    chosen.add_argument('--recording', help='只看这一次录像')
+    chosen.add_argument('--since', help='只看这个本地或带时区的时间之后，例如 2026-10-12T16:28:00+08:00')
     args = parser.parse_args(argv)
     if args.command == 'purge-live-recordings':
         from inventory.context import Context
@@ -269,6 +274,12 @@ def main(argv=None):
         print(json.dumps(remove_projects(args.data, dry_run=args.dry_run), ensure_ascii=False, indent=2))
     elif args.command == 'import-obsidian':
         print(json.dumps(import_from_directory(args.data, args.source, apply=args.apply), ensure_ascii=False))
+    elif args.command == 'timeline':
+        from inventory.activity import render_timeline
+        try:
+            print(render_timeline(args.data, recording_id=args.recording, since=args.since), end='')
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     elif args.command == 'backup':
         print(backup(args.data, args.target))
     elif args.command == 'normalize-categories':

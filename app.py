@@ -47,6 +47,8 @@ def require_location(conn, location_id):
 
 def create_app(data_dir=None, password=None, testing=False, *, start_workers=False):
     app = Flask(__name__, static_folder=str(ROOT / 'static'), static_url_path='/static')
+    from web.request_log import install as install_request_log
+    install_request_log(app)
     configure_access(app)
     data = Path(data_dir or os.environ.get('INVENTORY_DATA', ROOT / 'data')).resolve()
     data.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -269,6 +271,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install(app)
     from live_capture import install as install_live_capture
     install_live_capture(app)
+    from web.client_events import install as install_client_events
+    install_client_events(app)
     from batches import install as install_batches
     install_batches(app, validate_item, item_dict, now)
     from live_backfill import install as install_live_backfill

@@ -2,6 +2,7 @@
 import json
 from attributes import accept_extraction, schema_for
 from categories import normalize_model_result
+from inventory.activity import event as activity_event
 from inventory.items.completion import normalize_assessments
 from inventory.items.prompt import attribute_prompt
 from inventory.recognition.prompt import PROMPT, recognition_prompt
@@ -79,16 +80,26 @@ def install(app):
         paths = [app.config['DATA_DIR'] / 'photos' / p for p in json.loads(job['photos'])]
         if any(not path.is_file() for path in paths):
             raise FileNotFoundError()
-        ctx = operation_context()
-        candidate = recognize(paths, ctx=ctx)
-        if isinstance(candidate, dict) and 'attributes' not in candidate and schema_for(str(candidate.get('category') or '')):
-            try:
-                raw = extract_attributes(paths, candidate['category'], ctx=ctx)
-                document = accept_extraction(candidate['category'], raw)
-                if document['capabilities'] or document['parameters']:
-                    candidate = {**candidate, 'attributes': document}
-            except Exception as exc:
-                log_exception(app.logger, '属性抽取失败', exc)
+        item_id = job['item_id'] if 'item_id' in job.keys() else job['id']
+        activity_event(app.config['DATA_DIR'], 'item.recognize.start', item_id=item_id)
+        try:
+            ctx = operation_context()
+            candidate = recognize(paths, ctx=ctx)
+            if isinstance(candidate, dict) and 'attributes' not in candidate and schema_for(str(candidate.get('category') or '')):
+                try:
+                    raw = extract_attributes(paths, candidate['category'], ctx=ctx)
+                    document = accept_extraction(candidate['category'], raw)
+                    if document['capabilities'] or document['parameters']:
+                        candidate = {**candidate, 'attributes': document}
+                except Exception as exc:
+                    log_exception(app.logger, '属性抽取失败', exc)
+            name = candidate.get('name') if isinstance(candidate, dict) else ''
+            activity_event(app.config['DATA_DIR'], 'item.recognize.end', item_id=item_id,
+                           name=name if isinstance(name, str) else '')
+        except Exception as exc:
+            activity_event(app.config['DATA_DIR'], 'item.recognize.fail', item_id=item_id,
+                           error=type(exc).__name__)
+            raise
         return JobResult(values={'candidate': json.dumps(candidate, ensure_ascii=False) if candidate else None})
 
     app.jobs.register(JobKind('recognition', 'model', process,
