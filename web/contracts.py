@@ -17,6 +17,7 @@ from inventory.jobs import schema as jobs
 from inventory.live import schema as live
 from inventory.locations import schema as locations
 from inventory.photos import schema as photos
+from inventory.purchases import schema as purchases
 from inventory.recognition import schema as recognition
 from inventory.showcase import schema as showcase
 from web import schema as web
@@ -168,6 +169,18 @@ OPERATIONS = (
               items.ApplyBookCandidate, EDIT + codes('invalid_isbn')),
     Operation('/api/items/<item_id>/completion', 'GET', 'completion', items.CompletionResult,
               errors=codes('invalid not_found')),
+    Operation('/api/items/<item_id>/purchases', 'GET', 'item_purchases', purchases.PurchaseView,
+              errors=codes('invalid not_found')),
+    Operation('/api/items/<item_id>/purchases', 'POST', 'record_purchase', purchases.PurchaseView,
+              purchases.RecordPurchase, EDIT + codes('id_taken'), (201,)),
+    Operation('/api/items/<item_id>/purchases/<purchase_id>', 'PUT', 'update_purchase', purchases.PurchaseView,
+              purchases.UpdatePurchase, EDIT),
+    Operation('/api/items/<item_id>/purchases/<purchase_id>/revert', 'POST', 'revert_purchase', purchases.PurchaseView,
+              purchases.RevertPurchase, EDIT),
+    Operation('/api/items/<item_id>/purchase-links', 'POST', 'decide_purchase_link', purchases.PurchaseView,
+              purchases.DecideLink, EDIT + codes('already_linked')),
+    Operation('/api/purchase-lines/<line_id>/items', 'GET', 'purchase_line_items', purchases.LinePurchases,
+              errors=codes('not_found')),
     Operation('/api/consumables', 'GET', 'consumables', items.ConsumablesResult,
               errors=codes('invalid'), query=items.ConsumableQuery),
     Operation('/api/consumables/<item_id>/actions', 'POST', 'consumable_action', items.ConsumableActionResult,

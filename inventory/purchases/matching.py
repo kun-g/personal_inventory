@@ -8,6 +8,8 @@ from .normalize import string_map, text
 
 ALIASES = {'color': '颜色', 'colour': '颜色', 'capacity': '容量', 'size': '尺寸',
            'length': '长度', 'version': '版本'}
+EXCLUSION_SERVICE = '服务或权益记录，不作为实物身份候选'
+EXCLUSION_REFUND = '已取消或退款的订单，不作为实际购得的依据'
 SERVICE = re.compile(r'^(?:运费险|退货运费险|PLUS.*年卡.*|.*AppleCare\+.*|购药开方服务|京东.*(?:安装[（(].*|电池保|延保.*|只换不修.*)|'
                      r'.*(?:主治医师|主任医师).*(?:医院|卫生院))$', re.I)
 # Imported "model" fields sometimes contain only a product type or production
@@ -45,6 +47,16 @@ def identity_text(ref):
     return ' '.join(COMPATIBILITY.split(str(value or ''), maxsplit=1)[0]
                     for value in (ref.get('name') or ref.get('raw_title'), ref.get('brand'),
                                   ref.get('model'), ref.get('selected_variant')))
+
+
+def link_block_reason(ref):
+    """Refunds and non-physical orders stay visible but are not purchase links."""
+    source = ref.get('source') or {}
+    if source.get('excluded') or SERVICE.fullmatch(ref.get('name') or ''):
+        return EXCLUSION_SERVICE
+    if re.search(r'已取消|已退款|退款成功|交易关闭', source.get('status') or ''):
+        return EXCLUSION_REFUND
+    return None
 
 
 def accessory_conflict(clues, ref):
@@ -166,14 +178,7 @@ def _candidate(ref, clues):
     anchor = any(r.startswith(('同一平台', '完整型号', '订单商品文字', '名称关键词')) for r in reasons)
     if not anchor:
         return None
-    exclusion = None
-    source = ref['source']
-    if source.get('excluded') or SERVICE.fullmatch(ref.get('name') or ''):
-        exclusion = '服务或权益记录，不作为实物身份候选'
-    elif re.search(r'已取消|已退款|退款成功|交易关闭', source.get('status') or ''):
-        exclusion = '已取消或退款的订单，不作为实际购得的依据'
-    else:
-        exclusion = accessory_conflict(clues, ref)
+    exclusion = link_block_reason(ref) or accessory_conflict(clues, ref)
     blocked = bool(conflicts or exclusion)
     quality = 'conflicting' if blocked else 'strong' if strong and not unknown else 'possible' if score >= 45 else 'weak'
     suggestions = {}
@@ -203,6 +208,7 @@ def _candidate(ref, clues):
             category, basis, _ = suggest_category(ref.get('name') or '', ref.get('model') or '', '')
             if category in category_values() and category != '其他':
                 suggestions['category'] = {'value': category, 'source': {'kind': 'taxonomy_suggestion', 'basis': basis}}
+    source = ref['source']
     return {'reference_id': ref['id'], 'source_order_id': ref['source_order_id'], 'name': ref['name'],
             'platform': source['platform'], 'sku': ref['sku'], 'model': ref['model'], 'brand': ref['brand'],
             'selected_variant': ref['selected_variant'], 'ordered_at': source['ordered_at'], 'shop': source['shop'],

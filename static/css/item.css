@@ -19,7 +19,16 @@
 .item-sheet .item-photo-manager summary{min-height:36px;margin:0}
 .item-sheet .item-photo-manager[open] summary{margin-bottom:16px}
 .item-sheet .form-grid label{min-width:0}
-.item-sheet #completion-panel{padding:16px}
+.item-sheet #purchase-panel,.item-sheet #completion-panel{padding:16px}
+#purchase-panel h3{margin:0 0 8px;font-size:16px}
+.purchase-card{padding:10px 0;border-top:1px solid var(--line)}
+.purchase-card p{margin:2px 0}
+.purchase-unknown{color:var(--muted)}
+.purchase-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.purchase-actions button,.purchase-actions .text-button{width:auto;min-height:36px}
+.purchase-form{display:grid;gap:8px;margin-top:12px}
+.purchase-form label{font-size:13px}
+.purchase-note{color:var(--muted);font-size:12px}
 .item-sheet #completion-panel summary{margin:0}
 .item-sheet #completion-panel[open] summary{margin-bottom:12px}
 @media(max-width:760px){#item-hero .item-hero-picture{height:245px}

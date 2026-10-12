@@ -923,6 +923,8 @@ def test_existing_batch_schema_migrates_with_empty_notes(app, client, location):
         app.db().execute('DROP TABLE live_backfill_jobs')
         app.db().execute('DROP TABLE live_recording_segments')
         app.db().execute('DROP TABLE live_recordings')
+        app.db().execute('DROP TABLE item_purchase_links')
+        app.db().execute('DROP TABLE item_purchases')
         app.db().execute('DROP TABLE purchase_reference_history')
         app.db().execute('DROP TABLE purchase_lines')
         app.db().execute('DROP TABLE purchase_orders')

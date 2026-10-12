@@ -152,12 +152,19 @@ def backup(data, target):
             with closing(sqlite3.connect(snapshot)) as destination:
                 source.backup(destination)
                 schema_version = destination.execute('PRAGMA user_version').fetchone()[0]
+            from inventory.backups import missing_evidence
+            missing = missing_evidence(source, data)
+            if missing:
+                raise ValueError('备份缺少引用的购买证据')
         try:
             with zipfile.ZipFile(target, 'x', zipfile.ZIP_DEFLATED) as archive:
                 archive.write(snapshot, 'inventory.sqlite3')
                 for path in (data / 'photos').glob('*'):
                     if path.is_file() and not path.name.endswith('.tmp'):
                         archive.write(path, 'photos/' + path.name)
+                from inventory.backups import evidence_members
+                for arcname, path in evidence_members(data):
+                    archive.write(path, arcname)
                 archive.writestr('backup.json', json.dumps({'version': 1, 'created_at': now(),
                                                           'schema_version': schema_version}))
             target.chmod(0o600)
@@ -178,12 +185,11 @@ def restore(archive_path, target):
         metadata = json.loads(archive.read('backup.json'))
         if not isinstance(metadata, dict):
             raise ValueError('无效备份元数据')
+        from inventory.backups import member_allowed
         for name in names:
             path = Path(name)
-            if path.is_absolute() or '..' in path.parts:
-                raise ValueError('备份包含非法路径')
-            if name not in ('inventory.sqlite3', 'backup.json') and not (len(path.parts) == 2 and path.parts[0] == 'photos'):
-                raise ValueError('备份包含不支持的文件')
+            if path.is_absolute() or '..' in path.parts or not member_allowed(name):
+                raise ValueError('备份包含非法路径' if path.is_absolute() or '..' in path.parts else '备份包含不支持的文件')
         target.mkdir(parents=True, mode=0o700)
         archive.extractall(target)
     with closing(connect(target / 'inventory.sqlite3', readonly=True)) as conn:
@@ -207,6 +213,10 @@ def restore(archive_path, target):
                     row = conn.execute('SELECT original FROM photo_jobs WHERE id=?', (photo,)).fetchone() if table else None
                     if not row or not (target / 'photos' / row[0]).is_file():
                         raise ValueError('备份缺少引用的照片')
+        from inventory.backups import missing_evidence
+        missing = missing_evidence(conn, target)
+        if missing:
+            raise ValueError('备份缺少引用的购买证据')
     return target
 
 

@@ -57,6 +57,11 @@ BINDINGS = {
     'set_item_attributes': ('set_attributes', {}, set()),
     'revert_change': ('revert_item', {}, {'entity'}),
     'move_stock': ('move_stock', {}, set()),
+    'get_item_purchases': ('item_purchases', {}, set()),
+    'list_purchase_line_items': ('purchase_line_items', {}, set()),
+    'record_item_purchase': ('record_purchase', {}, {'purchase_id'}),
+    'decide_purchase_link': ('decide_purchase_link', {}, set()),
+    'revert_item_purchase': ('revert_purchase', {}, set()),
 }
 # Alternate branches of multi-operation tools are compared as well.
 ALTERNATES = [
@@ -64,6 +69,7 @@ ALTERNATES = [
     ('revert_change', 'revert_location', {'item_id': 'loc_id'}, {'entity'}),
     ('revert_change', 'revert_attributes', {}, {'entity'}),
     ('revert_change', 'revert_candidate_merge', {'item_id': 'merge_id'}, {'entity', 'history_id'}),
+    ('record_item_purchase', 'update_purchase', {}, set()),
 ]
 
 
@@ -140,7 +146,7 @@ def inputs(contract, name):
 
 
 def test_every_tool_is_bound_to_a_canonical_http_contract(catalog):
-    assert len(catalog) == 39
+    assert len(catalog) == 44
     assert catalog.keys() == BINDINGS.keys()
 
 

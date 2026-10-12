@@ -12,6 +12,7 @@ DOMAINS = {'items', 'locations', 'batches', 'showcase', 'audits', 'live', 'purch
 OWNERS = {
     'purchase_orders': 'inventory/purchases/', 'purchase_lines': 'inventory/purchases/',
     'purchase_reference_history': 'inventory/purchases/',
+    'item_purchases': 'inventory/purchases/', 'item_purchase_links': 'inventory/purchases/',
     'photo_jobs': 'photo_processing.py', 'recognition_jobs': 'inventory/recognition/',
     'showcase_jobs': 'inventory/showcase/',
     'projects': 'inventory/migrations/remove_projects.py', 'stock_commitments': 'inventory/migrations/remove_projects.py',
