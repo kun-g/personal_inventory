@@ -20,8 +20,21 @@ _LOCKS = {}
 _GUARD = threading.Lock()
 _PRUNED = {}
 _SECRET = re.compile(
-    r'(cookie|password|authorization)\s*["\']?\s*[:=]|set-cookie|data:image|;base64,|/9j/|iVBOR',
+    r'(cookie|password|authorization|access[_-]?code|token|secret)\s*["\']?\s*[:=]'
+    r'|set-cookie|data:image|;base64,|/9j/|iVBOR',
     re.I)
+_JSON_LINE_BREAKS = str.maketrans({
+    '\u0085': '\\u0085',
+    '\u2028': '\\u2028',
+    '\u2029': '\\u2029',
+})
+_ESCAPED = {
+    chr(code): ('\\x%02x' % code if code < 0x100 else '\\u%04x' % code)
+    for code in (
+        *range(0x20), *range(0x7F, 0xA0),
+        *range(0x2028, 0x202F), *range(0x2066, 0x206A),
+    )
+}
 _UUID = re.compile(
     r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
 _DROP_KEYS = frozenset({
@@ -70,6 +83,23 @@ def contains_secret(text):
     return isinstance(text, str) and _SECRET.search(text) is not None
 
 
+def leaks_secret(text):
+    """True when the text, or the same text with whitespace folded, is a secret."""
+    if contains_secret(text):
+        return True
+    if not isinstance(text, str):
+        return False
+    folded = ' '.join(text.split())
+    return folded != text and contains_secret(folded)
+
+
+def visible_text(value):
+    """Show control and bidi characters as ASCII escapes. Terminals must not execute them."""
+    if not isinstance(value, str):
+        value = '' if value is None else str(value)
+    return ''.join(_ESCAPED.get(char, char) for char in value)
+
+
 def parse_time(value):
     return _parse_time(value)
 
@@ -98,6 +128,7 @@ def append(data_dir, channel, record, *, moment=None):
     payload = dict(record)
     payload.setdefault('time', _iso(moment))
     line = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), default=_reject)
+    line = line.translate(_JSON_LINE_BREAKS)
     if _SECRET.search(line):
         raise ValueError('日志含有不能保留的内容')
     directory = _directory(data_dir)
@@ -125,7 +156,7 @@ def append(data_dir, channel, record, *, moment=None):
 
 def render_timeline(data_dir, *, recording_id=None, since=None):
     """Merge the three logs into local-time lines."""
-    earliest = _parse_time(since) if since else None
+    earliest = _parse_time(since, local=True) if since else None
     if since and earliest is None:
         raise ValueError('起始时间无效')
     rows = []
@@ -155,7 +186,7 @@ def _format(when, record):
         detail = _detail(kind, record)
     if record.get('recording_id'):
         detail = f"{detail} {record['recording_id']}".strip()
-    return f'{stamp}  {label}  {detail}'.rstrip()
+    return visible_text(f'{stamp}  {label}  {detail}'.rstrip())
 
 
 def _detail(kind, record):
@@ -271,7 +302,7 @@ def _iso(moment):
     return _aware(moment).astimezone().isoformat(timespec='milliseconds')
 
 
-def _parse_time(value):
+def _parse_time(value, *, local=False):
     if not isinstance(value, str) or not value or len(value) > 40:
         return None
     try:
@@ -279,6 +310,10 @@ def _parse_time(value):
     except ValueError:
         return None
     if parsed.tzinfo is None:
+        # Client clocks stay UTC when the offset was omitted. --since is typed
+        # as server-local time, matching the timeline help text.
+        if local:
+            return parsed.astimezone()
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
 

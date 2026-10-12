@@ -242,7 +242,7 @@ def main(argv=None):
     timeline.add_argument('--data', default=os.environ.get('INVENTORY_DATA', 'data'))
     chosen = timeline.add_mutually_exclusive_group(required=True)
     chosen.add_argument('--recording', help='只看这一次录像')
-    chosen.add_argument('--since', help='只看这个本地或带时区的时间之后，例如 2026-10-12T16:28:00+08:00')
+    chosen.add_argument('--since', help='只看这个时间之后。不带时区按服务器本地时间，例如 2026-10-12 16:28')
     args = parser.parse_args(argv)
     if args.command == 'purge-live-recordings':
         from inventory.context import Context

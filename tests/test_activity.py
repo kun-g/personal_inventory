@@ -2,7 +2,10 @@
 from datetime import datetime, timedelta, timezone
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import uuid
 
 from PIL import Image
@@ -193,3 +196,104 @@ def test_organize_reports_backfill_stages_without_their_payloads(tmp_path, monke
     assert failed[-1][0:2] == ('transcribe', 'fail')
     assert failed[-1][2] == {'error': 'RuntimeError'}
     assert 'frame.jpg' not in json.dumps(failed)
+
+
+def test_naive_since_uses_the_server_local_time(tmp_path):
+    append(tmp_path, 'events', {
+        'time': '2026-10-12T16:30:00+08:00', 'kind': 'live.recording.start',
+        'recording_id': uid(), 'slice_mode': 'A',
+    }, moment=datetime(2026, 10, 12, 16, 30, tzinfo=TZ))
+    root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env['TZ'] = 'Asia/Shanghai'
+
+    def run(since):
+        return subprocess.run(
+            [sys.executable, 'manage.py', 'timeline', '--data', str(tmp_path), '--since', since],
+            cwd=root, env=env, capture_output=True, text=True, check=False)
+
+    found = run('2026-10-12 16:28')
+    assert found.returncode == 0, found.stderr
+    assert '开始录像' in found.stdout
+    missed = run('2026-10-12 16:31')
+    assert missed.returncode == 0, missed.stderr
+    assert '开始录像' not in missed.stdout
+
+
+def test_one_bad_client_event_does_not_fail_or_rewrite_the_batch(tmp_path):
+    app = create_app(tmp_path / 'data', password='test', testing=True)
+    http = app.test_client()
+    assert http.post('/api/login', json={'password': 'test'}, headers=H).status_code == 200
+    response = http.post('/api/client-events', json={'events': [
+        {'kind': 'page.hidden'},
+        {'kind': 'live.error', 'message': 'cookie\n= cookie-secret-value'},
+        {'kind': 'live.error', 'message': 'access_code=access-secret-value'},
+        {'kind': 'live.error', 'message': 'token=token-secret-value'},
+        {'kind': 'live.capture', 'name': '笔\x1b[2J\u202e尾'},
+        {'kind': 'live.error', 'message': '见\u2028下一行'},
+    ]}, headers=H)
+    assert response.status_code == 200
+    assert response.get_json() == {'accepted': 3, 'dropped': 3}
+    text = logs(app.config['DATA_DIR'])
+    assert text.count('"page.hidden"') == 1
+    assert 'cookie-secret-value' not in text
+    assert 'access-secret-value' not in text
+    assert 'token-secret-value' not in text
+    assert '\x1b' not in text and '\u202e' not in text and '\u2028' not in text
+    assert '\\x1b' in text and '笔' in text and '尾' in text and '下一行' in text
+    timeline = render_timeline(app.config['DATA_DIR'])
+    assert '\x1b' not in timeline and '\u202e' not in timeline and '\u2028' not in timeline
+    assert '\\x1b' in timeline and '下一行' in timeline
+
+
+def test_control_characters_do_not_forge_or_drop_timeline_lines(tmp_path):
+    name = '笔\n2026-10-12 16:31:00.000  /end  ready\u2028hidden\u0085\x1b[2J'
+    append(tmp_path, 'events', {
+        'time': '2026-10-12T16:30:00+08:00', 'kind': 'live.hint',
+        'name': name, 'same_item': True, 'captured': False,
+    }, moment=datetime(2026, 10, 12, 16, 30, tzinfo=TZ))
+    raw = next((tmp_path / 'logs').glob('events-*.jsonl')).read_text(encoding='utf-8')
+    assert raw.count('\n') == 1
+    assert '\u2028' not in raw and '\u2029' not in raw and '\u0085' not in raw
+    assert json.loads(raw)['name'] == name
+    timeline = render_timeline(tmp_path)
+    assert len(timeline.splitlines()) == 1
+    assert '\x1b' not in timeline and '\u2028' not in timeline and '\u0085' not in timeline
+    assert '\\x0a' in timeline and '\\u2028' in timeline and '\\x1b' in timeline
+    assert '笔' in timeline and 'hidden' in timeline
+    assert '帧提示' in timeline
+
+
+def test_domain_events_are_written_only_after_commit(tmp_path):
+    from inventory.commands import Command
+    from inventory.context import Context
+    from inventory.db import connect
+    from inventory.operations import apply
+
+    class Note(Command):
+        kind = 'test.note'
+        required_operation = False
+        receipted = False
+
+        def __init__(self, payload, *, fail=False):
+            super().__init__(payload)
+            self.fail = fail
+
+        def _execute(self, ctx):
+            ctx.record_event('live.hint', name='rollback-marker' if self.fail else 'committed-marker')
+            if self.fail:
+                raise RuntimeError('rollback')
+            return {'ok': True}
+
+    conn = connect(tmp_path / 'inventory.sqlite3')
+    ctx = Context(conn, actor='cli', data_dir=tmp_path)
+    try:
+        apply(ctx, Note({}, fail=True))
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('失败的写入应该回滚')
+    assert 'rollback-marker' not in logs(tmp_path)
+    apply(ctx, Note({}))
+    assert 'committed-marker' in logs(tmp_path)
+    conn.close()

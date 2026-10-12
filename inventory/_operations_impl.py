@@ -7,6 +7,7 @@ Existing receipt kinds and raw-payload hashes remain readable.
 import hashlib
 import json
 
+from inventory.activity import event as activity_event
 from inventory.commands import Command
 from inventory.actors import reason_for_actor
 from inventory.db import immediate
@@ -98,6 +99,7 @@ def apply(ctx, command):
     receipted = command.receipted and operation_id is not None
     digest = 'v2:' + _digest(command._canonical_payload()) if receipted else None
     ctx._pending.clear()
+    ctx._events.clear()
     ctx._operation_id = operation_id
     ctx._audit_reason = None
     try:
@@ -110,7 +112,9 @@ def apply(ctx, command):
                 result = Result(result)
             if receipted:
                 _save_receipt(ctx, operation_id, command, digest, result)
-        # Nothing can wake a worker until both the write and its receipt commit.
+        # The file log follows the same rule as worker wakeups: commit first.
+        for kind, fields in ctx._events:
+            activity_event(ctx.data_dir, kind, **fields)
         for kind in ctx._pending:
             notify = ctx.notifications.get(kind)
             if notify is not None:
@@ -120,5 +124,6 @@ def apply(ctx, command):
         return result
     finally:
         ctx._pending.clear()
+        ctx._events.clear()
         ctx._operation_id = None
         ctx._audit_reason = None

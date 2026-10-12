@@ -3,7 +3,6 @@ import json
 import uuid
 
 from inventory import _operations_impl as operations
-from inventory.activity import event as activity_event
 from inventory.commands import Command
 from inventory.errors import DomainError, NOT_FOUND_MESSAGE
 from inventory.models.errors import public_failure
@@ -195,7 +194,7 @@ class SaveDraft(Command):
             saving = sum(1 for row in rows if row['selected'] and not row['saved'])
             _commit(ctx, batch, rows, operations._reason(ctx, None, default='批量整理后确认入库'),
                     _separate_ids(payload, rows))
-            activity_event(ctx.data_dir, 'batch.commit', batch_id=bid, saved=saving)
+            ctx.record_event('batch.commit', batch_id=bid, saved=saving)
         conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
                      (json.dumps(rows), now(), bid))
         return public(conn, get(conn, bid))
@@ -240,7 +239,7 @@ class CommitCandidates(Command):
             row.update(fields, photos=json.loads(fields['photos']), selected=True)
         saving = sum(1 for row in rows if row['id'] in ids and not row['saved'])
         _commit(ctx, batch, [row for row in rows if row['id'] in ids], reason, _separate_ids(payload, rows))
-        activity_event(ctx.data_dir, 'batch.commit', batch_id=bid, saved=saving)
+        ctx.record_event('batch.commit', batch_id=bid, saved=saving)
         conn.execute('UPDATE batches SET candidates=?,version=version+1,updated_at=? WHERE id=?',
                      (json.dumps(rows), now(), bid))
         return public(conn, get(conn, bid))

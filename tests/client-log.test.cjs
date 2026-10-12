@@ -34,6 +34,48 @@ test('offline events stay capped and flush in order after the network returns', 
  assert.equal(restored.pending().length, 0);
 });
 
+test('online records coalesce into one post', async () => {
+ let posted;
+ const done = new Promise(resolve => { posted = resolve; });
+ const log = createClientLog({
+  delay: 20,
+  online: () => true,
+  post: async body => {
+   posted(body.events.map(event => event.kind));
+   return {accepted: body.events.length, dropped: 0};
+  },
+ });
+ log.record('live.error', {message: 'a'});
+ log.record('live.capture', {name: '笔'});
+ const kinds = await Promise.race([
+  done,
+  new Promise((_, reject) => setTimeout(() => reject(new Error('batch did not flush')), 500)),
+ ]);
+ assert.deepEqual(kinds, ['live.error', 'live.capture']);
+ assert.equal(log.pending().length, 0);
+});
+
+test('a 4xx drops that batch and a 5xx keeps it', async () => {
+ const rejected = createClientLog({
+  delay: 60000,
+  online: () => true,
+  post: async () => { throw Object.assign(new Error('bad'), {status: 400}); },
+ });
+ rejected.record('live.error', {message: 'drop-me'});
+ rejected.record('live.capture', {name: '笔'});
+ assert.equal(await rejected.flush(), 2);
+ assert.equal(rejected.pending().length, 0);
+
+ const kept = createClientLog({
+  delay: 60000,
+  online: () => true,
+  post: async () => { throw Object.assign(new Error('down'), {status: 503}); },
+ });
+ kept.record('live.error', {message: 'later'});
+ assert.equal(await kept.flush(), 0);
+ assert.equal(kept.pending().length, 1);
+});
+
 test('one event clips its text and a failed post keeps the queue', async () => {
  const log = createClientLog({
   online: () => true,

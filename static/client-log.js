@@ -5,8 +5,10 @@ function createClientLog(options) {
  const maxEvents = 40;
  const maxText = 180;
  const maxBatch = 20;
+ const delay = Number.isInteger(options.delay) ? options.delay : 1000;
  const keep = new Set(['live.capture', 'live.finish_click', 'live.next', 'live.switch', 'live.error']);
  let queue = [];
+ let timer = null;
  let tail = Promise.resolve(0);
  const storage = options.storage;
  const post = options.post;
@@ -53,8 +55,13 @@ function createClientLog(options) {
   queue.push(event);
   trim();
   persist();
-  if (online()) void flush();
+  if (online()) schedule();
   return true;
+ }
+ function schedule() {
+  if (delay <= 0) { void flush(); return; }
+  if (timer) return;
+  timer = setTimeout(() => { timer = null; void flush(); }, delay);
  }
  async function send() {
   if (!queue.length || !online()) return 0;
@@ -67,9 +74,19 @@ function createClientLog(options) {
    persist();
    if (queue.length && online()) return taken + await send();
    return taken;
-  } catch { return 0; }
+  } catch (error) {
+   const status = error && error.status;
+   if (status >= 400 && status < 500) {
+    queue = queue.slice(batch.length);
+    persist();
+    if (queue.length && online()) return batch.length + await send();
+    return batch.length;
+   }
+   return 0;
+  }
  }
  function flush() {
+  if (timer) { clearTimeout(timer); timer = null; }
   const run = tail.then(send, send);
   tail = run.then(() => 0, () => 0);
   return run;
@@ -80,7 +97,7 @@ function createClientLog(options) {
   if (root && root.addEventListener) {
    root.addEventListener('visibilitychange', () => {
     record(root.hidden ? 'page.hidden' : 'page.visible', {});
-    if (!root.hidden) void flush();
+    void flush();
    });
   }
   if (net && net.addEventListener) net.addEventListener('online', () => { void flush(); });

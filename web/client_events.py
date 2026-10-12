@@ -5,7 +5,7 @@ import uuid
 
 from flask import jsonify, request
 
-from inventory.activity import append, contains_secret, parse_time
+from inventory.activity import append, contains_secret, leaks_secret, parse_time, visible_text
 from inventory.errors import DomainError
 
 
@@ -37,11 +37,15 @@ def ingest(data_dir, payload, *, now=None):
     moment = now or datetime.now().astimezone()
     accepted = dropped = 0
     for item in events:
-        clean = clean_client_event(item, now=moment)
-        if clean is None:
+        try:
+            clean = clean_client_event(item, now=moment)
+            if clean is None:
+                dropped += 1
+                continue
+            append(data_dir, 'client', clean, moment=moment)
+        except ValueError:
             dropped += 1
             continue
-        append(data_dir, 'client', clean, moment=moment)
         accepted += 1
     return {'accepted': accepted, 'dropped': dropped}
 
@@ -53,7 +57,7 @@ def clean_client_event(item, *, now):
         raw = json.dumps(item, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
         return None
-    if len(raw) > MAX_EVENT_CHARS or contains_secret(raw):
+    if len(raw) > MAX_EVENT_CHARS or contains_secret(raw) or leaks_secret(raw):
         return None
     kind = item.get('kind')
     if kind not in KINDS:
@@ -71,7 +75,11 @@ def clean_client_event(item, *, now):
         value = item.get(key, '')
         if not isinstance(value, str) or not value:
             continue
-        record[key] = ' '.join(value.split())[:limit]
+        if leaks_secret(value):
+            return None
+        record[key] = visible_text(value)[:limit]
+    if contains_secret(json.dumps(record, ensure_ascii=False)):
+        return None
     pending = item.get('pending')
     if type(pending) is int and not isinstance(pending, bool) and 0 <= pending <= 10000:
         record['pending'] = pending
