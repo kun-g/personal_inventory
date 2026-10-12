@@ -11,8 +11,8 @@ from inventory.live.gate import HintGate
 from inventory.live.media import assemble
 from inventory.live.model import HINT_TIMEOUT_SECONDS, configured_live_model
 from inventory.live.recordings import (
-    MAX_SEGMENT_BYTES, AcceptSegment, LinkBatch, PlanFinish, StartRecording, StoreAssembly,
-    load, media_family, sniff_media,
+    MAX_SEGMENT_BYTES, AcceptSegment, LinkBatch, PlanFinish, RetryBackfill, StartRecording,
+    StoreAssembly, load, media_family, sniff_media,
 )
 from inventory.live.service import MAX_HINT_BYTES, describe
 from inventory.operations import apply
@@ -145,8 +145,17 @@ def install(app):
     @app.post('/api/live/recordings/<recording_id>/batch')
     def link_live_recording(recording_id):
         body = json_body()
+        payload = {'batch_id': body.get('batch_id')}
+        if 'captures' in body:
+            payload['captures'] = body['captures']
         return operation_response(apply(
-            operation_context(), LinkBatch({'batch_id': body.get('batch_id')}, target=_recording_id(recording_id))))
+            operation_context(), LinkBatch(payload, target=_recording_id(recording_id))))
+
+    @app.post('/api/live/recordings/<recording_id>/backfill')
+    def retry_live_backfill(recording_id):
+        json_body()
+        return operation_response(apply(
+            operation_context(), RetryBackfill({}, target=_recording_id(recording_id))))
 
 
 def _sequence(value):

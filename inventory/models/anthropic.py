@@ -36,8 +36,7 @@ class AnthropicVisionModel:
             return self._model
         return os.environ.get('INVENTORY_VISION_MODEL', '').strip() or MODEL
 
-    def complete(self, images, prompt, *, max_tokens):
-        paths = images
+    def _credentials(self):
         api_key = os.environ.get('INVENTORY_ANTHROPIC_API_KEY', '').strip()
         if not api_key or api_key.startswith('op://'):
             raise ModelError('not_configured', retryable=False)
@@ -54,25 +53,16 @@ class AnthropicVisionModel:
             allowed = False
         if not allowed:
             raise ModelError('invalid_url', retryable=False)
-        content = [{'type': 'text', 'text': prompt}]
-        image_bytes = 0
-        for path in paths:
-            encoded = base64.b64encode(path.read_bytes()).decode()
-            image_bytes += len(encoded)
-            if image_bytes > MAX_ENCODED_IMAGE_BYTES:
-                raise ModelError('image_limit', retryable=False)
-            content.append({'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': encoded}})
-        payload = {'model': self.name, 'messages': [{'role': 'user', 'content': content}],
-                   'max_tokens': max_tokens, 'temperature': 0.1, 'stream': False}
-        if self._thinking is not None:
-            payload['thinking'] = self._thinking
+        return api_key, base
+
+    def _request(self, payload, api_key, base):
         req = urllib.request.Request(base + '/v1/messages', data=json.dumps(payload).encode(),
             headers={'Content-Type': 'application/json', 'x-api-key': api_key, 'anthropic-version': '2023-06-01'})
         try:
             # Non-streaming responses include the entire generation wait. Preserve
             # the small-request floor; allow 30 tokens/s plus 60s for input work.
             # A caller-supplied timeout (live hints) replaces that budget.
-            timeout = self._timeout if self._timeout is not None else max(240, 60 + max_tokens / 30)
+            timeout = self._timeout if self._timeout is not None else max(240, 60 + payload['max_tokens'] / 30)
             with _open(req, timeout=timeout) as response:
                 message = json.load(response)
         except HTTPError as exc:
@@ -99,3 +89,40 @@ class AnthropicVisionModel:
         except (KeyError, TypeError, ValueError):
             raise ModelError('empty_response') from None
         return result
+
+    def complete(self, images, prompt, *, max_tokens):
+        paths = images
+        api_key, base = self._credentials()
+        content = [{'type': 'text', 'text': prompt}]
+        image_bytes = 0
+        for path in paths:
+            encoded = base64.b64encode(path.read_bytes()).decode()
+            image_bytes += len(encoded)
+            if image_bytes > MAX_ENCODED_IMAGE_BYTES:
+                raise ModelError('image_limit', retryable=False)
+            content.append({'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': encoded}})
+        payload = {'model': self.name, 'messages': [{'role': 'user', 'content': content}],
+                   'max_tokens': max_tokens, 'temperature': 0.1, 'stream': False}
+        if self._thinking is not None:
+            payload['thinking'] = self._thinking
+        return self._request(payload, api_key, base)
+
+    def complete_content(self, blocks, *, system='', max_tokens=4000):
+        """One Messages call whose content blocks are already text and images."""
+        api_key, base = self._credentials()
+        if not isinstance(blocks, list) or not blocks:
+            raise ModelError('invalid_output', retryable=False)
+        image_bytes = 0
+        for block in blocks:
+            source = block.get('source') if isinstance(block, dict) else None
+            if isinstance(source, dict) and source.get('type') == 'base64':
+                image_bytes += len(source.get('data') or '')
+                if image_bytes > MAX_ENCODED_IMAGE_BYTES:
+                    raise ModelError('image_limit', retryable=False)
+        payload = {'model': self.name, 'messages': [{'role': 'user', 'content': blocks}],
+                   'max_tokens': max_tokens, 'temperature': 0.1, 'stream': False}
+        if system:
+            payload['system'] = system
+        if self._thinking is not None:
+            payload['thinking'] = self._thinking
+        return self._request(payload, api_key, base)

@@ -32,13 +32,29 @@ class FinishLiveRecording(WireModel):
     incomplete: bool = Field(default=False, description='有片段超过单次上传上限，已留在拍摄设备上。服务端不拼接，并标成拼接失败。')
 
 
+class LiveCaptureStamp(WireModel):
+    photo_id: str
+    offset_seconds: float
+    item_index: int
+    label: str = ''
+
+
 class LinkLiveRecording(WireModel):
     batch_id: str
+    captures: list[LiveCaptureStamp] = Field(default_factory=list)
 
 
 class LiveSegmentUpload(WireModel):
     sequence: str
     segment: str = Field(json_schema_extra={'format': 'binary'})
+
+
+class LiveBackfill(WireModel):
+    status: Literal['', 'queued', 'running', 'retrying', 'ready', 'failed']
+    status_label: str
+    found: int
+    batch_ids: list[str]
+    error: str = ''
 
 
 class LiveRecording(WireModel):
@@ -55,6 +71,7 @@ class LiveRecording(WireModel):
     batch_id: str | None = None
     video_ready: bool
     error: str = ''
+    backfill: LiveBackfill
 
 
 class LiveHint(WireModel):

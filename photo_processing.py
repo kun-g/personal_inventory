@@ -9,6 +9,25 @@ from inventory.errors import DomainError, NOT_FOUND_MESSAGE
 from inventory.jobs import JobKind, JobResult, job_ref
 
 
+def save_original(folder, conn, raw, *, origin='user'):
+    """Store content-addressed original bytes and a preview job. The caller holds no open write of its own."""
+    if not isinstance(raw, (bytes, bytearray)) or not raw.startswith(b'\xff\xd8\xff'):
+        raise DomainError('invalid', '整理截图需要 JPEG')
+    if len(raw) > 20 * 1024 * 1024:
+        raise DomainError('payload_too_large', '单张照片需小于 20 MB')
+    digest = hashlib.sha256(raw).hexdigest()
+    original, photo_id = digest + '.jpg', digest + '.preview.jpg'
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / original
+    if not target.exists():
+        temp = folder / (secrets.token_hex(16) + '.tmp')
+        temp.write_bytes(raw)
+        temp.replace(target)
+    conn.execute('INSERT OR IGNORE INTO photo_jobs(id,original,status,origin) VALUES(?,?,?,?)',
+                 (photo_id, original, 'ready' if (folder / photo_id).is_file() else 'queued', origin))
+    return photo_id
+
+
 def render_preview(raw):
     with Image.open(io.BytesIO(raw)) as photo:
         if photo.format not in ('JPEG', 'MPO', 'PNG', 'WEBP', 'HEIF'):

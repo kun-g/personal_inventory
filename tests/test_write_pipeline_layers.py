@@ -25,6 +25,7 @@ OWNERS = {
     'item_showcases': 'inventory/showcase/', 'showcase_candidates': 'inventory/showcase/',
     'location_audits': 'inventory/audits/', 'location_audit_lines': 'inventory/audits/',
     'live_recordings': 'inventory/live/', 'live_recording_segments': 'inventory/live/',
+    'live_backfill_jobs': 'inventory/live/', 'live_captures': 'inventory/live/',
     'history': 'inventory/_operations_impl.py', 'location_history': 'inventory/_operations_impl.py',
     'showcase_history': 'inventory/_operations_impl.py', 'operations': 'inventory/_operations_impl.py',
 }
@@ -34,7 +35,7 @@ WRITE = re.compile(r'\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|'
                    r'UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s*('
                    + IDENT + r'(?:\s*\.\s*' + IDENT + r')?)', re.I)
 DYNAMIC_ALLOW = re.compile(r'# inventory-sql: allow-dynamic ([\w,]+) -- (.+)')
-JOB_TABLES = {'photo_jobs', 'recognition_jobs', 'showcase_jobs', 'batches', 'batch_feedback'}
+JOB_TABLES = {'photo_jobs', 'recognition_jobs', 'showcase_jobs', 'batches', 'batch_feedback', 'live_backfill_jobs'}
 
 
 def production_files():

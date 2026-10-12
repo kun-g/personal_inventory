@@ -31,6 +31,8 @@ def legacy(app, client, location):
     with sqlite3.connect(path / 'inventory.sqlite3') as conn:
         conn.executescript('''
             PRAGMA user_version=0;
+            DROP TABLE IF EXISTS live_captures;
+            DROP TABLE IF EXISTS live_backfill_jobs;
             DROP TABLE IF EXISTS live_recording_segments;
             DROP TABLE IF EXISTS live_recordings;
             CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT);

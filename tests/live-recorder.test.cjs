@@ -168,3 +168,20 @@ test('an offline reopen keeps every unfinished session until each one uploads an
  assert.deepEqual([...indexedDB.stores.segments.keys()], []);
  assert.deepEqual([...indexedDB.stores.meta.keys()].filter(key => String(key).startsWith('session:')), []);
 });
+
+test('backfill status and capture alignment stay explicit', () => {
+ assert.equal(recorder.backfillStatus({status: 'queued'}), '录像整理排队中');
+ assert.equal(recorder.backfillStatus({status: 'retrying'}), '录像整理排队中');
+ assert.equal(recorder.backfillStatus({status: 'running'}), '录像整理处理中');
+ assert.equal(recorder.backfillStatus({status: 'ready', found: 2}), '录像整理完成，补出 2 件');
+ assert.equal(recorder.backfillStatus({status: 'failed', error: '超时'}), '录像整理失败：超时');
+ assert.equal(recorder.backfillStatus({}), '');
+ assert.equal(recorder.captureOffset('not-a-date', 0), null);
+ assert.equal(recorder.captureOffset('2026-10-12T00:00:00.000Z', Date.parse('2026-10-12T00:00:01.234Z')), 1.23);
+ assert.equal(recorder.captureOffset('2026-10-12T00:00:01.000Z', Date.parse('2026-10-12T00:00:00.000Z')), 0);
+ assert.deepEqual(recorder.captureRecords([
+  {id: 'a.jpg', liveOffset: 1.2, liveItem: 2, liveLabel: '杯子'},
+  {liveOffset: 0, liveLabel: '没有编号'},
+  {id: 'b.jpg', liveLabel: '没有时间'},
+ ]), [{photo_id: 'a.jpg', offset_seconds: 1.2, item_index: 2, label: '杯子'}]);
+});

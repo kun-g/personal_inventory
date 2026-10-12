@@ -161,6 +161,16 @@ def test_purge_deletes_only_after_review_plus_retention(client, tmp_path):
     _purge(app)
     assert video.is_file()
     with app.app_context():
+        blocked = app.db().execute('SELECT reviewed_at FROM live_recordings WHERE id=?', (recording,)).fetchone()
+    assert blocked['reviewed_at'] is None
+    with app.app_context():
+        app.db().execute(
+            '''UPDATE live_backfill_jobs SET status='ready', progress=4, result=? WHERE id=?''',
+            ('{"batch_ids":[]}', recording))
+        app.db().commit()
+    _purge(app)
+    assert video.is_file()
+    with app.app_context():
         row = app.db().execute('SELECT reviewed_at, purge_after FROM live_recordings WHERE id=?', (recording,)).fetchone()
     assert row['reviewed_at'] == recent
     assert datetime.fromisoformat(row['purge_after']) - datetime.fromisoformat(recent) == timedelta(days=RETENTION_DAYS)
@@ -447,6 +457,11 @@ def _due_recording(app, http, tmp_path):
             (batch_id, '[]', 'loc', 'ready', '[{"id":"c","saved":true}]', reviewed, reviewed))
         app.db().commit()
     assert http.post(f'/api/live/recordings/{recording}/batch', json={'batch_id': batch_id}, headers=H).status_code == 200
+    with app.app_context():
+        app.db().execute(
+            '''UPDATE live_backfill_jobs SET status='ready', progress=4, result=? WHERE id=?''',
+            ('{"batch_ids":[]}', recording))
+        app.db().commit()
     return recording
 
 
