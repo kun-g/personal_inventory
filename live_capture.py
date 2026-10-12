@@ -1,20 +1,21 @@
 """HTTP adapter for one-frame live hints and chunked live recordings."""
+from contextlib import contextmanager
 import hashlib
 import threading
 import time
 import uuid
 from pathlib import Path
 
-from flask import jsonify, request, session
+from flask import jsonify, request
 
 from inventory.activity import event as activity_event
 from inventory.errors import DomainError
-from inventory.live.gate import HintGate
+from inventory.live.gate import HintGate, client_rate_key
 from inventory.live.media import assemble
 from inventory.live.model import HINT_TIMEOUT_SECONDS, configured_live_model
 from inventory.live.recordings import (
-    MAX_SEGMENT_BYTES, AcceptSegment, LinkBatch, PlanFinish, RetryBackfill, StartRecording,
-    StoreAssembly, load, media_family, sniff_media,
+    MAX_SEGMENT_BYTES, RECORDING_MISSING, AcceptSegment, LinkBatch, PlanFinish, RetryBackfill,
+    StartRecording, StoreAssembly, load, media_family, sniff_media,
 )
 from inventory.live.service import MAX_HINT_BYTES, describe
 from inventory.operations import apply
@@ -26,9 +27,22 @@ _SEGMENT_LOCKS = {}
 _SEGMENT_GUARD = threading.Lock()
 
 
+@contextmanager
 def _segment_lock(recording_id):
+    """One lock per in-flight recording. Idle locks leave the table."""
     with _SEGMENT_GUARD:
-        return _SEGMENT_LOCKS.setdefault(recording_id, threading.Lock())
+        lock, count = _SEGMENT_LOCKS.get(recording_id, (threading.Lock(), 0))
+        _SEGMENT_LOCKS[recording_id] = (lock, count + 1)
+    try:
+        with lock:
+            yield
+    finally:
+        with _SEGMENT_GUARD:
+            lock, count = _SEGMENT_LOCKS[recording_id]
+            if count == 1:
+                del _SEGMENT_LOCKS[recording_id]
+            else:
+                _SEGMENT_LOCKS[recording_id] = (lock, count - 1)
 
 
 def _recording_id(value):
@@ -43,16 +57,9 @@ def install(app):
     app.live_model = configured_live_model()
     app.live_timeout = HINT_TIMEOUT_SECONDS
 
-    def session_key():
-        key = session.get('live_session')
-        if not isinstance(key, str) or len(key) < 8:
-            key = uuid.uuid4().hex
-            session['live_session'] = key
-        return key
-
     @app.post('/api/live/hints')
     def live_hint():
-        key = session_key()
+        key = client_rate_key(request.remote_addr, request.headers)
         generation = app.live_gate.acquire(key)
         try:
             upload = request.files.get('frame')
@@ -96,6 +103,8 @@ def install(app):
         path = _segment_path(app.config['DATA_DIR'], stored_name)
         created = False
         with _segment_lock(recording_id):
+            if app.db().execute('SELECT 1 FROM live_recordings WHERE id=?', (recording_id,)).fetchone() is None:
+                raise DomainError('not_found', RECORDING_MISSING)
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if path.is_file():
                 if hashlib.sha256(path.read_bytes()).hexdigest() != digest:

@@ -553,6 +553,92 @@ def test_late_unreviewed_batch_clears_a_started_retention_clock(client, tmp_path
     assert row['reviewed_at'] is None and row['purge_after'] is None
 
 
+def test_missing_recording_is_rejected_before_a_segment_file_is_written(client):
+    import live_capture
+    app, http = client
+    missing = uid()
+    response = _upload(http, missing, 1, b'\x1a\x45\xdf\xa3' + b'a' * 16)
+    assert response.status_code == 404
+    assert response.json['error'] == '录像不存在'
+    assert not (app.config['DATA_DIR'] / 'live-recordings' / missing).exists()
+    assert missing not in live_capture._SEGMENT_LOCKS
+    recording = _start(http, 'A')
+    assert _upload(http, recording, 1, b'\x1a\x45\xdf\xa3' + b'b' * 16).status_code == 200
+    assert recording not in live_capture._SEGMENT_LOCKS
+
+
+def test_resumed_abandoned_recording_clears_its_deadline(client):
+    app, http = client
+    recording = _start(http, 'A')
+    assert _upload(http, recording, 1, b'\x1a\x45\xdf\xa3' + b'a' * 16).status_code == 200
+    old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    with app.app_context():
+        app.db().execute(
+            'UPDATE live_recordings SET created_at=?, updated_at=? WHERE id=?', (old, old, recording))
+        app.db().execute(
+            'UPDATE live_recording_segments SET received_at=? WHERE recording_id=?', (old, recording))
+        app.db().commit()
+    assert recording not in {item['id'] for item in _plan(app)['removed']}
+    with app.app_context():
+        abandoned = app.db().execute(
+            'SELECT status, purge_after FROM live_recordings WHERE id=?', (recording,)).fetchone()
+    assert abandoned['status'] == 'abandoned' and abandoned['purge_after']
+    old_deadline = abandoned['purge_after']
+    assert _upload(http, recording, 2, b'bbbb' + b'c' * 16).status_code == 200
+    with app.app_context():
+        resumed = app.db().execute(
+            'SELECT status, reviewed_at, purge_after FROM live_recordings WHERE id=?', (recording,)).fetchone()
+    assert resumed['status'] == 'recording'
+    assert resumed['reviewed_at'] is None and resumed['purge_after'] is None
+    reviewed = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    batch_id = uid()
+    with app.app_context():
+        app.db().execute(
+            '''INSERT INTO batches(id,photos,location_id,status,candidates,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?)''',
+            (batch_id, '[]', 'loc', 'ready', '[{"id":"c","saved":true}]', reviewed, reviewed))
+        app.db().execute(
+            '''UPDATE live_recordings
+               SET status='ready', video_relpath=?, batch_id=?, ended_at=?
+               WHERE id=?''',
+            (f'{recording}/video.webm', batch_id, reviewed, recording))
+        app.db().commit()
+    row, removed = None, None
+    with app.app_context():
+        from inventory.context import Context
+        from inventory.live.recordings import PurgeRecordings
+        from inventory.operations import apply
+        conn = app.db()
+        result = apply(Context(conn, actor='cli', data_dir=app.config['DATA_DIR']), PurgeRecordings({}))
+        row = conn.execute(
+            'SELECT reviewed_at, purge_after FROM live_recordings WHERE id=?', (recording,)).fetchone()
+        removed = result.value['removed']
+    assert recording not in {item['id'] for item in removed}
+    assert row['reviewed_at'] == reviewed
+    assert row['purge_after'] != old_deadline
+    assert datetime.fromisoformat(row['purge_after']) - datetime.fromisoformat(reviewed) == timedelta(days=RETENTION_DAYS)
+
+
+def test_purge_retry_after_deleted_files_clears_the_video_pointer(client, tmp_path):
+    app, http = client
+    recording = _due_recording(app, http, tmp_path)
+    video = app.config['DATA_DIR'] / 'live-recordings' / recording / 'video.webm'
+    planned = _plan(app)
+    assert recording in {item['id'] for item in planned['removed']}
+    discard_files(app.config['DATA_DIR'], planned['removed'])
+    assert not video.exists()
+    with app.app_context():
+        pending = app.db().execute(
+            'SELECT status, video_relpath FROM live_recordings WHERE id=?', (recording,)).fetchone()
+    assert pending['status'] == 'ready' and pending['video_relpath']
+    removed = _purge(app)
+    assert recording in {item['id'] for item in removed['removed']}
+    with app.app_context():
+        done = app.db().execute(
+            'SELECT status, video_relpath FROM live_recordings WHERE id=?', (recording,)).fetchone()
+    assert done['status'] == 'deleted' and done['video_relpath'] is None
+
+
 def test_abandoned_recording_keeps_its_clock_after_a_late_open_batch(client, tmp_path):
     app, http = client
     recording = _due_recording(app, http, tmp_path)

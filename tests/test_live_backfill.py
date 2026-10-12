@@ -468,6 +468,13 @@ def test_video_without_audio_skips_transcription_and_still_cuts_from_frames(tmp_
     spoken = intake.narration_intro([{'start': 1, 'end': 2, 'text': '杯子'}])
     assert '杯子' in spoken
     assert '没有音轨' not in spoken
+    filtered = {'text': 'hmm', 'segments': [
+        {'start': 0, 'end': 0.4, 'text': 'hmm', 'no_speech_prob': 0.9}]}
+    assert intake.clean_transcript(filtered) == []
+    quiet = intake.transcript_intro(filtered)
+    assert '没有可用讲解' in quiet
+    assert '没有音轨' not in quiet
+    assert '没有音轨' in intake.transcript_intro({'text': '', 'segments': []})
 
 
 def test_ffmpeg_and_whisper_failures_name_the_local_step(tmp_path, monkeypatch):
@@ -777,3 +784,351 @@ def test_empty_ready_batches_start_retention_after_http_delete(tmp_path):
     assert due['reviewed_at'] == old
     assert datetime.fromisoformat(due['purge_after']) - datetime.fromisoformat(old) == timedelta(days=30)
     assert recording in {item['id'] for item in due_removed}
+
+
+def test_retention_compares_review_times_not_their_text(tmp_path):
+    app, _http = _client(tmp_path)
+    recording, early_id, late_id = uid(), uid(), uid()
+    # 09:00+08 is 01:00Z, earlier than 02:00Z, but the text sorts the other way.
+    early_text, late_text = '2026-10-12T09:00:00+08:00', '2026-10-12T02:00:00+00:00'
+    with app.app_context():
+        conn = app.db()
+        _batch(conn, early_id, early_text)
+        _batch(conn, late_id, late_text)
+        _recording(conn, recording, early_id, stamp=early_text)
+        conn.execute(
+            '''INSERT INTO live_recording_batches(recording_id, batch_id, linked_at)
+               VALUES(?,?,?)''',
+            (recording, late_id, late_text))
+        conn.commit()
+    row, _removed = _reviewed_row(app, recording)
+    assert row['reviewed_at'] == late_text
+
+
+def test_unsaved_candidates_revoke_a_clock_started_by_an_empty_batch(tmp_path):
+    app, _http = _client(tmp_path)
+    recording, live_id = uid(), uid()
+    stamp = (datetime.now(timezone.utc) - timedelta(days=1)).replace(microsecond=0).isoformat()
+    with app.app_context():
+        conn = app.db()
+        _batch(conn, live_id, stamp)
+        conn.execute("UPDATE batches SET candidates='[]' WHERE id=?", (live_id,))
+        _recording(conn, recording, live_id, stamp=stamp)
+        conn.commit()
+    started, removed = _reviewed_row(app, recording)
+    assert started['purge_after']
+    assert recording not in {item['id'] for item in removed}
+    with app.app_context():
+        app.db().execute(
+            'UPDATE batches SET candidates=? WHERE id=?',
+            ('[{"id":"c","saved":false}]', live_id))
+        app.db().commit()
+    cleared, cleared_removed = _reviewed_row(app, recording)
+    assert cleared['reviewed_at'] is None and cleared['purge_after'] is None
+    assert recording not in {item['id'] for item in cleared_removed}
+
+
+def test_batch_linked_after_backfill_is_realigned(tmp_path):
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    app.config['BACKFILL_ANALYZE'] = lambda _app, _job: _analyzed()
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    supplement_id = view['backfill']['batch_ids'][0]
+    assert '绿色盆栽' in {row['name'] for row in http.get(f'/api/batches/{supplement_id}', headers=H).json['candidates']}
+    extra = _upload(http, 'orange', 'orange.jpg')
+    created = http.post('/api/batches', json={
+        'id': uid(), 'photos': [extra], 'location_id': UNLOCATED,
+    }, headers=H)
+    assert created.status_code == 201, created.json
+    manual = http.post(f"/api/batches/{created.json['id']}/manual", headers=H)
+    assert manual.status_code == 200, manual.json
+    linked = http.post(f'/api/live/recordings/{recording}/batch', json={
+        'batch_id': manual.json['id'],
+        'captures': [{'photo_id': extra, 'offset_seconds': 20, 'item_index': 4, 'label': '绿色盆栽'}],
+    }, headers=H)
+    assert linked.status_code == 200, linked.json
+    assert linked.json['backfill']['status'] == 'queued'
+    assert app.jobs.run_one('backfill') is True
+    names = {row['name'] for row in http.get(f'/api/batches/{supplement_id}', headers=H).json['candidates']}
+    assert '绿色盆栽' not in names
+    assert {'蓝色胶带', '白色充电器'} <= names
+
+
+def test_reference_frame_does_not_fail_the_supplement_batch(tmp_path):
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    plant = jpeg('yellow')
+    uploaded = http.post(
+        '/api/showcase/photos/reference',
+        data={'photo': (io.BytesIO(plant), 'ref.jpg')}, headers=H)
+    assert uploaded.status_code == 200, uploaded.json
+    app.config['BACKFILL_ANALYZE'] = lambda _app, _job: _analyzed()
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    assert view['backfill']['status'] == 'ready'
+    names = {row['name'] for row in http.get(
+        f"/api/batches/{view['backfill']['batch_ids'][0]}", headers=H).json['candidates']}
+    assert '绿色盆栽' not in names
+    assert {'蓝色胶带', '白色充电器'} <= names
+
+
+def test_backfill_progress_is_written_at_each_stage(tmp_path):
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    seen = []
+
+    def analyze(_app, job):
+        from live_backfill import record_stage
+        for stage in ('transcribe', 'segment', 'classify'):
+            record_stage(app, job, stage, 'end')
+            with app.app_context():
+                seen.append(app.db().execute(
+                    'SELECT progress FROM live_backfill_jobs WHERE id=?', (recording,)).fetchone()['progress'])
+        return _analyzed()
+
+    app.config['BACKFILL_ANALYZE'] = analyze
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    assert seen == [1, 2, 3]
+    job = http.get(f'/api/jobs/backfill/{recording}', headers=H).json
+    assert job['progress'] == {'completed': 4, 'total': 4}
+
+
+def test_reclaimed_backfill_lease_drops_the_late_result(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    entered, release = threading.Event(), threading.Event()
+    calls = {'n': 0}
+
+    def analyze(_app, _job):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            entered.set()
+            assert release.wait(5)
+            return {'segments': [], 'candidates': []}
+        return _analyzed()
+
+    app.config['BACKFILL_ANALYZE'] = analyze
+    _link(http, recording, batch, photos)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(app.jobs.run_one, 'backfill')
+        assert entered.wait(5)
+        with app.app_context():
+            app.db().execute('UPDATE live_backfill_jobs SET started_at=0 WHERE id=?', (recording,))
+            app.db().commit()
+        assert pool.submit(app.jobs.run_one, 'backfill').result(timeout=5) is True
+        release.set()
+        assert first.result(timeout=5) is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    assert view['backfill']['status'] == 'ready'
+    assert view['backfill']['found'] == 3
+    job = http.get(f'/api/jobs/backfill/{recording}', headers=H).json
+    assert job['attempts'] == 2
+
+
+def _review_ids(http):
+    rows = http.get('/api/batches', headers=H).json
+    return {
+        row['id'] for row in rows
+        if row['status'] != 'ready' or any(not candidate['saved'] for candidate in row['candidates'])
+    }
+
+
+def _requeue(http, recording, batch_id):
+    again = http.post(
+        f'/api/live/recordings/{recording}/batch', json={'batch_id': batch_id}, headers=H)
+    assert again.status_code == 200, again.json
+    assert again.json['backfill']['status'] == 'queued'
+    return again.json
+
+
+def test_realigned_backfill_withdraws_an_untouched_supplement(tmp_path):
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    calls = {'n': 0}
+
+    def analyze(_app, _job):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            return _analyzed()
+        return {'segments': [], 'candidates': []}
+
+    app.config['BACKFILL_ANALYZE'] = analyze
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    supplement_id = view['backfill']['batch_ids'][0]
+    assert supplement_id in _review_ids(http)
+    _requeue(http, recording, batch['id'])
+    assert app.jobs.run_one('backfill') is True
+    done = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    assert done['backfill']['batch_ids'] == []
+    assert supplement_id not in _review_ids(http)
+    assert http.get(f'/api/batches/{supplement_id}', headers=H).status_code == 404
+
+
+def test_renamed_supplement_candidate_survives_realignment(tmp_path):
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    app.config['BACKFILL_ANALYZE'] = lambda _app, _job: _analyzed()
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    supplement_id = view['backfill']['batch_ids'][0]
+    supplement = http.get(f'/api/batches/{supplement_id}', headers=H).json
+    renamed = dict(supplement['candidates'][0])
+    original = renamed['name']
+    renamed['name'] = '用户改过的名称'
+    saved = http.put(f'/api/batches/{supplement_id}', headers=H, json={
+        'version': supplement['version'], 'candidates': [renamed, *supplement['candidates'][1:]],
+    })
+    assert saved.status_code == 200, saved.json
+    _requeue(http, recording, batch['id'])
+    assert app.jobs.run_one('backfill') is True
+    again = http.get(f'/api/batches/{supplement_id}', headers=H).json
+    names = [row['name'] for row in again['candidates']]
+    assert '用户改过的名称' in names
+    assert original not in names
+    assert supplement_id in _review_ids(http)
+
+
+def test_saved_supplement_is_kept_and_annotated(tmp_path):
+    from inventory.batches.service import KEPT_SEED_NOTE
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    calls = {'n': 0}
+
+    def analyze(_app, _job):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            return _analyzed()
+        return {'segments': [], 'candidates': []}
+
+    app.config['BACKFILL_ANALYZE'] = analyze
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    supplement_id = view['backfill']['batch_ids'][0]
+    with app.app_context():
+        row = app.db().execute('SELECT candidates FROM batches WHERE id=?', (supplement_id,)).fetchone()
+        candidates = json.loads(row['candidates'])
+        candidates[0]['saved'] = True
+        app.db().execute(
+            'UPDATE batches SET candidates=? WHERE id=?',
+            (json.dumps(candidates, ensure_ascii=False), supplement_id))
+        app.db().commit()
+    _requeue(http, recording, batch['id'])
+    assert app.jobs.run_one('backfill') is True
+    kept = http.get(f'/api/batches/{supplement_id}', headers=H)
+    assert kept.status_code == 200, kept.json
+    assert KEPT_SEED_NOTE in kept.json['note']
+    assert supplement_id in _review_ids(http)
+    assert any(row['saved'] for row in kept.json['candidates'])
+    assert supplement_id in http.get(f'/api/live/recordings/{recording}', headers=H).json['backfill']['batch_ids']
+
+
+def _subset(*names):
+    analyzed = _analyzed()
+    analyzed['segments'] = [row for row in analyzed['segments'] if row['label'] in names]
+    analyzed['candidates'] = [row for row in analyzed['candidates'] if row['name'] in names]
+    return analyzed
+
+
+def test_lost_backfill_lease_does_not_freeze_an_untouched_supplement(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from inventory.live.recordings import RETENTION_DAYS
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    calls = {'n': 0}
+
+    def analyze(_app, _job):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            return _analyzed()
+        if calls['n'] == 2:
+            return _subset('红色杯子', '蓝色胶带', '白色充电器')
+        return _subset('蓝色胶带')
+
+    entered, release = threading.Event(), threading.Event()
+    gate = {'arm': False, 'held': False}
+
+    def after_publish():
+        if not gate['arm'] or gate['held']:
+            return
+        gate['held'] = True
+        entered.set()
+        assert release.wait(5)
+
+    app.config['BACKFILL_ANALYZE'] = analyze
+    app.config['BACKFILL_AFTER_PUBLISH'] = after_publish
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    supplement_id = view['backfill']['batch_ids'][0]
+    with app.app_context():
+        conn = app.db()
+        source = conn.execute('SELECT * FROM batches WHERE id=?', (supplement_id,)).fetchone()
+        clone_id = uid()
+        columns = list(source.keys())
+        conn.execute(
+            f"INSERT INTO batches({','.join(columns)}) VALUES({','.join('?' * len(columns))})",
+            [clone_id if column == 'id' else source[column] for column in columns])
+        fingerprint = conn.execute(
+            'SELECT fingerprint FROM batch_seed_fingerprints WHERE batch_id=?',
+            (supplement_id,)).fetchone()['fingerprint']
+        conn.execute(
+            'INSERT INTO batch_seed_fingerprints(batch_id, fingerprint) VALUES(?,?)',
+            (clone_id, fingerprint))
+        payload = json.loads(conn.execute(
+            'SELECT result FROM live_backfill_jobs WHERE id=?', (recording,)).fetchone()['result'])
+        payload['batch_ids'] = [*payload['batch_ids'], clone_id]
+        conn.execute(
+            'UPDATE live_backfill_jobs SET result=? WHERE id=?',
+            (json.dumps(payload, ensure_ascii=False), recording))
+        conn.commit()
+    _requeue(http, recording, batch['id'])
+    gate['arm'] = True
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(app.jobs.run_one, 'backfill')
+        assert entered.wait(5)
+        with app.app_context():
+            app.db().execute(
+                'UPDATE live_backfill_jobs SET started_at=0 WHERE id=?', (recording,))
+            app.db().commit()
+        assert pool.submit(app.jobs.run_one, 'backfill').result(timeout=5) is True
+        release.set()
+        assert first.result(timeout=5) is True
+    done = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    assert done['backfill']['status'] == 'ready'
+    assert done['backfill']['batch_ids'] == [supplement_id]
+    assert clone_id not in done['backfill']['batch_ids']
+    names = {row['name'] for row in http.get(f'/api/batches/{supplement_id}', headers=H).json['candidates']}
+    assert names == {'蓝色胶带'}
+    assert http.get(f'/api/batches/{clone_id}', headers=H).status_code == 404
+    stamp = (datetime.now(timezone.utc) - timedelta(days=1)).replace(microsecond=0).isoformat()
+
+    def save(batch_id):
+        with app.app_context():
+            row = app.db().execute('SELECT candidates FROM batches WHERE id=?', (batch_id,)).fetchone()
+            candidates = json.loads(row['candidates'] or '[]')
+            for candidate in candidates:
+                candidate['saved'] = True
+            app.db().execute(
+                'UPDATE batches SET candidates=?, status=?, updated_at=? WHERE id=?',
+                (json.dumps(candidates, ensure_ascii=False), 'ready', stamp, batch_id))
+            app.db().commit()
+
+    save(batch['id'])
+    waiting, removed = _reviewed_row(app, recording)
+    assert waiting['purge_after'] is None and removed == []
+    save(supplement_id)
+    reviewed, removed = _reviewed_row(app, recording)
+    assert removed == []
+    assert reviewed['reviewed_at'] == stamp
+    assert datetime.fromisoformat(reviewed['purge_after']) - datetime.fromisoformat(stamp) == timedelta(days=RETENTION_DAYS)

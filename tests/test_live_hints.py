@@ -153,7 +153,7 @@ def test_gate_drops_extra_frames_without_queueing():
     with pytest.raises(DomainError) as still_busy:
         gate.acquire('session-a')
     assert still_busy.value.code == 'rate_limited'
-    assert (first, other, again) == (1, 1, 2)
+    assert (first, other, again) == (1, 2, 3)
     gate.release('session-a', again)
     gate.release('session-b', other)
 
@@ -256,7 +256,7 @@ def test_timeout_discards_the_frame_instead_of_waiting(app):
     assert result['possible_matches'] == []
 
 
-def test_rate_limit_is_per_session_and_does_not_queue(app):
+def test_rate_limit_follows_the_client_address_and_does_not_queue(app):
     started = threading.Event()
     release = threading.Event()
 
@@ -273,7 +273,6 @@ def test_rate_limit_is_per_session_and_does_not_queue(app):
     for api in (first, second):
         with api.session_transaction() as sess:
             sess['authenticated'] = True
-            sess['live_session'] = 'same-session'
     holder = {}
 
     def run_first():
@@ -283,22 +282,67 @@ def test_rate_limit_is_per_session_and_does_not_queue(app):
     worker.start()
     assert started.wait(2)
     clock['now'] += INTERVAL_SECONDS + 1
+    # A second cookie jar is still the same address, so it cannot open a new allowance.
     skipped = post_frame(second)
     assert skipped.status_code == 429
     assert skipped.json['code'] == 'rate_limited'
     assert skipped.json['retry'] == 'wait'
-    other = app.test_client()
-    with other.session_transaction() as sess:
-        sess['authenticated'] = True
-        sess['live_session'] = 'other-session'
-    # The other session is admitted even while this one is busy.
-    # Its model call is the same fake, so release the first waiter before joining.
+    assert len(app.live_gate._sessions) == 1
     release.set()
-    allowed = post_frame(other)
     worker.join(3)
     assert holder['response'].status_code == 200
+    allowed = post_frame(second)
     assert allowed.status_code == 200
     assert len(app.live_model.calls) == 2
+    assert len(app.live_gate._sessions) == 1
+
+
+def test_idle_hint_allowances_are_forgotten(app):
+    now = {'t': 10.0}
+    gate = HintGate(clock=lambda: now['t'])
+    app.live_gate = gate
+    first = gate.acquire('10.0.0.1')
+    gate.release('10.0.0.1', first)
+    assert '10.0.0.1' in gate._sessions
+    now['t'] += INTERVAL_SECONDS
+    other = gate.acquire('10.0.0.2')
+    assert '10.0.0.1' not in gate._sessions
+    assert list(gate._sessions) == ['10.0.0.2']
+    gate.release('10.0.0.2', other)
+    held = gate.acquire('10.0.0.1')
+    gate.release('10.0.0.1', first)
+    with pytest.raises(DomainError) as stale:
+        gate.acquire('10.0.0.1')
+    assert stale.value.code == 'rate_limited'
+    gate.release('10.0.0.1', held)
+
+
+def test_rate_limit_trusts_cloudflare_ip_only_from_loopback(client, app):
+    clock = {'now': 10.0}
+    app.live_gate.clock = lambda: clock['now']
+
+    def post(headers=None, remote='127.0.0.1'):
+        merged = dict(H)
+        if headers:
+            merged.update(headers)
+        return client.post(
+            '/api/live/hints',
+            data={'frame': (io.BytesIO(jpeg()), 'frame.jpg')},
+            headers=merged,
+            environ_base={'REMOTE_ADDR': remote},
+        )
+
+    assert post({'CF-Connecting-IP': '203.0.113.4'}).status_code == 200
+    assert post({'CF-Connecting-IP': '203.0.113.5'}).status_code == 200
+    assert post({'CF-Connecting-IP': '203.0.113.4'}).status_code == 429
+    clock['now'] += INTERVAL_SECONDS + 1
+    assert post({'X-Forwarded-For': '203.0.113.9'}).status_code == 200
+    assert post({'X-Forwarded-For': '203.0.113.10'}).status_code == 429
+    assert post({'CF-Connecting-IP': 'not-an-ip'}).status_code == 429
+    clock['now'] += INTERVAL_SECONDS + 1
+    assert post({'CF-Connecting-IP': '203.0.113.4'}, remote='198.51.100.8').status_code == 200
+    assert post({'CF-Connecting-IP': '203.0.113.5'}, remote='198.51.100.8').status_code == 429
+    assert post(remote='198.51.100.9').status_code == 200
 
 
 def test_bad_frames_are_rejected_and_not_sent_to_the_model(client, app):

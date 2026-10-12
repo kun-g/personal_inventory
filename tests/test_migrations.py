@@ -21,12 +21,14 @@ from manage import backup, import_from_directory, restore
 CURRENT_MIGRATIONS = [
     '0001_baseline.sql', '0002_live_recordings.sql', '0003_live_backfill.sql',
     '0004_purchase_references.sql', '0005_live_recording_batches.sql',
+    '0006_batch_seed_fingerprints.sql',
 ]
 LATER_OBJECTS = {
     'purchase_orders', 'purchase_lines', 'purchase_lines_order', 'purchase_reference_history',
     'purchase_reference_history_entity',
     'live_recordings', 'live_recording_segments', 'live_recordings_batch', 'live_recordings_purge',
     'live_backfill_jobs', 'live_captures', 'live_recording_batches',
+    'batch_seed_fingerprints',
 }
 
 # Captured from origin/main 1961c7e's unmodified create_app, before this refactor.
@@ -103,6 +105,7 @@ def test_baseline_matches_pre_refactor_schema_and_preserves_all_rows(old_store, 
     assert after[1]['live_recordings'] == [] and after[1]['live_recording_segments'] == []
     assert after[1]['live_backfill_jobs'] == [] and after[1]['live_captures'] == []
     assert after[1]['live_recording_batches'] == []
+    assert after[1]['batch_seed_fingerprints'] == []
     assert state(Path(result['backup'])) == before
     assert Path(result['backup']).stat().st_mode & 0o777 == 0o600
     fresh = tmp_path / 'fresh.sqlite3'

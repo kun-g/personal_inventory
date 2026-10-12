@@ -31,7 +31,7 @@
 
 状态为 queued / waiting / running / retrying / ready / failed / cancelled。waiting 由照片依赖推导，不写库；展示图 fallback 对应 ready，结果仍为实拍；反馈 superseded 对应 cancelled。批次转手动整理时，在现有错误信封记录取消标识，旧批次接口仍返回 ready，迟到的模型结果不能覆盖人工候选。升级前已转手动的旧记录没有取消标识，仍返回 ready。
 
-批次 progress 按照片计数，录像补充按提取、切分、分类、写入四步计数，其余任务按一个完整工作单元计数。recognition、feedback 原表没有 attempts 列，单次尝试策略下以 queued=0、已开始/完成=1 推导；superseded 反馈只有保留 result 或 error 时才计为 1，否则为 0。这不是跨崩溃的执行审计。其余任务返回持久计数。无错误时 error_code / error / retry 为 null；旧纯文本错误无法补出可靠错误码，仍保留文案。retry_at 为 Unix 秒，无预约重试时为 null。`model_rejected` / never 表示需要修正输入或配置；`model_unavailable` / wait 表示临时失败；批次尝试上限独立于这个提示。
+批次 progress 按照片计数，录像补充按提取、切分、分类、写入四步计数，其余任务按一个完整工作单元计数。录像补充在提取、切分、分类结束时写入当前步，并且只在这一次尝试仍是 running、attempts 仍匹配时写入；失去租约的旧尝试不能改进度。分类结束之后才读取抓拍。此后再关联的批次会把已经完成、失败，或仍在运行但已越过分类的任务重新排队。还在排队、等待重试，或尚未分类的任务会在写入步骤读到新抓拍，不另起一条任务。指纹写在补充批次的元数据上，和替换、删除以及 batch_ids 在同一次写入里提交。重试读取这份指纹：只有仍与它一致、且没有人改过的补充批次会被这次重跑替换。改过名称、勾选、移除、备注或正在整理的草稿保持原样，并记下原因。重跑后不再出现的、仍是原样的补充批次会从待核对中撤回。已经删除的批次不会再回到 batch_ids。已经有候选入库的批次保留，并注明不要把剩下的建议重复入库。recognition、feedback 原表没有 attempts 列，单次尝试策略下以 queued=0、已开始/完成=1 推导；superseded 反馈只有保留 result 或 error 时才计为 1，否则为 0。这不是跨崩溃的执行审计。其余任务返回持久计数。无错误时 error_code / error / retry 为 null；旧纯文本错误无法补出可靠错误码，仍保留文案。retry_at 为 Unix 秒，无预约重试时为 null。`model_rejected` / never 表示需要修正输入或配置；`model_unavailable` / wait 表示临时失败；批次尝试上限独立于这个提示。
 
 MCP 图片下载的不可重试 HTTP 4xx 返回 `photo_download_rejected` / never；超时、限流、5xx 和 DNS 失败返回 `transport_unavailable` / wait。DNS 错误无法可靠区分永久不存在与临时离线，包含 macOS 离线时的 EAI_NONAME，因此保留等待重试提示。
 
