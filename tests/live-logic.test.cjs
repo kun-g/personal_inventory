@@ -19,6 +19,15 @@ test('speech stays off until enabled and does not repeat the same sentence', () 
  assert.equal(live.shouldSpeak(true, '', sentence), true);
  assert.equal(live.shouldSpeak(true, sentence, sentence), false);
  assert.equal(live.shouldSpeak(true, sentence, sentence + ' · 再拍一张标签'), true);
+ let previous = '';
+ const spoken = [];
+ for (const next of [sentence, sentence + ' · 侧面', sentence]) {
+  if (live.shouldSpeak(true, previous, next)) spoken.push(next);
+  previous = next;
+ }
+ assert.deepEqual(spoken, [sentence, sentence + ' · 侧面', sentence]);
+ assert.equal(live.shouldSpeak(true, sentence, sentence + ' · 侧面', true), false);
+ assert.match(live.SPEECH_HELD, /语音播报/);
 });
 
 test('the same item name stays in one group and a blank name does not collide with a real one', () => {
@@ -234,4 +243,26 @@ test('batch note and photo summaries stay inside the existing batch limits', () 
  assert.ok(capped.note.length <= live.NOTE_LIMIT);
  assert.ok(capped.photos.every(photo => photo.liveNote.length <= live.NOTE_LIMIT));
  assert.ok(total <= live.NOTES_TOTAL_LIMIT);
+});
+
+test('shared limits match the python sources', () => {
+ const fs = require('node:fs');
+ function assignment(source, name) {
+  const match = source.match(new RegExp('(?:const\\s+)?' + name + '\\s*=\\s*([^\\n;]+)'));
+  assert.ok(match, name);
+  return match[1].replace(/\s+/g, '');
+ }
+ const pairs = [
+  ['static/live-logic.js', 'inventory/batches/service.py', 'NOTE_LIMIT'],
+  ['static/live-logic.js', 'inventory/batches/service.py', 'NOTES_TOTAL_LIMIT'],
+  ['static/live-logic.js', 'inventory/live/service.py', 'RETAKE_LIMIT'],
+  ['static/live-logic.js', 'inventory/live/prompt.py', 'CONTEXT_LIMIT'],
+  ['static/batches.js', 'inventory/batches/service.py', 'BATCH_PHOTO_LIMIT'],
+  ['static/live-recorder.js', 'inventory/live/recordings.py', 'MAX_SEGMENT_BYTES'],
+ ];
+ for (const [jsPath, pyPath, name] of pairs) {
+  const js = assignment(fs.readFileSync(jsPath, 'utf8'), name);
+  const py = assignment(fs.readFileSync(pyPath, 'utf8'), name);
+  assert.equal(js, py, name);
+ }
 });
