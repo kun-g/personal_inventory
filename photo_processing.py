@@ -9,6 +9,9 @@ from inventory.errors import DomainError, NOT_FOUND_MESSAGE
 from inventory.jobs import JobKind, JobResult, job_ref
 
 
+ORIGIN_CONFLICT = '照片来源已确定，不能将实拍、参考图或 AI 生成图互相转换'
+
+
 def save_original(folder, conn, raw, *, origin='user'):
     """Store content-addressed original bytes and a preview job. The caller holds no open write of its own."""
     if not isinstance(raw, (bytes, bytearray)) or not raw.startswith(b'\xff\xd8\xff'):
@@ -17,14 +20,18 @@ def save_original(folder, conn, raw, *, origin='user'):
         raise DomainError('payload_too_large', '单张照片需小于 20 MB')
     digest = hashlib.sha256(raw).hexdigest()
     original, photo_id = digest + '.jpg', digest + '.preview.jpg'
+    prior = conn.execute('SELECT origin FROM photo_jobs WHERE id=?', (photo_id,)).fetchone()
+    if prior is not None and prior['origin'] != origin:
+        raise DomainError('invalid', ORIGIN_CONFLICT)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / original
     if not target.exists():
         temp = folder / (secrets.token_hex(16) + '.tmp')
         temp.write_bytes(raw)
         temp.replace(target)
-    conn.execute('INSERT OR IGNORE INTO photo_jobs(id,original,status,origin) VALUES(?,?,?,?)',
-                 (photo_id, original, 'ready' if (folder / photo_id).is_file() else 'queued', origin))
+    if prior is None:
+        conn.execute('INSERT OR IGNORE INTO photo_jobs(id,original,status,origin) VALUES(?,?,?,?)',
+                     (photo_id, original, 'ready' if (folder / photo_id).is_file() else 'queued', origin))
     return photo_id
 
 
@@ -119,7 +126,7 @@ def install(app):
             prior = app.db().execute('SELECT origin FROM photo_jobs WHERE id=?', (photo_id,)).fetchone()
             if (prior and prior['origin'] != photo_origin) or (
                     not prior and photo_origin != 'user' and legacy_photo(photo_id)):
-                raise DomainError('invalid', '照片来源已确定，不能将实拍、参考图或 AI 生成图互相转换')
+                raise DomainError('invalid', ORIGIN_CONFLICT)
             if photo_origin == 'user':
                 require_user_photo(photo_id)
             atomic_write(original, raw)

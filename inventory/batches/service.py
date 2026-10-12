@@ -283,10 +283,27 @@ class ManualBatch(Command):
         return public(conn, get(conn, bid))
 
 
+def _untouched_seed(existing, payload):
+    """A backfill may replace its own batch until someone saves a candidate."""
+    if payload.get('replace_unsaved') is not True:
+        return False
+    if existing['status'] != 'ready':
+        return False
+    if (existing['note'] or '') != (payload.get('note') or ''):
+        return False
+    try:
+        rows = json.loads(existing['candidates'] or '[]')
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(rows, list):
+        return False
+    return all(isinstance(row, dict) and row.get('saved') is not True for row in rows)
+
+
 class SeedCandidates(Command):
     """Create one ready review batch from prepared candidates, without queueing recognition."""
 
-    fields = frozenset({'id', 'photos', 'location_id', 'note', 'candidates'})
+    fields = frozenset({'id', 'photos', 'location_id', 'note', 'candidates', 'replace_unsaved'})
     kind = 'batch.seed'
     required_operation = False
     receipted = False
@@ -314,7 +331,8 @@ class SeedCandidates(Command):
                 raise DomainError('invalid', '照片尚未保存')
             ctx.require_user_photo(photo)
         existing = conn.execute('SELECT * FROM batches WHERE id=?', (bid,)).fetchone()
-        if existing is not None:
+        replacing = existing is not None and _untouched_seed(existing, payload)
+        if existing is not None and not replacing:
             return public(conn, existing)
         rows = []
         seen = set()
@@ -332,10 +350,18 @@ class SeedCandidates(Command):
             fields = validate_candidate(ctx, prepared, photos)
             rows.append({**fields, 'photos': json.loads(fields['photos']), 'id': cid,
                          'selected': False, 'saved': False, 'identity': 'pending'})
-        conn.execute(
-            '''INSERT INTO batches(id,photos,location_id,status,progress,candidates,created_at,updated_at,note,photo_notes)
-               VALUES(?,?,?,?,?,?,?,?,?,?)''',
-            (bid, json.dumps(photos), loc, 'ready', len(photos), json.dumps(rows), now(), now(), note, '{}'))
+        if replacing:
+            conn.execute(
+                '''UPDATE batches
+                   SET photos=?, location_id=?, status='ready', progress=?, candidates=?, note=?,
+                       version=version+1, updated_at=?
+                   WHERE id=?''',
+                (json.dumps(photos), loc, len(photos), json.dumps(rows), note, now(), bid))
+        else:
+            conn.execute(
+                '''INSERT INTO batches(id,photos,location_id,status,progress,candidates,created_at,updated_at,note,photo_notes)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)''',
+                (bid, json.dumps(photos), loc, 'ready', len(photos), json.dumps(rows), now(), now(), note, '{}'))
         return public(conn, get(conn, bid))
 
 

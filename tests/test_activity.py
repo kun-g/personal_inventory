@@ -297,3 +297,112 @@ def test_domain_events_are_written_only_after_commit(tmp_path):
     apply(ctx, Note({}))
     assert 'committed-marker' in logs(tmp_path)
     conn.close()
+
+
+def test_long_event_text_uses_one_limit(tmp_path):
+    from inventory.activity import TEXT_LIMIT, event
+    event(tmp_path, 'live.hint', name='笔' * (TEXT_LIMIT + 40), same_item=True, captured=False)
+    record = json.loads(logs(tmp_path))
+    assert len(record['name']) == TEXT_LIMIT
+    assert record['name'] == '笔' * TEXT_LIMIT
+
+
+def test_rejected_hint_log_does_not_read_the_upload(tmp_path, monkeypatch):
+    from flask.wrappers import Request
+    calls = []
+    real = Request._load_form_data
+
+    def spy(self):
+        calls.append(self.path)
+        return real(self)
+
+    monkeypatch.setattr(Request, '_load_form_data', spy)
+    app = create_app(tmp_path / 'data', password='test', testing=True)
+    app.live_model = FakeVisionModel(HINT)
+    clock = {'now': 10.0}
+    app.live_gate.clock = lambda: clock['now']
+    http = app.test_client()
+    recording = uid()
+    picture = jpeg()
+
+    def form():
+        return {'frame': (io.BytesIO(picture), 'frame.jpg'), 'recording_id': recording}
+
+    denied = http.post('/api/live/hints', data=form(), headers=H)
+    assert denied.status_code == 401
+    forbidden = http.post('/api/live/hints', data=form())
+    assert forbidden.status_code == 403
+    assert calls == []
+    text = logs(app.config['DATA_DIR'])
+    assert recording not in text
+    assert http.post('/api/login', json={'password': 'test'}, headers=H).status_code == 200
+    generation = app.live_gate.acquire('127.0.0.1')
+    before = len(calls)
+    busy = http.post('/api/live/hints', data=form(), headers=H)
+    assert busy.status_code == 429
+    assert len(calls) == before
+    assert recording not in logs(app.config['DATA_DIR'])
+    app.live_gate.release('127.0.0.1', generation)
+    clock['now'] += 3
+    allowed = http.post('/api/live/hints', data=form(), headers=H)
+    assert allowed.status_code == 200, allowed.json
+    assert '/api/live/hints' in calls
+    assert recording in logs(app.config['DATA_DIR'])
+
+
+def test_client_events_limit_body_size_and_rate_without_using_the_cookie(tmp_path):
+    from web.client_events import MAX_BODY, EventLimiter
+    app = create_app(tmp_path / 'data', password='test', testing=True)
+    clock = {'now': 0.0}
+    app.client_event_limiter = EventLimiter(clock=lambda: clock['now'], limit=2, window=60)
+    http = app.test_client()
+    other = app.test_client()
+    assert http.post('/api/login', json={'password': 'test'}, headers=H).status_code == 200
+    assert other.post('/api/login', json={'password': 'test'}, headers=H).status_code == 200
+    huge = b'{' + b'x' * (MAX_BODY + 8)
+    oversized = http.post(
+        '/api/client-events', data=huge, headers={**H, 'Content-Type': 'application/json'})
+    assert oversized.status_code == 413
+    assert oversized.json['code'] == 'payload_too_large'
+    body = {'events': [{'kind': 'page.hidden'}]}
+    assert http.post('/api/client-events', json=body, headers=H).status_code == 200
+    assert other.post('/api/client-events', json=body, headers=H).status_code == 200
+    limited = http.post('/api/client-events', json=body, headers=H)
+    assert limited.status_code == 429
+    assert limited.json['code'] == 'rate_limited'
+    assert len(app.client_event_limiter._hits) == 1
+    clock['now'] += 61
+    assert http.post('/api/client-events', json=body, headers=H).status_code == 200
+    assert len(app.client_event_limiter._hits) == 1
+
+
+def test_recording_timeline_includes_linked_batch_logs_and_receipt_time(tmp_path):
+    recording = uid()
+    batch = uid()
+    other = uid()
+    append(tmp_path, 'events', {
+        'time': '2026-10-12T16:28:00+08:00', 'kind': 'live.recording.link_batch',
+        'recording_id': recording, 'batch_id': batch,
+    }, moment=at(datetime(2026, 10, 12).date()))
+    append(tmp_path, 'events', {
+        'time': '2026-10-12T16:29:00+08:00', 'kind': 'batch.recognize.end',
+        'batch_id': batch, 'candidates': 2,
+    }, moment=at(datetime(2026, 10, 12).date()))
+    append(tmp_path, 'events', {
+        'time': '2026-10-12T16:30:00+08:00', 'kind': 'batch.commit',
+        'batch_id': batch, 'saved': 1,
+    }, moment=at(datetime(2026, 10, 12).date()))
+    append(tmp_path, 'events', {
+        'time': '2026-10-12T16:31:00+08:00', 'kind': 'batch.commit',
+        'batch_id': other, 'saved': 1,
+    }, moment=at(datetime(2026, 10, 12).date()))
+    append(tmp_path, 'client', {
+        'time': '2026-10-12T16:20:00+08:00', 'received_at': '2026-10-12T16:32:00+08:00',
+        'kind': 'live.capture', 'recording_id': recording, 'name': '笔',
+    }, moment=at(datetime(2026, 10, 12).date()))
+    text = render_timeline(tmp_path, recording_id=recording)
+    assert '关联批次' in text and '批次识别结束' in text and '保存入库' in text
+    assert other not in text
+    assert text.index('批次识别结束') < text.index('保存入库') < text.index('抓拍')
+    received = datetime.fromisoformat('2026-10-12T16:32:00+08:00').astimezone()
+    assert f"收到{received.strftime('%H:%M:%S')}" in text

@@ -57,15 +57,21 @@ def _write(app, response):
 def _recording_id():
     view = request.view_args or {}
     found = view.get('recording_id')
-    if not found and request.path == '/api/live/hints':
-        # Only the identifier is kept. The frame and the rest of the form are not read.
-        found = request.form.get('recording_id') if request.mimetype and 'multipart' in request.mimetype else ''
+    if not found and request.path == '/api/live/hints' and _form_already_parsed():
+        # The view already parsed this body. Do not open a rejected upload here:
+        # 401, 403 and 429 leave the multipart unread.
+        found = request.form.get('recording_id') or ''
     if not found:
         return ''
     try:
         return identifier(found)
     except DomainError:
         return ''
+
+
+def _form_already_parsed():
+    # Werkzeug stores the parsed body on the request. Touching `form` would read it.
+    return 'form' in request.__dict__
 
 
 def _response_bytes(response):

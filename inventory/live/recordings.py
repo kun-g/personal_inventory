@@ -14,6 +14,10 @@ MAX_SEGMENT_BYTES = 10 * 1024 * 1024
 MAX_SEGMENTS = 20000
 RETENTION_DAYS = 30
 ABANDON_HOURS = 24
+# Classify is step 3. A batch linked after that snapshot has to be aligned again.
+BACKFILL_CAPTURE_PROGRESS = 3
+RECORDING_MISSING = '录像不存在'
+_BACKFILL_STAGE_PROGRESS = {'transcribe': 1, 'segment': 2, 'classify': BACKFILL_CAPTURE_PROGRESS}
 SLICE_MODES = ('A', 'B')
 MEDIA_TYPES = {'video/webm': 'webm', 'video/mp4': 'mp4'}
 STATUSES = {
@@ -125,7 +129,15 @@ class AcceptSegment(Command):
         if lag is not None:
             fields['lag_seconds'] = lag
         ctx.record_event('live.segment', **fields)
-        if row['status'] != 'recording':
+        if row['status'] == 'abandoned':
+            # The old deletion clock belonged to the abandoned attempt. Review
+            # completion starts a fresh 30-day period.
+            ctx.conn.execute(
+                '''UPDATE live_recordings
+                   SET status='recording', error='', reviewed_at=NULL, purge_after=NULL, updated_at=?
+                   WHERE id=?''',
+                (now(), recording_id))
+        elif row['status'] != 'recording':
             ctx.conn.execute(
                 "UPDATE live_recordings SET status='recording', error='', updated_at=? WHERE id=?",
                 (now(), recording_id))
@@ -324,7 +336,7 @@ class ConfirmPurge(Command):
             ctx.conn.execute('DELETE FROM live_recording_segments WHERE recording_id=?', (recording_id,))
             ctx.conn.execute(
                 '''UPDATE live_recordings
-                   SET status='deleted', error='', updated_at=?
+                   SET status='deleted', video_relpath=NULL, error='', updated_at=?
                    WHERE id=?''',
                 (now(), recording_id))
             confirmed.append(recording_id)
@@ -488,7 +500,16 @@ def _mark_reviewed(conn):
                     (now(), row['id']))
                 marked += 1
             continue
-        decision, anchor = _retention_decision(conn, row, max(stamps))
+        parsed = []
+        for stamp in stamps:
+            moment = _parse_time(stamp)
+            if moment is None:
+                parsed = []
+                break
+            parsed.append((moment, stamp))
+        if not parsed:
+            continue
+        decision, anchor = _retention_decision(conn, row, max(parsed)[1])
         if decision == 'keep':
             continue
         if decision == 'clear':
@@ -512,19 +533,50 @@ def _mark_reviewed(conn):
     return marked
 
 
+def record_backfill_stage(conn, job, stage, phase):
+    """Persist one finished organize step. A stale attempt cannot move the current row."""
+    step = _BACKFILL_STAGE_PROGRESS.get(stage) if phase == 'end' else None
+    if step is None:
+        return
+    conn.execute(
+        '''UPDATE live_backfill_jobs SET progress=?, updated_at=?
+           WHERE id=? AND status='running' AND attempts=?''',
+        (step, now(), job['id'], job.get('attempts')))
+
+
 def _queue_backfill(ctx, recording_id):
-    """Insert one queued job once the video and the live batch both exist."""
+    """Queue alignment once the video and a live batch both exist.
+
+    A job that is still queued, or still extracting, will read the captures
+    when it reaches the write step. A job that has already passed that point
+    has to run again, or a batch linked afterwards never enters alignment.
+    """
     row = _get(ctx.conn, recording_id)
     if row['status'] != 'ready' or not row['video_relpath'] or not row['batch_id']:
         return
-    existing = ctx.conn.execute('SELECT id FROM live_backfill_jobs WHERE id=?', (recording_id,)).fetchone()
-    if existing is not None:
-        return
+    existing = ctx.conn.execute(
+        'SELECT status, progress FROM live_backfill_jobs WHERE id=?', (recording_id,)).fetchone()
     stamp = now()
-    ctx.conn.execute(
-        '''INSERT INTO live_backfill_jobs(id,status,attempts,progress,found_count,result,created_at,updated_at)
-           VALUES(?,?,0,0,0,'{}',?,?)''',
-        (recording_id, 'queued', stamp, stamp))
+    if existing is None:
+        ctx.conn.execute(
+            '''INSERT INTO live_backfill_jobs(id,status,attempts,progress,found_count,result,created_at,updated_at)
+               VALUES(?,?,0,0,0,'{}',?,?)''',
+            (recording_id, 'queued', stamp, stamp))
+    else:
+        progress = existing['progress'] or 0
+        if existing['status'] in ('queued', 'retrying'):
+            return
+        if existing['status'] == 'running' and progress < BACKFILL_CAPTURE_PROGRESS:
+            return
+        updated = ctx.conn.execute(
+            '''UPDATE live_backfill_jobs
+               SET status='queued', attempts=0, retry_at=NULL, error=NULL, progress=0,
+                   found_count=0, result='{}', started_at=NULL, updated_at=?
+               WHERE id=? AND (status IN ('ready', 'failed')
+                    OR (status='running' AND progress>=?))''',
+            (stamp, recording_id, BACKFILL_CAPTURE_PROGRESS))
+        if updated.rowcount == 0:
+            return
     ctx._notify('backfill')
     ctx.record_event('live.backfill.queued', recording_id=recording_id, batch_id=row['batch_id'])
 
@@ -708,7 +760,7 @@ def _find(conn, recording_id):
 def _get(conn, recording_id):
     row = _find(conn, recording_id)
     if row is None:
-        raise DomainError('not_found', '录像不存在')
+        raise DomainError('not_found', RECORDING_MISSING)
     return row
 
 

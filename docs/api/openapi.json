@@ -12643,6 +12643,34 @@
               }
             }
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "rate_limited"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "rate_limited",
+            "x-error-codes": {
+              "rate_limited": {
+                "retry": "wait"
+              }
+            }
+          },
           "500": {
             "content": {
               "application/json": {
@@ -12701,6 +12729,7 @@
           "internal",
           "invalid",
           "payload_too_large",
+          "rate_limited",
           "unsupported_media_type"
         ],
         "x-inventory-alias-of": {
@@ -29190,6 +29219,34 @@
               }
             }
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "rate_limited"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "rate_limited",
+            "x-error-codes": {
+              "rate_limited": {
+                "retry": "wait"
+              }
+            }
+          },
           "500": {
             "content": {
               "application/json": {
@@ -29248,6 +29305,7 @@
           "internal",
           "invalid",
           "payload_too_large",
+          "rate_limited",
           "unsupported_media_type"
         ]
       }
