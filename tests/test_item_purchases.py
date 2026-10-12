@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import shutil
 import uuid
 
 import anyio
@@ -11,7 +12,10 @@ import pytest
 from inventory.context import Context
 from inventory.errors import DomainError
 from inventory.operations import apply
-from inventory.purchases.facts import ARCHIVED_SOURCE, GIFT_COST_REASON, MULTI_LINE_REASON, MULTI_QUANTITY_REASON, SHARED_LINK_REASON
+from inventory.purchases.facts import (
+    ARCHIVED_SOURCE, GIFT_COST_REASON, MULTI_LINE_REASON, MULTI_QUANTITY_REASON, SHARED_LINK_REASON,
+    UNRECONCILED_REASON,
+)
 from inventory.purchases.links import DecidePurchaseLink
 from inventory.purchases.service import ImportReferences
 from inventory_mcp import InventoryClient, create_server
@@ -28,7 +32,7 @@ def paid(number='100', platform='jd', sku='900', ordered=1, **kwargs):
     order = data['source_orders'][0]
     order.update(shop='示例店', paid_at='2026-01-02',
                  money={'currency': 'CNY', 'page_total': '1000.00', 'page_reduction': '200.00'},
-                 payment={'goods_total': '1000.00', 'discount_total': '200.00',
+                 payment={'status': 'reconciled', 'goods_total': '1000.00', 'discount_total': '200.00',
                           'stored_value_payment': '800.00', 'cash_remainder': '0.00',
                           'order_payment_total': '800.00'})
     data['items'][0]['quantity'] = {'ordered': ordered, 'unit': '个'}
@@ -76,7 +80,7 @@ def test_payment_breakdown_keeps_known_zero_and_does_not_touch_stock(app, client
     assert amounts['actual_payment']['text'] == '800.00' and amounts['actual_payment']['known']
     paid_by = {row['label']: row for row in record['display']['payments']}
     assert paid_by['E卡']['text'] == '800.00' and paid_by['现金']['text'] == '0.00' and paid_by['现金']['known']
-    assert view['links'][0]['status_label'] == '已确认'
+    assert view['links'][0]['status_label'] == '已确认（用户）' and view['links'][0]['actor'] == 'web'
     assert view['suggestions'] == []
     same = client.post(f"/api/items/{item['id']}/purchase-links", headers=H, json=created.request_json)
     assert same.status_code == 200 and same.headers['X-Inventory-Replayed'] == 'true'
@@ -288,10 +292,11 @@ def test_direct_apply_and_mcp_round_trip(app, client, location):
         created = await invoke('record_item_purchase', item_id=item['id'], changes={'order_number': '手工-1', 'platform': 'jd'},
                                reason='补录', request_key='record-1')
         assert created['replayed'] is False
-        assert created['result']['records'][-1]['document']['order_number']['source'] == 'manual'
+        assert created['result']['records'][-1]['document']['order_number']['source'] == 'agent'
         decided = await invoke('decide_purchase_link', item_id=item['id'], line_id='jd:100:main', action='confirm',
                                reason='确认候选', request_key='link-1', source='match')
-        assert any(row['status'] == 'confirmed' for row in decided['result']['links'])
+        assert decided['result']['links'][0]['status_label'] == '代理确认'
+        assert decided['result']['links'][0]['actor'] == 'mcp'
         listed = await invoke('list_purchase_line_items', line_id='jd:100:main')
         assert listed['items'][0]['item_id'] == item['id']
         viewed = await invoke('get_item_purchases', item_id=item['id'])
@@ -304,3 +309,195 @@ def test_direct_apply_and_mcp_round_trip(app, client, location):
 
     anyio.run(workflow)
     inventory.close()
+
+
+def test_unreconciled_amounts_stay_unknown_and_page_labels_do_not_become_line_cost(app, client, location):
+    raw = paid()
+    raw['source_orders'][0]['payment'] = {
+        'status': 'needs_review', 'goods_total': '0.00', 'discount_total': '0.00',
+        'stored_value_payment': '0.00', 'cash_remainder': '0.00', 'order_payment_total': None}
+    raw['source_orders'][0]['money'] = {'currency': 'CNY', 'page_total': '0.00', 'page_total_label': '实付款'}
+    ingest(app, raw)
+    item = make_item(client, location, name='未核对', model='XY-100')
+    created = link(client, item, 'jd:100:main')
+    assert created.status_code == 200, created.json
+    amounts = created.json['records'][0]['display']['amounts']
+    assert amounts['order_amount']['text'] == '未知' and amounts['order_amount']['unknown_reason'] == UNRECONCILED_REASON
+    assert amounts['line_amount']['text'] == '未知' and amounts['discount']['text'] == '未知'
+    assert amounts['actual_payment']['text'] == '未知'
+    assert created.json['records'][0]['display']['payments'] == []
+
+    labeled = paid(number='102')
+    labeled['source_orders'][0]['payment'] = {
+        'status': 'needs_review', 'goods_total': '0.00', 'discount_total': '0.00',
+        'stored_value_payment': '0.00', 'order_payment_total': None}
+    labeled['source_orders'][0]['money'] = {'currency': 'CNY', 'page_total': '1000.00', 'page_total_label': '商品总价'}
+    ingest(app, labeled)
+    labeled_item = make_item(client, location, name='页面总价', model='XY-100')
+    labeled_view = link(client, labeled_item, 'jd:102:main')
+    labeled_amounts = labeled_view.json['records'][0]['display']['amounts']
+    assert labeled_amounts['order_amount']['text'] == '1000.00'
+    assert labeled_amounts['line_amount']['unknown_reason'] == UNRECONCILED_REASON
+
+    partial = paid(number='103')
+    partial['source_orders'][0]['payment']['status'] = 'payment_not_confirmed'
+    partial['source_orders'][0]['payment']['order_payment_total'] = None
+    ingest(app, partial)
+    partial_item = make_item(client, location, name='构成可见', model='XY-100')
+    partial_view = link(client, partial_item, 'jd:103:main')
+    record = partial_view.json['records'][0]
+    assert record['display']['amounts']['order_amount']['text'] == '未知'
+    paid_by = {row['label']: row['text'] for row in record['display']['payments']}
+    assert paid_by == {'E卡': '800.00', '现金': '0.00'}
+
+
+def test_recapture_without_the_source_directory_keeps_stored_evidence(app, tmp_path):
+    root = tmp_path / 'capture'
+    (root / 'details').mkdir(parents=True)
+    (root / 'details' / 'order.json').write_text('{"synthetic":true}', encoding='utf-8')
+    assert ingest(app, paid(), root=str(root))['evidence_missing'] == ['web/products/900.json']
+    stored = app.config['DATA_DIR'] / 'purchase-evidence' / 'details' / 'order.json'
+    assert stored.read_text(encoding='utf-8') == '{"synthetic":true}'
+    shutil.rmtree(root)
+    again = ingest(app, paid(), root=str(root))
+    assert again['orders_unchanged'] == 1
+    with app.app_context():
+        document = json.loads(app.db().execute('SELECT document FROM purchase_orders').fetchone()[0])
+    assert document['evidence_files'] == ['purchase-evidence/details/order.json']
+    assert document['evidence_root'] == 'purchase-evidence'
+
+
+def test_text_evidence_is_redacted_and_images_are_copied_unchanged(app, tmp_path):
+    root = tmp_path / 'capture'
+    (root / 'details').mkdir(parents=True)
+    (root / 'details' / 'order.json').write_text(json.dumps({
+        'url': 'https://example.test/order?PassKey=secret&orderid=100',
+        'text': '示例牌存储器\n收货人：示例收件人\n地址：示例市示例路\n电话：13800000000\n实付款 ¥800',
+    }, ensure_ascii=False), encoding='utf-8')
+    (root / 'details' / 'shot.png').write_bytes(b'\x89PNG-synthetic')
+    data = paid()
+    data['source_orders'][0]['evidence_files'] = ['details/order.json', 'details/shot.png']
+    ingest(app, data, root=str(root))
+    copied = json.loads((app.config['DATA_DIR'] / 'purchase-evidence' / 'details' / 'order.json').read_text(encoding='utf-8'))
+    assert copied['url'] == 'https://example.test/order'
+    assert '收货人' not in copied['text'] and '地址' not in copied['text'] and '电话' not in copied['text']
+    assert '实付款 ¥800' in copied['text']
+    assert (app.config['DATA_DIR'] / 'purchase-evidence' / 'details' / 'shot.png').read_bytes() == b'\x89PNG-synthetic'
+
+
+def test_note_text_is_not_a_backup_file_and_symlink_escape_is_rejected(app, client, location, tmp_path):
+    root = tmp_path / 'capture'
+    (root / 'details').mkdir(parents=True)
+    outside = tmp_path / 'outside.txt'
+    outside.write_text('outside', encoding='utf-8')
+    (root / 'details' / 'order.json').symlink_to(outside)
+    escaped = ingest(app, paid(), root=str(root))
+    assert 'details/order.json' in escaped['evidence_missing']
+    assert not (app.config['DATA_DIR'] / 'purchase-evidence' / 'details' / 'order.json').exists()
+    with app.app_context():
+        document = json.loads(app.db().execute('SELECT document FROM purchase_orders').fetchone()[0])
+    assert document['evidence_files'] == []
+    assert document['evidence_missing'] == ['details/order.json']
+
+    item = make_item(client, location, name='说明文字', model='XY-100')
+    created = link(client, item, 'jd:100:main', evidence=[{'type': 'note', 'detail': '说明里提到 purchase-evidence/不存在.png'}])
+    assert created.status_code == 200, created.json
+    assert created.json['links'][0]['evidence'][0]['detail'].startswith('说明里提到')
+    archive = backup(app.config['DATA_DIR'], tmp_path / 'backup.zip')
+    restored = restore(archive, tmp_path / 'restored')
+    from inventory.db import connect
+    from contextlib import closing
+    with closing(connect(restored / 'inventory.sqlite3', readonly=True)) as conn:
+        evidence = json.loads(conn.execute('SELECT evidence FROM item_purchase_links').fetchone()[0])
+        assert evidence[0]['detail'] == '说明里提到 purchase-evidence/不存在.png'
+
+    linked = app.config['DATA_DIR'] / 'purchase-evidence'
+    if linked.exists():
+        shutil.rmtree(linked)
+    (tmp_path / 'escaped').mkdir()
+    linked.symlink_to(tmp_path / 'escaped', target_is_directory=True)
+    real = tmp_path / 'capture2'
+    (real / 'details').mkdir(parents=True)
+    (real / 'details' / 'order.json').write_text('{"synthetic":true}', encoding='utf-8')
+    with pytest.raises(DomainError, match='数据目录之外'):
+        ingest(app, paid(number='104'), root=str(real))
+
+
+def test_omitted_evidence_is_kept_until_an_explicit_empty_list(client, location, app):
+    ingest(app, paid())
+    item = make_item(client, location, name='保留证据', model='XY-100')
+    created = link(client, item, 'jd:100:main', evidence=[{'type': 'note', 'detail': '保留这条证据'}])
+    assert created.status_code == 200, created.json
+    rejected = link(client, item, 'jd:100:main', action='reject', version=created.json['links'][0]['version'])
+    assert rejected.status_code == 200, rejected.json
+    assert rejected.json['links'][0]['evidence'] == [{'type': 'note', 'detail': '保留这条证据'}]
+    cleared = link(client, item, 'jd:100:main', action='unlink', version=rejected.json['links'][0]['version'], evidence=[])
+    assert cleared.status_code == 200, cleared.json
+    assert cleared.json['links'][0]['evidence'] == []
+
+
+def test_leaving_a_shared_link_recomputes_the_remaining_item(app, client, location):
+    ingest(app, paid(ordered=1))
+    first = make_item(client, location, name='仍关联', model='XY-100')
+    second = make_item(client, location, name='后来解绑', model='XY-100')
+    assert link(client, first, 'jd:100:main').json['records'][0]['display']['amounts']['line_amount']['text'] == '1000.00'
+    assert link(client, second, 'jd:100:main').status_code == 200
+    assert purchases(client, first)['records'][0]['display']['amounts']['line_amount']['unknown_reason'] == SHARED_LINK_REASON
+    version = next(row['version'] for row in purchases(client, second)['links'] if row['line_id'] == 'jd:100:main')
+    assert link(client, second, 'jd:100:main', action='unlink', version=version).status_code == 200
+    restored = purchases(client, first)['records'][0]['display']['amounts']['line_amount']
+    assert restored['text'] == '1000.00' and restored['known']
+
+
+def test_agent_writes_stay_replaceable_and_user_writes_do_not(app, client, location):
+    ingest(app, paid())
+    item = make_item(client, location, name='来源', model='XY-100')
+    assert link(client, item, 'jd:100:main').status_code == 200
+    record = purchases(client, item)['records'][0]
+    agent = client.put(f"/api/items/{item['id']}/purchases/{record['id']}",
+                       headers={**H, 'X-Inventory-Actor': 'mcp'},
+                       json=dict(operation_id=uid(), version=record['version'], reason='代理改店铺',
+                                 changes={'shop': '代理店铺'}))
+    assert agent.status_code == 200, agent.json
+    assert agent.json['records'][0]['document']['shop'] == {'value': '代理店铺', 'source': 'agent', 'unknown_reason': None}
+    revised = paid()
+    revised['source_orders'][0]['shop'] = '补采店铺'
+    ingest(app, revised)
+    refreshed = purchases(client, item)['records'][0]
+    assert refreshed['document']['shop']['value'] == '补采店铺' and refreshed['document']['shop']['source'] == 'order'
+    user = client.put(f"/api/items/{item['id']}/purchases/{refreshed['id']}", headers=H, json=dict(
+        operation_id=uid(), version=refreshed['version'], reason='用户改店铺', changes={'shop': '人工店铺'}))
+    assert user.status_code == 200, user.json
+    ingest(app, revised)
+    kept = purchases(client, item)['records'][0]['document']['shop']
+    assert kept['value'] == '人工店铺' and kept['source'] == 'manual'
+
+
+def test_revert_follows_the_link_and_reimport_does_not_revive_a_revoked_record(app, client, location):
+    ingest(app, paid())
+    item = make_item(client, location, name='可撤销', model='XY-100')
+    created = link(client, item, 'jd:100:main')
+    record = created.json['records'][0]
+    rejected = link(client, item, 'jd:100:main', action='reject', version=created.json['links'][0]['version'])
+    history_id = next(row['id'] for row in rejected.json['history']
+                      if row['entity_id'] == record['id'] and row['before'] and row['before']['active'])
+    current = next(row for row in rejected.json['records'] if row['id'] == record['id'])
+    reverted = client.post(f"/api/items/{item['id']}/purchases/{record['id']}/revert", headers=H, json=dict(
+        operation_id=uid(), version=current['version'], history_id=history_id, reason='否定后撤销'))
+    assert reverted.status_code == 200, reverted.json
+    assert not next(row for row in reverted.json['records'] if row['id'] == record['id'])['active']
+    assert reverted.json['links'][0]['status'] == 'rejected'
+
+    other = make_item(client, location, name='撤销创建', model='XY-100')
+    confirmed = link(client, other, 'jd:100:main')
+    other_record = next(row for row in confirmed.json['records'] if row['line_id'] == 'jd:100:main')
+    create_history = next(row['id'] for row in confirmed.json['history']
+                          if row['entity_id'] == other_record['id'] and row['before'] is None)
+    undone = client.post(f"/api/items/{other['id']}/purchases/{other_record['id']}/revert", headers=H, json=dict(
+        operation_id=uid(), version=other_record['version'], history_id=create_history, reason='撤销创建'))
+    assert undone.status_code == 200, undone.json
+    assert not next(row for row in undone.json['records'] if row['id'] == other_record['id'])['active']
+    ingest(app, paid())
+    revived = next(row for row in purchases(client, other)['records'] if row['id'] == other_record['id'])
+    assert not revived['active']
+    assert purchases(client, other)['links'][0]['status'] == 'confirmed'

@@ -17,6 +17,7 @@ CREATE TABLE item_purchase_links (
     reason TEXT NOT NULL,
     evidence TEXT NOT NULL DEFAULT '[]',
     source TEXT NOT NULL,
+    actor TEXT NOT NULL,
     version INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL,
     UNIQUE(item_id, line_id)

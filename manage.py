@@ -152,6 +152,10 @@ def backup(data, target):
             with closing(sqlite3.connect(snapshot)) as destination:
                 source.backup(destination)
                 schema_version = destination.execute('PRAGMA user_version').fetchone()[0]
+            from inventory.backups import missing_evidence
+            missing = missing_evidence(source, data)
+            if missing:
+                raise ValueError('备份缺少引用的购买证据')
         try:
             with zipfile.ZipFile(target, 'x', zipfile.ZIP_DEFLATED) as archive:
                 archive.write(snapshot, 'inventory.sqlite3')

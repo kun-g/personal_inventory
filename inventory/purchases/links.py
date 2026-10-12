@@ -8,7 +8,8 @@ from inventory.values import identifier, now
 from inventory._operations_impl import Result, _expect_version, _reason
 from .facts import (
     ARCHIVED_SOURCE, SPLIT_ORIGIN, STATUS_LABELS,
-    apply_changes, empty_document, keep_manual, present_document, project_document,
+    apply_changes, empty_document, fact_source, keep_manual, present_document, project_document,
+    status_label,
 )
 from .matching import link_block_reason
 from .normalize import canonical, text
@@ -68,7 +69,8 @@ def _snapshot_record(row):
 
 def _snapshot_link(row):
     return {'line_id': row['line_id'], 'status': row['status'], 'reason': row['reason'],
-            'evidence': json.loads(row['evidence']), 'source': row['source'], 'version': row['version']}
+            'evidence': json.loads(row['evidence']), 'source': row['source'], 'actor': row['actor'],
+            'version': row['version']}
 
 
 def _save_record(ctx, purchase_id, item_id, line_id, document, *, active, previous, reason):
@@ -87,15 +89,16 @@ def _save_record(ctx, purchase_id, item_id, line_id, document, *, active, previo
 
 def _save_link(ctx, link_id, item_id, line_id, status, reason_text, evidence, source, previous, audit_reason):
     stamp = now()
+    actor = ctx.actor
     if previous is None:
         ctx.conn.execute('''INSERT INTO item_purchase_links(
-            id,item_id,line_id,status,reason,evidence,source,version,updated_at)
-            VALUES(?,?,?,?,?,?,?,1,?)''', (link_id, item_id, line_id, status, reason_text,
-                                           canonical(evidence), source, stamp))
+            id,item_id,line_id,status,reason,evidence,source,actor,version,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,1,?)''', (link_id, item_id, line_id, status, reason_text,
+                                             canonical(evidence), source, actor, stamp))
     else:
         ctx.conn.execute('''UPDATE item_purchase_links
-            SET line_id=?,status=?,reason=?,evidence=?,source=?,version=version+1,updated_at=? WHERE id=?''',
-                         (line_id, status, reason_text, canonical(evidence), source, stamp, link_id))
+            SET line_id=?,status=?,reason=?,evidence=?,source=?,actor=?,version=version+1,updated_at=? WHERE id=?''',
+                         (line_id, status, reason_text, canonical(evidence), source, actor, stamp, link_id))
     current = ctx.conn.execute('SELECT * FROM item_purchase_links WHERE id=?', (link_id,)).fetchone()
     _history(ctx, 'item_purchase_link', link_id, _snapshot_link(previous) if previous else None,
              _snapshot_link(current), audit_reason)
@@ -110,10 +113,12 @@ def _projection(conn, line_id, item_id):
     return reference, document
 
 
-def _materialize(ctx, item_id, line_id, *, reason, preserve_manual):
+def _materialize(ctx, item_id, line_id, *, reason, preserve_manual, reactivate):
     reference, projected = _projection(ctx.conn, line_id, item_id)
     existing = ctx.conn.execute('SELECT * FROM item_purchases WHERE item_id=? AND line_id=?',
                                 (item_id, line_id)).fetchone()
+    if existing and not existing['active'] and not reactivate:
+        return existing
     current = json.loads(existing['document']) if existing else None
     document = keep_manual(current, projected) if preserve_manual else projected
     if existing and json.loads(existing['document']) == document and existing['active']:
@@ -133,16 +138,16 @@ def _deactivate(ctx, item_id, line_id, reason):
                         active=False, previous=existing, reason=reason)
 
 
-def _retarget_records(ctx, line_id, reason):
+def _retarget_records(ctx, line_id, reason, *, reactivate):
     rows = ctx.conn.execute("SELECT * FROM item_purchase_links WHERE line_id=? AND status='confirmed'", (line_id,))
     for link in rows:
-        _materialize(ctx, link['item_id'], line_id, reason=reason, preserve_manual=True)
+        _materialize(ctx, link['item_id'], line_id, reason=reason, preserve_manual=True, reactivate=reactivate)
 
 
 def refresh_imported_lines(ctx, line_ids):
-    """Re-import refreshes order-sourced facts and never inserts a second link."""
+    """Re-import refreshes order-sourced facts and does not revive a record the user revoked."""
     for line_id in line_ids:
-        _retarget_records(ctx, line_id, ctx._audit_reason or '导入购买参考资料')
+        _retarget_records(ctx, line_id, ctx._audit_reason or '导入购买参考资料', reactivate=False)
 
 
 def _present_record(row):
@@ -157,8 +162,9 @@ def _present_link(conn, row):
     archived = bool(line) and not line['active']
     return {'id': row['id'], 'item_id': row['item_id'], 'line_id': row['line_id'],
             'order_id': line['source_order_id'] if line else None,
-            'status': row['status'], 'status_label': STATUS_LABELS[row['status']],
+            'status': row['status'], 'status_label': status_label(row['status'], row['actor']),
             'reason': row['reason'], 'evidence': json.loads(row['evidence']), 'source': row['source'],
+            'actor': row['actor'],
             'version': row['version'], 'updated_at': row['updated_at'],
             'source_archived': archived, 'source_note': ARCHIVED_SOURCE if archived else None}
 
@@ -241,7 +247,7 @@ class RecordItemPurchase(_ItemPurchaseCommand):
         purchase_id = identifier(purchase_id)
         if _record_row(ctx.conn, purchase_id):
             raise DomainError('id_taken', '购买记录编号已使用')
-        document = apply_changes(empty_document(), self.payload.get('changes'))
+        document = apply_changes(empty_document(), self.payload.get('changes'), source=fact_source(ctx.actor))
         _save_record(ctx, purchase_id, item['id'], None, document, active=True, previous=None, reason=reason)
         return Result(item_purchases(ctx.conn, item['id']), status=201)
 
@@ -258,7 +264,8 @@ class UpdateItemPurchase(Command):
         if current is None or current['item_id'] != item['id']:
             raise DomainError('not_found', '购买记录不存在')
         _expect_version(current['version'], self.payload.get('version'), '购买记录已更新，请重新查看', strict=True)
-        document = apply_changes(json.loads(current['document']), self.payload.get('changes'))
+        document = apply_changes(json.loads(current['document']), self.payload.get('changes'),
+                                 source=fact_source(ctx.actor))
         _save_record(ctx, purchase_id, item['id'], current['line_id'], document,
                      active=bool(current['active']), previous=current, reason=reason)
         return item_purchases(ctx.conn, item['id'])
@@ -285,11 +292,15 @@ class RevertItemPurchase(Command):
             raise DomainError('not_found', '没有这条购买信息历史')
         before = json.loads(history['before_json']) if history['before_json'] else None
         if before is None:
-            _save_record(ctx, purchase_id, item['id'], current['line_id'], json.loads(current['document']),
-                         active=False, previous=current, reason=reason)
+            restored_line, document, active = current['line_id'], json.loads(current['document']), False
         else:
-            _save_record(ctx, purchase_id, item['id'], before.get('line_id'), before['document'],
-                         active=bool(before.get('active', True)), previous=current, reason=reason)
+            restored_line = before.get('line_id')
+            document, active = before['document'], bool(before.get('active', True))
+        link = _link_row(ctx.conn, item['id'], restored_line) if restored_line else None
+        if active and link is not None and link['status'] in ('rejected', 'unlinked'):
+            active = False
+        _save_record(ctx, purchase_id, item['id'], restored_line, document,
+                     active=active, previous=current, reason=reason)
         return item_purchases(ctx.conn, item['id'])
 
 
@@ -320,7 +331,10 @@ class DecidePurchaseLink(_ItemPurchaseCommand):
         source = self.payload.get('source') or 'manual'
         if source not in ('manual', 'match'):
             raise DomainError('invalid', '关联来源只能是人工或候选')
-        evidence = _evidence(self.payload.get('evidence')) if 'evidence' in self.payload else []
+        if 'evidence' not in self.payload or self.payload.get('evidence') in (None, ''):
+            evidence = json.loads(existing['evidence']) if existing else []
+        else:
+            evidence = _evidence(self.payload.get('evidence'))
         status = {'confirm': 'confirmed', 'reject': 'rejected', 'unlink': 'unlinked'}.get(action)
         target_line = line_id
         if action == 'correct':
@@ -337,8 +351,6 @@ class DecidePurchaseLink(_ItemPurchaseCommand):
                 _deactivate(ctx, item['id'], line_id, audit)
                 target_line = replacement
             status = 'confirmed' if existing['status'] == 'unlinked' else existing['status']
-            if 'evidence' not in self.payload or self.payload.get('evidence') in (None, ''):
-                evidence = json.loads(existing['evidence'])
             source = existing['source']
         link_id = existing['id'] if existing else str(uuid.uuid5(uuid.UUID(ctx._operation_id), 'link:' + item['id'] + ':' + line_id))
         if existing is None and ctx.conn.execute('SELECT 1 FROM item_purchase_links WHERE id=?', (link_id,)).fetchone():
@@ -346,9 +358,12 @@ class DecidePurchaseLink(_ItemPurchaseCommand):
         reason_text = text(self.payload.get('reason'), required=True, limit=500)
         _save_link(ctx, link_id, item['id'], target_line, status, reason_text, evidence, source, existing, audit)
         if status == 'confirmed':
-            _retarget_records(ctx, target_line, audit)
-        elif action in ('reject', 'unlink'):
+            _retarget_records(ctx, target_line, audit, reactivate=True)
+        if action in ('reject', 'unlink'):
             _deactivate(ctx, item['id'], line_id, audit)
+            _retarget_records(ctx, line_id, audit, reactivate=False)
+        elif action == 'correct' and target_line != line_id:
+            _retarget_records(ctx, line_id, audit, reactivate=False)
         return item_purchases(ctx.conn, item['id'])
 
 

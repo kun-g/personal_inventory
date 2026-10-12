@@ -5,15 +5,20 @@ function purchaseMoney(amount) {
   if (!amount) return '';
   const reason = !amount.known && amount.unknown_reason ? `（${amount.unknown_reason}）` : '';
   const currency = amount.known && amount.currency ? ' ' + amount.currency : '';
-  const source = amount.source === 'manual' ? ' · 人工' : amount.source === 'order' ? ' · 订单' : '';
+  const source = amount.source === 'manual' ? ' · 人工' : amount.source === 'agent' ? ' · 代理' : amount.source === 'order' ? ' · 订单' : '';
   return `<p class="${amount.known ? '' : 'purchase-unknown'}">${escapeHTML(amount.label)} · ${escapeHTML(amount.scope)}：${escapeHTML(amount.text)}${escapeHTML(currency)}${escapeHTML(source)}${escapeHTML(reason)}</p>`;
 }
 
 function purchaseFacts(record) {
   const display = record.display || {};
   const fields = display.fields || {};
-  const value = key => fields[key] && fields[key].value;
-  const bits = [value('platform'), value('shop'), value('order_number'), value('purchased_at'), value('line_label'), value('sku')].filter(Boolean);
+  const marked = key => {
+    const slot = fields[key];
+    if (!slot || slot.value == null || slot.value === '') return '';
+    const tag = slot.source === 'manual' ? '人工' : slot.source === 'agent' ? '代理' : '';
+    return tag ? `${slot.value}（${tag}）` : String(slot.value);
+  };
+  const bits = ['platform', 'shop', 'order_number', 'purchased_at', 'line_label', 'sku'].map(marked).filter(Boolean);
   const amounts = Object.values(display.amounts || {}).map(purchaseMoney).join('');
   const payments = (display.payments || []).map(row => purchaseMoney({...row, label: row.label})).join('');
   const note = display.cost_note ? `<p class="purchase-note">${escapeHTML(display.cost_note)}</p>` : '';
