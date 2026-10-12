@@ -32,10 +32,21 @@ test('sequence numbers continue after a refresh and do not reuse a stored segmen
  assert.equal(recorder.resumePlan([], 4).nextSequence, 4);
 });
 
-test('a segment larger than one request stays local', () => {
+test('a segment larger than one request stays local and is not a silent hole', () => {
  assert.equal(recorder.segmentTooLarge(recorder.MAX_SEGMENT_BYTES), false);
  assert.equal(recorder.segmentTooLarge(recorder.MAX_SEGMENT_BYTES + 1), true);
- assert.match(recorder.recordStatus({oversized: true, pending: 1}), /10 MB/);
+ assert.deepEqual(recorder.chunkPlan(recorder.MAX_SEGMENT_BYTES, 'A'), {parts: 1, oversized: false});
+ assert.deepEqual(recorder.chunkPlan(recorder.MAX_SEGMENT_BYTES + 1, 'A'), {parts: 2, oversized: false});
+ assert.deepEqual(recorder.chunkPlan(recorder.MAX_SEGMENT_BYTES * 2 + 1, 'B'), {parts: 1, oversized: true});
+ assert.match(recorder.recordStatus({oversized: true, pending: 1}), /已留在本机/);
+ assert.match(recorder.recordStatus({oversized: true}), /成片不会生成/);
+});
+
+test('opening the camera again settles the old session and starts a new one', () => {
+ assert.deepEqual(recorder.handoff({id: 'old', ended: false, nextSequence: 4}), {previousId: 'old', startNew: true});
+ assert.deepEqual(recorder.handoff({id: 'old', ended: true}), {previousId: '', startNew: true});
+ assert.deepEqual(recorder.handoff(null), {previousId: '', startNew: true});
+ assert.ok(recorder.END_TIMEOUT_MS > 180000);
 });
 
 test('missing sequence numbers stay missing until those bytes arrive', () => {

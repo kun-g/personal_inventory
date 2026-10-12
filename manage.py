@@ -241,7 +241,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == 'purge-live-recordings':
         from inventory.context import Context
-        from inventory.live.recordings import PurgeRecordings, discard_files
+        from inventory.live.recordings import ConfirmPurge, PurgeRecordings, discard_files
         from inventory.operations import apply as apply_operation
         data = Path(args.data).resolve()
         database = data / 'inventory.sqlite3'
@@ -250,9 +250,12 @@ def main(argv=None):
             with closing(connect(database)) as conn:
                 result = apply_operation(Context(conn, actor='cli', data_dir=data), PurgeRecordings({}))
                 removed = discard_files(data, result.value['removed'])
+                confirmed = apply_operation(
+                    Context(conn, actor='cli', data_dir=data),
+                    ConfirmPurge({'ids': [item['id'] for item in result.value['removed']]}))
         except (OSError, ValueError, sqlite3.Error, DomainError) as exc:
             parser.error(str(exc))
-        print(json.dumps({**result.value, 'files': removed}, ensure_ascii=False, indent=2))
+        print(json.dumps({**result.value, 'files': removed, 'confirmed': confirmed.value['confirmed']}, ensure_ascii=False, indent=2))
     elif args.command == 'migrate':
         try:
             result = migrate(Path(args.data) / 'inventory.sqlite3', dry_run=args.dry_run, legacy=args.legacy)

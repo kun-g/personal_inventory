@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from inventory import _operations_impl as operations
@@ -120,7 +121,7 @@ class AcceptSegment(Command):
 
 
 class PlanFinish(Command):
-    fields = frozenset({'segment_count'})
+    fields = frozenset({'segment_count', 'incomplete'})
     kind = 'live.recording.plan_finish'
     required_operation = False
     receipted = False
@@ -133,14 +134,22 @@ class PlanFinish(Command):
         row = _get(ctx.conn, recording_id)
         if row['status'] == 'deleted':
             raise DomainError('invalid_state', '这段录像已经删除')
-        if row['status'] == 'ready' and row['segment_count'] == count:
-            return public(ctx.conn, row)
         segments = _segment_rows(ctx.conn, recording_id)
         received = {segment['sequence'] for segment in segments}
         if any(sequence > count for sequence in received):
             raise DomainError('invalid', '片段序号超过了结束时声明的数量')
         ended = now()
         missing = [sequence for sequence in range(1, count + 1) if sequence not in received]
+        if self.payload.get('incomplete') is True:
+            ctx.conn.execute(
+                '''UPDATE live_recordings
+                   SET status='concat_failed', segment_count=?, ended_at=?, video_relpath=NULL,
+                       duration_seconds=NULL, error=?, updated_at=?
+                   WHERE id=? AND status!='ready' ''',
+                (count, ended, '有片段超过 10 MB，已留在本机，成片不会生成', ended, recording_id))
+            return public(ctx.conn, _get(ctx.conn, recording_id))
+        if row['status'] in ('ready', 'concat_failed') and row['segment_count'] == count and not missing:
+            return public(ctx.conn, row)
         if missing:
             ctx.conn.execute(
                 '''UPDATE live_recordings
@@ -172,6 +181,8 @@ class StoreAssembly(Command):
         row = _get(ctx.conn, recording_id)
         if row['status'] == 'deleted':
             raise DomainError('invalid_state', '这段录像已经删除')
+        if row['status'] == 'ready' and row['video_relpath']:
+            return public(ctx.conn, row)
         segments = _segment_rows(ctx.conn, recording_id)
         ordered = sorted(segments, key=lambda segment: segment['sequence'])
         received = [segment['sequence'] for segment in ordered]
@@ -247,14 +258,40 @@ class PurgeRecordings(Command):
             paths = [segment['stored_name'] for segment in segments]
             if row['video_relpath']:
                 paths.append(row['video_relpath'])
-            ctx.conn.execute('DELETE FROM live_recording_segments WHERE recording_id=?', (row['id'],))
+            removed.append({'id': row['id'], 'batch_id': row['batch_id'], 'paths': paths})
+        return {'marked': marked, 'removed': removed}
+
+
+class ConfirmPurge(Command):
+    """Mark recordings deleted only after their files have been removed."""
+
+    fields = frozenset({'ids'})
+    kind = 'live.recording.purge_commit'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        ids = self.payload.get('ids')
+        if not isinstance(ids, list):
+            raise DomainError('invalid', '待确认的录像无效')
+        clock = _parse_time(now())
+        confirmed = []
+        for value in ids:
+            recording_id = identifier(value)
+            row = _find(ctx.conn, recording_id)
+            if row is None or row['status'] not in ('ready', 'concat_failed', 'awaiting_segments'):
+                continue
+            due = _parse_time(row['purge_after'])
+            if row['reviewed_at'] is None or due is None or clock is None or due > clock:
+                continue
+            ctx.conn.execute('DELETE FROM live_recording_segments WHERE recording_id=?', (recording_id,))
             ctx.conn.execute(
                 '''UPDATE live_recordings
                    SET status='deleted', error='', updated_at=?
                    WHERE id=?''',
-                (now(), row['id']))
-            removed.append({'id': row['id'], 'batch_id': row['batch_id'], 'paths': paths})
-        return {'marked': marked, 'removed': removed}
+                (now(), recording_id))
+            confirmed.append(recording_id)
+        return {'confirmed': confirmed}
 
 
 def public(conn, row):
@@ -287,31 +324,39 @@ def load(conn, recording_id):
 
 
 def discard_files(data_dir, removed):
-    """Write a retention log, then delete the files named by a committed purge."""
-    root = Path(data_dir) / 'live-recordings'
+    """Log every file that will be deleted, fsync that log, then delete the files."""
+    root = (Path(data_dir) / 'live-recordings').resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     log_path = root / 'purge.log'
     stamp = now()
-    lines = []
+    planned = []
     for record in removed:
-        for relative in record.get('paths') or []:
-            path = _contained(data_dir, relative)
-            lines.append(f'{stamp}\t{record.get("id")}\tbatch={record.get("batch_id") or ""}\t{relative}\n')
-            if path.is_file():
-                path.unlink()
-        folder = _contained(data_dir, record.get('id') or '')
-        if folder.is_dir():
-            for child in sorted(folder.rglob('*'), reverse=True):
-                if child.is_file():
-                    child.unlink()
-                elif child.is_dir():
-                    child.rmdir()
-            if folder.is_dir() and not any(folder.iterdir()):
-                folder.rmdir()
+        folder = _recording_dir(data_dir, record.get('id'))
+        if folder is None:
+            continue
+        files = sorted(path for path in folder.rglob('*') if path.is_file()) if folder.is_dir() else []
+        planned.append((folder, record.get('id'), record.get('batch_id') or '', files))
+    lines = []
+    for _folder, recording_id, batch_id, files in planned:
+        if not files:
+            lines.append(f'{stamp}\t{recording_id}\tbatch={batch_id}\t(no files)\n')
+        for path in files:
+            lines.append(f'{stamp}\t{recording_id}\tbatch={batch_id}\t{path.relative_to(root).as_posix()}\n')
     if lines:
         with log_path.open('a', encoding='utf-8') as handle:
             handle.writelines(lines)
+            handle.flush()
+            os.fsync(handle.fileno())
         log_path.chmod(0o600)
+    for folder, _recording_id, _batch_id, files in planned:
+        for path in files:
+            path.unlink(missing_ok=True)
+        if folder.is_dir():
+            for child in sorted(folder.rglob('*'), reverse=True):
+                if child.is_dir():
+                    child.rmdir()
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
     return len(lines)
 
 
@@ -399,6 +444,18 @@ def _require_hash(ctx, stored_name, digest, size):
     data = path.read_bytes()
     if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
         raise DomainError('invalid', '片段内容和校验不一致')
+
+
+def _recording_dir(data_dir, recording_id):
+    try:
+        recording_id = identifier(recording_id)
+    except DomainError:
+        return None
+    root = (Path(data_dir) / 'live-recordings').resolve()
+    folder = (root / recording_id).resolve()
+    if folder == root or root not in folder.parents:
+        return None
+    return folder
 
 
 def _contained(data_dir, relative):

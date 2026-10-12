@@ -4222,6 +4222,12 @@
       "FinishLiveRecording": {
         "additionalProperties": true,
         "properties": {
+          "incomplete": {
+            "default": false,
+            "description": "有片段超过单次上传上限，已留在拍摄设备上。服务端不拼接，并标成拼接失败。",
+            "title": "Incomplete",
+            "type": "boolean"
+          },
           "segment_count": {
             "title": "Segment Count",
             "type": "integer"

@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import shutil
 import subprocess
+import uuid
 
 
 class AssembleError(Exception):
@@ -49,28 +50,53 @@ def assemble(data_dir, plan):
     destination = _safe(data_dir, relative)
     destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     paths = [_safe(data_dir, name) for name in plan['paths']]
+    produced = False
     try:
         if plan['slice_mode'] == 'A':
             _concat_bytes(paths, destination)
         else:
             _concat_ffmpeg(paths, destination)
+        produced = True
         duration = probe_duration(destination)
+        if plan['slice_mode'] == 'A' and init_header_count(destination) != 1:
+            raise AssembleError('拼接失败：片段里出现了新的文件头，时长和片段对不上')
     except AssembleError as exc:
-        _discard(destination)
+        _discard_attempt(destination, produced or plan['slice_mode'] != 'A')
         return Assembly(ok=False, error=str(exc)[:500])
     if not duration_acceptable(duration, plan.get('started_at'), plan.get('ended_at')):
-        _discard(destination)
+        _discard_attempt(destination, True)
         return Assembly(ok=False, error='拼接失败：视频无法播放或时长不合理')
     destination.chmod(0o600)
     return Assembly(ok=True, duration=round(duration, 3), video_relpath=relative)
 
 
+def init_header_count(path):
+    """Count EBML and ftyp headers. Mode A must stay a single file after concat."""
+    count = 0
+    offset = 0
+    with Path(path).open('rb') as handle:
+        previous = b''
+        while True:
+            block = handle.read(1024 * 1024)
+            if not block:
+                break
+            window = previous + block
+            count += _count_new(window, b'\x1a\x45\xdf\xa3', len(previous), offset)
+            count += _count_ftyp(window, len(previous), offset)
+            offset += len(block)
+            previous = window[-16:]
+    return count
+
+
 def probe_duration(path):
     if shutil.which('ffprobe') is None:
         raise AssembleError('拼接失败：本机没有 ffprobe')
-    proc = subprocess.run(
-        ['ffprobe', '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', str(path)],
-        capture_output=True, text=True, timeout=120, check=False)
+    try:
+        proc = _run(
+            ['ffprobe', '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', str(path)],
+            120)
+    except subprocess.TimeoutExpired as exc:
+        raise AssembleError('拼接失败：处理超时') from exc
     if proc.returncode != 0:
         raise AssembleError('拼接失败：ffprobe 无法读取视频')
     try:
@@ -95,7 +121,7 @@ def probe_duration(path):
 
 
 def _concat_bytes(paths, destination):
-    partial = destination.with_name(destination.name + '.partial')
+    partial = destination.with_name(destination.name + '.partial.' + uuid.uuid4().hex)
     try:
         with partial.open('wb') as handle:
             for path in paths:
@@ -103,20 +129,26 @@ def _concat_bytes(paths, destination):
         partial.chmod(0o600)
         partial.replace(destination)
     except OSError as exc:
-        _discard(partial)
         raise AssembleError('拼接失败：无法写入视频文件') from exc
+    finally:
+        _discard(partial)
 
 
 def _concat_ffmpeg(paths, destination):
     if shutil.which('ffmpeg') is None:
         raise AssembleError('拼接失败：本机没有 ffmpeg')
-    listing = destination.with_name('concat.txt')
+    listing = destination.with_name('concat-' + uuid.uuid4().hex + '.txt')
     lines = ["file '" + str(path.resolve()).replace("'", "'\\''") + "'" for path in paths]
     listing.write_text('\n'.join(lines) + '\n', encoding='utf-8')
     listing.chmod(0o600)
-    proc = subprocess.run(
-        ['ffmpeg', '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', str(listing), '-c', 'copy', str(destination)],
-        capture_output=True, text=True, timeout=180, check=False)
+    try:
+        proc = _run(
+            ['ffmpeg', '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', str(listing), '-c', 'copy', str(destination)],
+            180)
+    except subprocess.TimeoutExpired as exc:
+        raise AssembleError('拼接失败：处理超时') from exc
+    finally:
+        _discard(listing)
     if proc.returncode != 0 or not destination.is_file() or destination.stat().st_size <= 0:
         detail = (proc.stderr or '').strip().splitlines()
         message = detail[-1] if detail else 'ffmpeg concat 失败'
@@ -125,10 +157,13 @@ def _concat_ffmpeg(paths, destination):
 
 
 def _packet_duration(path):
-    proc = subprocess.run(
-        ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-         'packet=pts_time,duration_time', '-of', 'csv=p=0', str(path)],
-        capture_output=True, text=True, timeout=120, check=False)
+    try:
+        proc = _run(
+            ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+             'packet=pts_time,duration_time', '-of', 'csv=p=0', str(path)],
+            120)
+    except subprocess.TimeoutExpired as exc:
+        raise AssembleError('拼接失败：处理超时') from exc
     if proc.returncode != 0:
         return None
     last = 0.0
@@ -175,6 +210,51 @@ def _safe(data_dir, relative):
     if path != root and root not in path.parents:
         raise AssembleError('拼接失败：录像路径无效')
     return path
+
+
+def _run(args, timeout):
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def _count_new(window, needle, carry, offset):
+    found = 0
+    start = 0
+    while True:
+        at = window.find(needle, start)
+        if at < 0:
+            return found
+        if offset + at >= offset + max(0, carry - (len(needle) - 1)):
+            found += 1
+        start = at + 1
+
+
+def _count_ftyp(window, carry, offset):
+    found = 0
+    start = 0
+    while True:
+        at = window.find(b'ftyp', start)
+        if at < 4:
+            if at < 0:
+                return found
+            start = at + 1
+            continue
+        size = int.from_bytes(window[at - 4:at], 'big')
+        absolute = offset + at
+        if size >= 8 and absolute >= offset + max(0, carry - 7):
+            found += 1
+        start = at + 4
+    return found
+
+
+def _discard_attempt(destination, remove_output):
+    parent = destination.parent
+    if parent.is_dir():
+        for path in parent.glob(destination.name + '.partial.*'):
+            _discard(path)
+        for path in parent.glob('concat-*.txt'):
+            _discard(path)
+    if remove_output:
+        _discard(destination)
 
 
 def _discard(path):

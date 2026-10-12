@@ -118,25 +118,29 @@ def install(app):
     @app.post('/api/live/recordings/<recording_id>/end')
     def end_live_recording(recording_id):
         recording_id = _recording_id(recording_id)
-        count = json_body().get('segment_count')
-        ctx = operation_context()
-        for _attempt in range(2):
-            plan = apply(ctx, PlanFinish({'segment_count': count}, target=recording_id))
-            if plan.value.get('assemble') is not True:
-                return operation_response(plan)
-            outcome = assemble(app.config['DATA_DIR'], plan.value)
-            stored = apply(operation_context(), StoreAssembly({
-                'segment_count': count,
-                'digest': plan.value['digest'],
-                'ok': outcome.ok,
-                'duration_seconds': outcome.duration,
-                'error': outcome.error,
-                'video_relpath': outcome.video_relpath,
-            }, target=recording_id))
-            if not stored.value.get('stale'):
-                return operation_response(stored)
-        stored.value.pop('stale', None)
-        return operation_response(stored)
+        body = json_body()
+        count = body.get('segment_count')
+        incomplete = body.get('incomplete') is True
+        with _segment_lock(recording_id):
+            ctx = operation_context()
+            for _attempt in range(2):
+                plan = apply(ctx, PlanFinish(
+                    {'segment_count': count, 'incomplete': incomplete}, target=recording_id))
+                if plan.value.get('assemble') is not True:
+                    return operation_response(plan)
+                outcome = assemble(app.config['DATA_DIR'], plan.value)
+                stored = apply(operation_context(), StoreAssembly({
+                    'segment_count': count,
+                    'digest': plan.value['digest'],
+                    'ok': outcome.ok,
+                    'duration_seconds': outcome.duration,
+                    'error': outcome.error,
+                    'video_relpath': outcome.video_relpath,
+                }, target=recording_id))
+                if not stored.value.get('stale'):
+                    return operation_response(stored)
+            stored.value.pop('stale', None)
+            return operation_response(stored)
 
     @app.post('/api/live/recordings/<recording_id>/batch')
     def link_live_recording(recording_id):

@@ -29,6 +29,7 @@ class StartLiveRecording(WireModel):
 
 class FinishLiveRecording(WireModel):
     segment_count: int
+    incomplete: bool = Field(default=False, description='有片段超过单次上传上限，已留在拍摄设备上。服务端不拼接，并标成拼接失败。')
 
 
 class LinkLiveRecording(WireModel):

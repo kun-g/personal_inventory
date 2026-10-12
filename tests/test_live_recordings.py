@@ -14,7 +14,9 @@ from app import create_app
 from inventory.context import Context
 from inventory.db import connect
 from inventory.live.media import duration_acceptable
-from inventory.live.recordings import MAX_SEGMENT_BYTES, RETENTION_DAYS, PurgeRecordings, StartRecording, discard_files
+from inventory.live.recordings import (
+    MAX_SEGMENT_BYTES, RETENTION_DAYS, ConfirmPurge, PurgeRecordings, StartRecording, discard_files,
+)
 from inventory.operations import apply
 
 H = {'X-Inventory-Client': 'web'}
@@ -187,6 +189,133 @@ def test_purge_command_requires_an_explicit_data_directory(tmp_path):
     assert '"removed": []' in completed.stdout
 
 
+def test_reopened_mode_a_with_a_second_header_is_not_ready(client, tmp_path):
+    app, http = client
+    recording = _start(http, 'A')
+    assert _upload(http, recording, 1, _sample(tmp_path, 'A', name='head', color='red')).status_code == 200
+    assert _upload(http, recording, 2, _sample(tmp_path, 'A', name='tail', color='blue')).status_code == 200
+    ended = http.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 2}, headers=H)
+    assert ended.status_code == 200, ended.json
+    assert ended.json['status'] == 'concat_failed'
+    assert ended.json['video_ready'] is False
+    folder = app.config['DATA_DIR'] / 'live-recordings' / recording
+    assert not (folder / 'video.webm').exists()
+    assert list((folder / 'segments').iterdir())
+
+
+def test_concurrent_end_keeps_one_playable_file(client, tmp_path):
+    import threading
+    app, http = client
+    recording = _start(http, 'A')
+    assert _upload(http, recording, 1, _sample(tmp_path, 'A', seconds=0.3)).status_code == 200
+    results = []
+
+    def once():
+        local = app.test_client()
+        assert local.post('/api/login', json={'password': 'test'}, headers=H).status_code == 200
+        response = local.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 1}, headers=H)
+        results.append((response.status_code, response.get_json()))
+
+    threads = [threading.Thread(target=once) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(results) == 2
+    assert all(code == 200 and body['status'] == 'ready' for code, body in results), results
+    video = app.config['DATA_DIR'] / 'live-recordings' / recording / 'video.webm'
+    assert video.is_file() and video.stat().st_size > 0
+
+
+def test_concat_timeout_is_a_failed_assembly_without_leftover_files(client, tmp_path, monkeypatch):
+    app, http = client
+    recording = _start(http, 'A')
+    assert _upload(http, recording, 1, _sample(tmp_path, 'A', seconds=0.3)).status_code == 200
+
+    def expire(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args[0] if args else 'ffprobe', timeout=1)
+
+    monkeypatch.setattr('inventory.live.media.subprocess.run', expire)
+    ended = http.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 1}, headers=H)
+    assert ended.status_code == 200, ended.json
+    assert ended.json['status'] == 'concat_failed'
+    assert '超时' in ended.json['error']
+    folder = app.config['DATA_DIR'] / 'live-recordings' / recording
+    assert not (folder / 'video.webm').exists()
+    assert list(folder.glob('*.partial*')) == []
+    assert any((folder / 'segments').iterdir())
+    again = http.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 1}, headers=H)
+    assert again.status_code == 200 and again.json['status'] == 'concat_failed'
+    assert not (folder / 'video.webm').exists()
+
+
+def test_oversized_segment_ends_incomplete_without_a_hole(client):
+    app, http = client
+    recording = _start(http, 'A')
+    assert _upload(http, recording, 1, b'\x1a\x45\xdf\xa3' + b'a' * 32).status_code == 200
+    ended = http.post(
+        f'/api/live/recordings/{recording}/end',
+        json={'segment_count': 2, 'incomplete': True}, headers=H)
+    assert ended.status_code == 200, ended.json
+    assert ended.json['status'] == 'concat_failed'
+    assert ended.json['video_ready'] is False
+    assert '10 MB' in ended.json['error']
+    assert not (app.config['DATA_DIR'] / 'live-recordings' / recording / 'video.webm').exists()
+    with app.app_context():
+        kept = app.db().execute(
+            'SELECT sequence FROM live_recording_segments WHERE recording_id=?', (recording,)).fetchall()
+    assert [row['sequence'] for row in kept] == [1]
+
+
+def test_interrupted_purge_logs_first_and_a_second_run_finishes(client, tmp_path, monkeypatch):
+    app, http = client
+    recording = _due_recording(app, http, tmp_path)
+    folder = app.config['DATA_DIR'] / 'live-recordings' / recording
+    extra = folder / 'concat.txt'
+    extra.write_bytes(b'list')
+    video = folder / 'video.webm'
+    planned = _plan(app)
+    assert recording in {item['id'] for item in planned['removed']}
+    with app.app_context():
+        assert app.db().execute('SELECT status FROM live_recordings WHERE id=?', (recording,)).fetchone()['status'] == 'ready'
+    real_unlink = Path.unlink
+    seen = {'n': 0}
+
+    def interrupt(self, *args, **kwargs):
+        seen['n'] += 1
+        real_unlink(self, *args, **kwargs)
+        if seen['n'] == 1:
+            raise OSError('interrupted')
+
+    monkeypatch.setattr(Path, 'unlink', interrupt)
+    with pytest.raises(OSError, match='interrupted'):
+        discard_files(app.config['DATA_DIR'], planned['removed'])
+    log = (app.config['DATA_DIR'] / 'live-recordings' / 'purge.log').read_text(encoding='utf-8')
+    assert recording in log and 'video.webm' in log and 'concat.txt' in log
+    assert video.exists() ^ extra.exists()
+    with app.app_context():
+        assert app.db().execute('SELECT status FROM live_recordings WHERE id=?', (recording,)).fetchone()['status'] == 'ready'
+    monkeypatch.undo()
+    removed = _purge(app)
+    assert recording in {item['id'] for item in removed['removed']}
+    assert not video.exists() and not extra.exists()
+    with app.app_context():
+        status = app.db().execute('SELECT status FROM live_recordings WHERE id=?', (recording,)).fetchone()['status']
+    assert status == 'deleted'
+
+
+def test_empty_recording_id_does_not_delete_the_recording_root(tmp_path):
+    root = tmp_path / 'data' / 'live-recordings'
+    root.mkdir(parents=True)
+    (root / 'purge.log').write_text('keep\n', encoding='utf-8')
+    kept = root / uid()
+    kept.mkdir()
+    (kept / 'video.webm').write_bytes(b'abc')
+    assert discard_files(tmp_path / 'data', [{'id': '', 'batch_id': '', 'paths': ['video.webm']}]) == 0
+    assert (root / 'purge.log').read_text(encoding='utf-8') == 'keep\n'
+    assert (kept / 'video.webm').read_bytes() == b'abc'
+
+
 def _start(http, mode, started=''):
     response = http.post('/api/live/recordings', json={'id': uid(), 'slice_mode': mode, 'started_at': started}, headers=H)
     assert response.status_code == 201, response.json
@@ -201,13 +330,41 @@ def _upload(http, recording, sequence, blob, content_type='video/webm'):
 
 
 def _purge(app):
+    result = _plan(app)
+    discard_files(app.config['DATA_DIR'], result['removed'])
+    conn = connect(app.config['DATA_DIR'] / 'inventory.sqlite3')
+    try:
+        apply(Context(conn, actor='cli', data_dir=app.config['DATA_DIR']),
+              ConfirmPurge({'ids': [item['id'] for item in result['removed']]}))
+    finally:
+        conn.close()
+    return result
+
+
+def _plan(app):
     conn = connect(app.config['DATA_DIR'] / 'inventory.sqlite3')
     try:
         result = apply(Context(conn, actor='cli', data_dir=app.config['DATA_DIR']), PurgeRecordings({}))
     finally:
         conn.close()
-    discard_files(app.config['DATA_DIR'], result.value['removed'])
     return result.value
+
+
+def _due_recording(app, http, tmp_path):
+    sample = _sample(tmp_path, 'A', seconds=0.3)
+    recording = _start(http, 'A')
+    assert _upload(http, recording, 1, sample).status_code == 200
+    assert http.post(f'/api/live/recordings/{recording}/end', json={'segment_count': 1}, headers=H).json['status'] == 'ready'
+    batch_id = uid()
+    reviewed = (datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS + 5)).isoformat()
+    with app.app_context():
+        app.db().execute(
+            '''INSERT INTO batches(id,photos,location_id,status,candidates,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?)''',
+            (batch_id, '[]', 'loc', 'ready', '[{"id":"c","saved":true}]', reviewed, reviewed))
+        app.db().commit()
+    assert http.post(f'/api/live/recordings/{recording}/batch', json={'batch_id': batch_id}, headers=H).status_code == 200
+    return recording
 
 
 def _sample(tmp_path, mode, name='clip', color='red', seconds=0.4):
