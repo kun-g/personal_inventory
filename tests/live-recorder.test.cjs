@@ -24,6 +24,8 @@ test('recording status tells the user what is still on this phone', () => {
  assert.equal(recorder.backlogSeconds(6, 5000), 30);
  assert.equal(recorder.recordStatus({serverStatus: 'concat_failed'}), '拼接失败，片段已保留');
  assert.equal(recorder.recordStatus({failed: true}), '录像未开始，拍照不受影响');
+ assert.equal(recorder.recordStatus({recording: true, pending: 0, silent: true}), '没有录到声音。录制中');
+ assert.equal(recorder.recordStatus({silent: true}), '没有录到声音');
 });
 
 test('sequence numbers continue after a refresh and do not reuse a stored segment', () => {
@@ -69,6 +71,7 @@ test('missing sequence numbers stay missing until those bytes arrive', () => {
 test('mime selection prefers a complete mp4 and still has a webm fallback', () => {
  assert.equal(recorder.pickMime(type => type === 'video/webm'), 'video/webm');
  assert.equal(recorder.pickMime(type => type.startsWith('video/mp4')), 'video/mp4');
+ assert.equal(recorder.pickMime(type => type.includes('opus'), true), 'video/webm;codecs=vp9,opus');
  assert.equal(recorder.BITS_PER_SECOND, 1000000);
  assert.equal(recorder.BACKLOG_SEGMENTS, 6);
 });
@@ -172,6 +175,45 @@ test('an offline reopen keeps every unfinished session until each one uploads an
  assert.equal(counts[ids[1]], 1);
  assert.deepEqual([...indexedDB.stores.segments.keys()], []);
  assert.deepEqual([...indexedDB.stores.meta.keys()].filter(key => String(key).startsWith('session:')), []);
+});
+
+test('a recorder that rejects audio drops the track and remembers the silence', async () => {
+ const indexedDB = memoryIndexedDb();
+ let attempts = 0;
+ class ChoosyRecorder {
+  constructor(stream) {
+   attempts += 1;
+   this.state = 'inactive';
+   if (stream && typeof stream.getAudioTracks === 'function' && stream.getAudioTracks().length) {
+    throw new Error('audio mime unsupported');
+   }
+  }
+  static isTypeSupported() { return true; }
+  start() { this.state = 'recording'; }
+  stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+ }
+ const live = loadRecorder(indexedDB, {
+  MediaRecorder: ChoosyRecorder, setTimeout, clearTimeout,
+  uid() { return '33333333-3333-4333-8333-333333333333'; },
+  async api() { return {status: 'recording'}; },
+ });
+ const statuses = [];
+ live.bindStatus(state => statuses.push(live.recordStatus(state)));
+ const track = {stop() { track.stopped = true; }};
+ const tracks = [track];
+ const stream = {
+  getAudioTracks() { return tracks.slice(); },
+  removeTrack(value) {
+   const index = tracks.indexOf(value);
+   if (index >= 0) tracks.splice(index, 1);
+  },
+ };
+ await live.start(stream, {silent: false});
+ await flush();
+ assert.equal(attempts, 2);
+ assert.equal(track.stopped, true);
+ assert.equal(statuses.at(-1), '没有录到声音。录制中');
+ assert.equal(indexedDB.stores.meta.get('active').silent, true);
 });
 
 test('backfill status and capture alignment stay explicit', () => {

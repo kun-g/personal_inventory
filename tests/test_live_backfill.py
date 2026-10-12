@@ -449,6 +449,60 @@ def test_whisper_command_is_isolated_and_transcribe_is_not_stubbed(tmp_path, mon
     assert recorded['kwargs'].get('start_new_session') is True
 
 
+def test_video_without_audio_skips_transcription_and_still_cuts_from_frames(tmp_path, monkeypatch):
+    video = tmp_path / 'silent.mp4'
+    video.write_bytes(b'video')
+    info = {'streams': [{'codec_type': 'video', 'width': 16, 'height': 16}]}
+    monkeypatch.setattr(intake, 'probe', lambda _video: info)
+    monkeypatch.setattr(intake, 'extract_audio', lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('audio')))
+    monkeypatch.setattr(intake, 'transcribe', lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('speech')))
+    monkeypatch.setattr(intake, 'frame_stats', lambda *_args, **_kwargs: [
+        {'t': 0, 'sharpness': 1, 'motion': 0, 'scene_score': 0},
+        {'t': 0.25, 'sharpness': 2, 'motion': 0, 'scene_score': 0},
+    ])
+    result = intake.extract_to(video, tmp_path / 'out')
+    assert result['transcript'] == {'text': '', 'segments': []}
+    saved = json.loads((tmp_path / 'out' / 'transcript.json').read_text(encoding='utf-8'))
+    assert saved['segments'] == []
+    assert intake.narration_intro([]) == '这段录像没有音轨，没有讲解。请只根据画面切分。'
+    spoken = intake.narration_intro([{'start': 1, 'end': 2, 'text': '杯子'}])
+    assert '杯子' in spoken
+    assert '没有音轨' not in spoken
+
+
+def test_ffmpeg_and_whisper_failures_name_the_local_step(tmp_path, monkeypatch):
+    def run(args, **_kwargs):
+        raise subprocess.CalledProcessError(1, args, stderr=b'Output file does not contain any stream')
+
+    monkeypatch.setattr(intake.subprocess, 'run', run)
+    with pytest.raises(DomainError) as ffmpeg_error:
+        intake.extract_audio(Path('clip.mp4'), Path('audio.wav'))
+    message = ffmpeg_error.value.to_dict()['error']
+    assert '云端' not in message
+    assert message.startswith('ffmpeg 失败：')
+    assert 'does not contain any stream' in message
+    assert ffmpeg_error.value.details['reason'] == 'ffmpeg'
+
+    audio = tmp_path / 'clip.wav'
+    output = tmp_path / 'clip.whisper.json'
+
+    class Failed:
+        returncode = 1
+
+        def communicate(self, timeout=None):
+            return b'', 'whisper: model files are missing'.encode()
+
+    monkeypatch.setattr(intake.shutil, 'which', lambda _name: '/usr/bin/uv')
+    monkeypatch.setattr(intake.subprocess, 'Popen', lambda *_args, **_kwargs: Failed())
+    with pytest.raises(DomainError) as whisper_error:
+        transcribe(audio)
+    spoken = whisper_error.value.to_dict()['error']
+    assert '云端' not in spoken
+    assert spoken.startswith('讲解转写失败：')
+    assert 'model files are missing' in spoken
+    assert not output.exists()
+
+
 def test_real_whisper_worker_skips_without_mlx():
     if shutil.which('uv') is None:
         pytest.skip('uv is not installed')

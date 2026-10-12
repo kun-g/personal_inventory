@@ -29,6 +29,17 @@ async function settleLiveDraft() {
 function releaseLiveDraft() { liveClosing = false; }
 function liveForeignDraft() { return batchUpload.photos.some(photo => photo.source !== 'live'); }
 
+function requestLiveCamera() {
+ const ideal = {facingMode: {ideal: 'environment'}, width: {ideal: 1280}, height: {ideal: 720}};
+ const withSound = stream => ({stream, silent: false});
+ const withoutSound = stream => ({stream, silent: true});
+ // The first call stays in the click turn. Later attempts only run if that one fails.
+ return navigator.mediaDevices.getUserMedia({video: ideal, audio: true}).then(withSound)
+  .catch(() => navigator.mediaDevices.getUserMedia({video: true, audio: true}).then(withSound))
+  .catch(() => navigator.mediaDevices.getUserMedia({video: ideal, audio: false}).then(withoutSound))
+  .catch(() => navigator.mediaDevices.getUserMedia({video: true, audio: false}).then(withoutSound));
+}
+
 function fillLiveLocation() {
  const selected = $('live-location').value || batchUpload.location_id || $('batch-location').value || '';
  $('live-location').innerHTML = locationOptions('选择存放位置', {activeOnly: true, selected});
@@ -379,15 +390,15 @@ async function openLiveCapture() {
  if (params.get('liveSpeech') === '1') $('live-speech').checked = true;
  $('live-status').textContent = '正在打开摄像头…';
  // Start the permission request in the click turn. iOS drops it after an await.
- const streamPromise = navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}, height: {ideal: 720}}, audio: false})
-  .catch(() => navigator.mediaDevices.getUserMedia({video: true, audio: false}));
+ const streamPromise = requestLiveCamera();
  await restoreLiveGroups();
  resetLiveViewState();
  fillLiveLocation();
  if (liveForeignDraft()) $('live-status').textContent = '收集页还有未提交的照片。边拍边录不会覆盖它们；请先保存或清空。';
- let stream;
- try { stream = await streamPromise; }
+ let opened;
+ try { opened = await streamPromise; }
  catch { if (current === liveToken) $('live-status').textContent = '无法打开摄像头。请允许使用摄像头后重试。'; return; }
+ const stream = opened.stream;
  if (current !== liveToken || $('view-live').classList.contains('hidden')) {
   stream.getTracks().forEach(track => track.stop());
   return;
@@ -396,8 +407,9 @@ async function openLiveCapture() {
  video.srcObject = stream;
  await video.play().catch(() => {});
  if (!$('live-status').textContent.startsWith('收集页')) $('live-status').textContent = '把物品拿到画面中央。认出一件就会自动抓一张，看到另一面再补一张。';
+ if (opened.silent && !$('live-status').textContent.includes('没有录到声音')) $('live-status').textContent = '没有录到声音。' + $('live-status').textContent;
  scheduleLiveSample(Math.min(LIVE_SAMPLE_MS, 400));
- if (typeof LiveRecorder !== 'undefined') LiveRecorder.start(stream);
+ if (typeof LiveRecorder !== 'undefined') LiveRecorder.start(stream, {silent: opened.silent});
 }
 
 $('open-live').onclick = () => switchView('live');

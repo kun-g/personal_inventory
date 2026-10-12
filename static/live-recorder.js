@@ -30,17 +30,19 @@ const LiveRecorder = (() => {
  function recordStatus(state) {
   const pending = state && state.pending || 0;
   const uploaded = Number(state && state.uploaded) || 0;
-  if (state && state.oversized) return '有片段超过 10 MB，已留在本机，成片不会生成，拍照不受影响';
-  if (state && state.ending && pending > 0) return '还有 ' + pending + ' 段没传完（已上传 ' + uploaded + '/' + (uploaded + pending) + '），请不要关闭页面';
-  if (state && state.serverStatus === 'concat_failed') return '拼接失败，片段已保留';
-  if (state && state.serverStatus === 'awaiting_segments') return '等待补传 ' + ((state.missing && state.missing.length) || pending) + ' 段';
-  if (state && state.recording && pending > BACKLOG_SEGMENTS) return '上传落后 ' + backlogSeconds(pending, state && state.sliceMs) + ' 秒，建议连 Wi-Fi';
-  if (state && state.recording && pending > 0) return '录制中 · 待上传 ' + pending + ' 段';
-  if (state && state.recording) return '录制中';
-  if (pending > 0) return '待上传 ' + pending + ' 段';
-  if (state && (state.uploaded > 0 || state.serverStatus === 'ready')) return '已上传';
-  if (state && state.failed) return '录像未开始，拍照不受影响';
-  return '';
+  let text = '';
+  if (state && state.oversized) text = '有片段超过 10 MB，已留在本机，成片不会生成，拍照不受影响';
+  else if (state && state.ending && pending > 0) text = '还有 ' + pending + ' 段没传完（已上传 ' + uploaded + '/' + (uploaded + pending) + '），请不要关闭页面';
+  else if (state && state.serverStatus === 'concat_failed') text = '拼接失败，片段已保留';
+  else if (state && state.serverStatus === 'awaiting_segments') text = '等待补传 ' + ((state.missing && state.missing.length) || pending) + ' 段';
+  else if (state && state.recording && pending > BACKLOG_SEGMENTS) text = '上传落后 ' + backlogSeconds(pending, state && state.sliceMs) + ' 秒，建议连 Wi-Fi';
+  else if (state && state.recording && pending > 0) text = '录制中 · 待上传 ' + pending + ' 段';
+  else if (state && state.recording) text = '录制中';
+  else if (pending > 0) text = '待上传 ' + pending + ' 段';
+  else if (state && (state.uploaded > 0 || state.serverStatus === 'ready')) text = '已上传';
+  else if (state && state.failed) text = '录像未开始，拍照不受影响';
+  if (state && state.silent) return text ? '没有录到声音。' + text : '没有录到声音';
+  return text;
  }
  function takeSequence(session) {
   const sequence = Math.max(1, Number(session && session.nextSequence) || 1);
@@ -72,8 +74,10 @@ const LiveRecorder = (() => {
   if (mode === 'A') return {parts: Math.ceil(size / MAX_SEGMENT_BYTES), oversized: false};
   return {parts: 1, oversized: true};
  }
- function pickMime(isTypeSupported) {
-  const types = ['video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+ function pickMime(isTypeSupported, withAudio) {
+  const types = ['video/mp4'];
+  if (withAudio) types.push('video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus');
+  types.push('video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm');
   const supported = types.find(type => !isTypeSupported || isTypeSupported(type) === true);
   return supported || '';
  }
@@ -137,6 +141,7 @@ const LiveRecorder = (() => {
   return {
    id: value.id, mode: value.mode, startedAt: value.startedAt, nextSequence: value.nextSequence,
    ending: value.ending === true, ended: value.ended === true, oversized: value.oversized === true,
+   silent: value.silent === true,
   };
  }
  function saveSession(value, options) {
@@ -174,6 +179,7 @@ const LiveRecorder = (() => {
   return saveSession({
    id: next.id, mode: next.mode, startedAt: next.startedAt, nextSequence: next.nextSequence,
    ending: next.ending === true, ended: next.ended === true, oversized: next.oversized === true,
+   silent: next.silent === true,
   }).catch(error => fail(error));
  }
  function track(task) {
@@ -214,13 +220,31 @@ const LiveRecorder = (() => {
   for (let offset = 0; offset < blob.size; offset += max) parts.push(blob.slice(offset, Math.min(blob.size, offset + max)));
   return parts;
  }
+ function dropAudio(stream) {
+  if (!stream || typeof stream.getAudioTracks !== 'function') return false;
+  const tracks = stream.getAudioTracks();
+  if (!tracks.length) return false;
+  tracks.forEach(track => {
+   track.stop();
+   try { stream.removeTrack(track); } catch { /* The track is already stopped. */ }
+  });
+  return true;
+ }
  function beginRecorder(stream) {
   if (typeof MediaRecorder === 'undefined') { fail(new Error('浏览器不能录像')); return; }
-  const mime = pickMime(type => MediaRecorder.isTypeSupported(type));
+  const audible = stream && typeof stream.getAudioTracks === 'function' && stream.getAudioTracks().length > 0;
+  let mime = pickMime(type => MediaRecorder.isTypeSupported(type), audible);
   let rec;
+  const optionsFor = chosen => (chosen ? {mimeType: chosen, videoBitsPerSecond: BITS_PER_SECOND} : {videoBitsPerSecond: BITS_PER_SECOND});
   try {
-   rec = new MediaRecorder(stream, mime ? {mimeType: mime, videoBitsPerSecond: BITS_PER_SECOND} : {videoBitsPerSecond: BITS_PER_SECOND});
-  } catch (error) { fail(error); return; }
+   rec = new MediaRecorder(stream, optionsFor(mime));
+  } catch (error) {
+   if (!dropAudio(stream)) { fail(error); return; }
+   if (session) session.silent = true;
+   mime = pickMime(type => MediaRecorder.isTypeSupported(type), false);
+   try { rec = new MediaRecorder(stream, optionsFor(mime)); }
+   catch (again) { fail(again); return; }
+  }
   recorder = rec;
   session.stream = stream;
   rec.ondataavailable = event => {
@@ -341,7 +365,7 @@ const LiveRecorder = (() => {
   }
   if (failure) throw failure;
  }
- async function start(stream) {
+ async function start(stream, options) {
   try {
    epoch += 1;
    await stopRecorder();
@@ -356,6 +380,7 @@ const LiveRecorder = (() => {
     ending: false,
     ended: false,
     oversized: false,
+    silent: !!(options && options.silent),
     sliceMs: configuredSliceMs(params),
     recording: true,
     failed: false,
@@ -366,7 +391,12 @@ const LiveRecorder = (() => {
    session.recording = true;
    emit();
    void ensureRecording(session).catch(() => {});
+   const askedForSound = !next.silent;
    beginRecorder(stream);
+   if (session && session.silent && askedForSound) {
+    void remember(session);
+    emit();
+   }
    void resumeLinks().catch(error => {
     if (session) session.detail = error && error.message || '';
     emit();

@@ -49,6 +49,20 @@ function names(photos) {
  return JSON.parse(JSON.stringify(photos));
 }
 
+test('a denied microphone still opens the camera without sound', async () => {
+ const page = harness(20);
+ const calls = [];
+ page.context.navigator = {mediaDevices: {getUserMedia(constraints) {
+  calls.push(constraints.audio === true);
+  if (constraints.audio) return Promise.reject(new Error('denied'));
+  return Promise.resolve({id: 'video-only'});
+ }}};
+ const opened = await page.context.requestLiveCamera();
+ assert.deepEqual(calls, [true, true, false]);
+ assert.equal(opened.silent, true);
+ assert.equal(opened.stream.id, 'video-only');
+});
+
 test('removeLivePhoto puts the still back when the draft save fails', async () => {
  const page = harness(20);
  const hint = {name: '笔', model_visible: false, missing_evidence: '', action: '正面', degraded: ''};
