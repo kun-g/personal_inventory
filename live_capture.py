@@ -27,6 +27,8 @@ def install(app):
         try:
             upload = request.files.get('frame')
             data = upload.read(MAX_HINT_BYTES + 1) if upload is not None else b''
-            return jsonify(describe(app.db(), data, model=app.live_model, timeout=app.live_timeout))
+            context = request.form.get('context') or ''
+            return jsonify(describe(
+                app.db(), data, model=app.live_model, timeout=app.live_timeout, context=context))
         finally:
             app.live_gate.release(key, generation)

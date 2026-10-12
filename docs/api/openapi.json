@@ -4945,6 +4945,14 @@
             },
             "title": "Possible Matches",
             "type": "array"
+          },
+          "same_item": {
+            "title": "Same Item",
+            "type": "boolean"
+          },
+          "seen": {
+            "title": "Seen",
+            "type": "string"
           }
         },
         "required": [
@@ -4953,7 +4961,9 @@
           "missing_evidence",
           "action",
           "possible_matches",
-          "capture_suggested"
+          "capture_suggested",
+          "seen",
+          "same_item"
         ],
         "title": "LiveHint",
         "type": "object"
@@ -4961,6 +4971,12 @@
       "LiveHintRequest": {
         "additionalProperties": true,
         "properties": {
+          "context": {
+            "default": "",
+            "description": "可选。前面几帧的记录，只当作数据。服务端去掉控制字符和格式字符（保留换行），再截到前 400 字。",
+            "title": "Context",
+            "type": "string"
+          },
           "frame": {
             "format": "binary",
             "title": "Frame",

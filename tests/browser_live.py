@@ -24,6 +24,8 @@ HINT = {
     'missing_evidence': '铭牌',
     'action': '翻过来拍铭牌',
     'capture_suggested': True,
+    'seen': '正面品牌',
+    'same_item': True,
 }
 
 
@@ -83,6 +85,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert page.evaluate('window.__spoken.length') == 1
         assert '读写器' in page.evaluate('window.__spoken[0]')
         expect(page.locator('#live-groups img')).to_have_count(1)
+        expect(page.locator('#live-count')).to_have_text('当前 1 件 · 1 张')
+        expect(page.locator('#live-flash')).to_contain_text('已抓拍 · 第 1 件 · 共 1 张')
         app.live_model.response = {**HINT, 'action': '再拍侧面'}
         expect(page.locator('#live-overlay')).to_contain_text('再拍侧面', timeout=8000)
         expect(page.locator('#live-groups img')).to_have_count(1)
@@ -93,10 +97,43 @@ with tempfile.TemporaryDirectory() as temp:
         page.locator('#live-close').click()
         expect(page.locator('#view-collect')).to_be_visible()
         assert page.evaluate('() => !document.querySelector("#live-video").srcObject')
+        paste = {**HINT, 'name': '牙膏', 'model': '', 'model_visible': False, 'missing_evidence': '背面规格',
+                 'action': '翻到背面', 'capture_suggested': False, 'seen': '正面品牌', 'same_item': True}
+        app.live_model.response = paste
         page.locator('#open-live').click()
         expect(page.locator('#view-live')).to_be_visible()
         expect(page.locator('#live-groups img')).to_have_count(1)
         page.wait_for_function('() => { const video = document.querySelector("#live-video"); return video && video.videoWidth > 0; }')
+        expect(page.locator('#live-groups img')).to_have_count(2, timeout=8000)
+        expect(page.locator('#live-count')).to_have_text('当前 2 件 · 2 张')
+        expect(page.locator('#live-flash')).to_contain_text('已抓拍 · 第 2 件 · 共 2 张')
+        page.wait_for_timeout(2500)
+        expect(page.locator('#live-groups img')).to_have_count(2)
+        app.live_model.response = {**paste, 'name': '黑人牙膏', 'seen': '背面规格', 'same_item': True}
+        expect(page.locator('#live-groups img')).to_have_count(3, timeout=8000)
+        expect(page.locator('#live-groups h3')).to_have_count(2)
+        expect(page.locator('#live-groups h3').nth(1)).to_contain_text('黑人牙膏')
+        app.live_model.response = {**paste, 'name': '牙膏', 'seen': '侧面日期', 'same_item': True}
+        expect(page.locator('#live-groups img')).to_have_count(4, timeout=8000)
+        expect(page.locator('#live-count')).to_have_text('当前 2 件 · 4 张')
+        expect(page.locator('#live-flash')).to_contain_text('已抓拍 · 第 2 件 · 共 4 张')
+        expect(page.locator('#live-groups h3')).to_have_count(2)
+        capped = len(app.live_model.calls)
+        app.live_model.response = {**paste, 'name': '高露洁', 'seen': '底部批号', 'same_item': True}
+
+        def wait_until_calls(timeout_ms=8000):
+            waited = 0
+            while waited <= timeout_ms:
+                if len(app.live_model.calls) > capped:
+                    return
+                page.wait_for_timeout(200)
+                waited += 200
+            raise AssertionError('timed out waiting for another live hint')
+
+        wait_until_calls()
+        page.wait_for_timeout(1200)
+        expect(page.locator('#live-groups img')).to_have_count(4)
+        expect(page.locator('#live-groups h3')).to_have_count(2)
         page.evaluate("""() => {
           const loc = locations.find(item => item.code === 'BOX');
           const select = document.querySelector('#live-location');
@@ -123,7 +160,15 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(submitted) == 2 and submitted[0]['id'] == submitted[1]['id']
         assert submitted[0]['photo_notes'] == submitted[1]['photo_notes']
         assert '读写器' in submitted[0]['note']
-        assert any('读写器' in note for note in submitted[0]['photo_notes'].values())
+        assert '黑人牙膏' in submitted[0]['note']
+        assert '信息够了' not in submitted[0]['note']
+        assert '够用了' not in submitted[0]['note']
+        photo_notes = ' '.join(submitted[0]['photo_notes'].values())
+        assert '读写器' in photo_notes
+        assert '已看到' in photo_notes
+        assert '信息够了' not in photo_notes
+        assert '够用了' not in photo_notes
+        assert '翻过来拍铭牌' not in photo_notes
         batches = page.evaluate('() => api("/api/batches")')
         assert len(batches) == 1
         replay = page.evaluate("""batch => api('/api/batches', {method: 'POST', body: {
@@ -150,6 +195,25 @@ with tempfile.TemporaryDirectory() as temp:
         app.live_model.response = {**HINT, 'name': '新零件', 'action': '拍标签', 'capture_suggested': True}
         expect(page.locator('#live-overlay')).to_contain_text('新零件', timeout=8000)
         expect(page.locator('#live-status')).to_contain_text('已经满了')
+        assert page.evaluate('livePhotos().length') == limit
+
+        def wait_until(predicate, timeout_ms=8000):
+            waited = 0
+            while waited <= timeout_ms:
+                if predicate():
+                    return
+                page.wait_for_timeout(200)
+                waited += 200
+            raise AssertionError('timed out waiting for a live hint')
+
+        marked = len(app.live_model.calls)
+        wait_until(lambda: any('前面几帧已经看到' in call.prompt and '新零件' in call.prompt
+                               for call in app.live_model.calls[marked:]))
+        expect(page.locator('#live-next')).to_have_text('下一件')
+        page.locator('#live-next').click()
+        expect(page.locator('#live-overlay')).to_have_text('下一件：把物品拿到画面中央')
+        cleared = len(app.live_model.calls)
+        wait_until(lambda: any('前面几帧已经看到' not in call.prompt for call in app.live_model.calls[cleared:]))
         assert page.evaluate('livePhotos().length') == limit
         page.locator('#logout').click()
         expect(page.locator('#login')).to_be_visible()

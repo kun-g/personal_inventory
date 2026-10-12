@@ -5,7 +5,9 @@ const LIVE_SAMPLE_MS = (() => {
 })();
 let liveToken = 0, liveTimer = 0, liveHinting = false, liveGroups = [], liveURLs = [], livePendingStills = 0, liveStillEpoch = 0;
 let liveClosing = false, liveDraftQueue = Promise.resolve();
-let liveLastSpoken = '', liveLastAuto = '', liveHint = {name: '', model_visible: false, missing_evidence: '', action: ''};
+let liveLastSpoken = '', liveHint = {name: '', model_visible: false, missing_evidence: '', action: '', seen: ''};
+let liveItemSeq = 1, liveFalseStreak = 0, liveCaptureTicket = 0;
+let liveMemory = LiveLogic.emptyMemory(), liveMemoryEpoch = 0, liveCapture = LiveLogic.emptyCapture(1), liveFlashTimer = 0;
 const liveVideo = () => $('live-video');
 
 function livePhotos() { return liveGroups.flatMap(group => group.photos); }
@@ -44,6 +46,7 @@ function renderLiveGroups() {
  }).join('')}</div></section>`).join('');
  document.querySelectorAll('[data-live-index]').forEach(button => button.onclick = () => removeLivePhoto(button.dataset.liveGroup, Number(button.dataset.liveIndex)));
  $('live-shutter').disabled = !liveStillRoom();
+ updateLiveCount();
 }
 
 function renderLiveMatches(matches) {
@@ -89,11 +92,19 @@ function grabLiveFrame(maxEdge, quality) {
  return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
 }
 
-async function rememberLiveStill(hint) {
- if (liveClosing) return;
+async function rememberLiveStill(hint, shot) {
+ let settled = false;
+ const settle = commit => {
+  if (settled) return;
+  settled = true;
+  if (commit) { if (shot && shot.commit) shot.commit(); }
+  else if (shot && shot.rollback) shot.rollback();
+ };
+ if (liveClosing) { settle(false); return; }
  if (!liveStillRoom()) {
   $('live-status').textContent = LiveLogic.FULL_BATCH;
   $('live-shutter').disabled = true;
+  settle(false);
   return;
  }
  livePendingStills++;
@@ -101,14 +112,18 @@ async function rememberLiveStill(hint) {
  $('live-shutter').disabled = !liveStillRoom();
  try {
   const blob = await grabLiveFrame(null, 0.92);
-  if (!blob || liveClosing || epoch !== liveStillEpoch) return;
+  if (!blob || liveClosing || epoch !== liveStillEpoch) { settle(false); return; }
   const photo = await snapshotBatchPhoto(new File([blob], 'live.jpg', {type: 'image/jpeg'}));
-  if (liveClosing || epoch !== liveStillEpoch) return;
+  if (liveClosing || epoch !== liveStillEpoch) { settle(false); return; }
   photo.source = 'live';
-  photo.liveGroup = LiveLogic.groupKey(hint);
-  photo.liveLabel = LiveLogic.overlayText(hint);
-  photo.liveNote = photo.liveLabel;
+  const itemId = shot && shot.itemId != null ? shot.itemId : liveItemSeq;
+  const label = shot && shot.label != null ? shot.label : (liveMemory.name || (hint && hint.name) || '');
+  const note = shot && shot.note != null ? shot.note : LiveLogic.itemNote(label, liveMemory.seen);
+  photo.liveGroup = String(itemId);
+  photo.liveLabel = label;
+  photo.liveNote = note;
   liveDraftKey(photo);
+  let saved = false;
   await enqueueLiveDraft(async () => {
    if (!LiveLogic.canTakeStill(livePhotos().length, BATCH_PHOTO_LIMIT)) {
     $('live-status').textContent = LiveLogic.FULL_BATCH;
@@ -123,18 +138,27 @@ async function rememberLiveStill(hint) {
    }
    let group = liveGroups.find(item => item.key === photo.liveGroup);
    if (!group) liveGroups.push(group = {key: photo.liveGroup, label: photo.liveLabel, photos: []});
-   group.label = photo.liveLabel;
+   if (photo.liveLabel) group.label = photo.liveLabel;
    group.photos.push(photo);
+   saved = true;
    renderLiveGroups();
-   $('live-status').textContent = `已抓到 ${livePhotos().length} 张，结束时提交到待整理。`;
+   const itemNumber = liveGroups.findIndex(item => item.key === photo.liveGroup) + 1;
+   const feedback = LiveLogic.captureFeedback(itemNumber, livePhotos().length);
+   $('live-status').textContent = feedback;
+   flashLiveCapture(feedback);
+   updateLiveCount();
   });
+  settle(saved);
+ } catch (error) {
+  settle(false);
+  throw error;
  } finally {
   livePendingStills--;
   $('live-shutter').disabled = !liveStillRoom();
  }
 }
 
-function showLiveHint(hint) {
+function showLiveHint(hint, capture) {
  liveHint = hint;
  $('live-overlay').textContent = LiveLogic.overlayText(hint);
  renderLiveMatches(hint.possible_matches);
@@ -146,16 +170,44 @@ function showLiveHint(hint) {
   utterance.lang = 'zh-CN';
   speechSynthesis.speak(utterance);
  }
- if (hint.capture_suggested && !hint.degraded) {
-  const key = LiveLogic.autoCaptureKey(hint);
-  if (key !== liveLastAuto) {
-   if (!liveStillRoom()) {
-    $('live-status').textContent = LiveLogic.FULL_BATCH;
-    $('live-shutter').disabled = true;
-   }
-   else { liveLastAuto = key; rememberLiveStill(hint); }
-  }
+ if (capture === false) { updateLiveCount(); return; }
+ const plan = LiveLogic.planAutoCapture(liveCapture, hint);
+ updateLiveCount();
+ if (!plan.capture) { liveCapture = plan.session; return; }
+ if (!liveStillRoom()) {
+  $('live-status').textContent = LiveLogic.FULL_BATCH;
+  $('live-shutter').disabled = true;
+  return;
  }
+ const previous = liveCapture;
+ const ticket = ++liveCaptureTicket;
+ liveCapture = plan.session;
+ const label = liveMemory.name || (hint && hint.name) || '';
+ const note = LiveLogic.itemNote(label, liveMemory.seen);
+ return rememberLiveStill(hint, {
+  itemId: liveItemSeq,
+  label,
+  note,
+  commit() { if (ticket === liveCaptureTicket) liveCapture = plan.committed; },
+  rollback() { if (ticket === liveCaptureTicket) liveCapture = previous; },
+ });
+}
+
+function updateLiveCount() {
+ const node = $('live-count');
+ if (node) node.textContent = LiveLogic.captureSummary(liveGroups.length, livePhotos().length);
+}
+
+function flashLiveCapture(feedback) {
+ const node = $('live-flash');
+ if (!node) return;
+ node.textContent = feedback;
+ node.classList.remove('show');
+ void node.offsetWidth;
+ node.classList.add('show');
+ clearTimeout(liveFlashTimer);
+ liveFlashTimer = setTimeout(() => node.classList.remove('show'), 700);
+ try { if (navigator.vibrate) navigator.vibrate(40); } catch (error) {}
 }
 
 function scheduleLiveSample(delay = LIVE_SAMPLE_MS) {
@@ -177,10 +229,13 @@ async function sampleLiveFrame() {
   try {
    const blob = await grabLiveFrame(480, 0.7);
    if (blob && liveFrameCurrent(token)) {
+    const epoch = liveMemoryEpoch;
     const form = new FormData();
     form.append('frame', blob, 'frame.jpg');
+    const context = LiveLogic.contextText(liveMemory);
+    if (context) form.append('context', context);
     const hint = await api('/api/live/hints', {method: 'POST', body: form, timeout: 10000, background: true});
-    if (liveFrameCurrent(token)) showLiveHint(hint);
+    if (liveFrameCurrent(token) && epoch === liveMemoryEpoch) applyLiveHint(hint, !!context);
    }
   } catch (error) {
    if (liveFrameCurrent(token)) $('live-status').textContent = error.message || '这一帧已跳过';
@@ -216,7 +271,84 @@ async function restoreLiveGroups() {
  renderLiveGroups();
 }
 
+function beginItem(seq) {
+ liveCaptureTicket++;
+ liveItemSeq = seq;
+ liveMemory = LiveLogic.emptyMemory();
+ liveCapture = LiveLogic.emptyCapture(seq);
+ liveFalseStreak = 0;
+}
+
+function resetLiveViewState() {
+ const nextId = liveGroups.reduce((max, group) => Math.max(max, Number(group.key) || 0), 0) + 1;
+ beginItem(nextId);
+}
+
+function liveGroupKeys() {
+ return liveGroups.map(group => group.key);
+}
+
+function liveItemRecord() {
+ const state = liveSessionState();
+ state.context = LiveLogic.contextText(liveMemory);
+ state.labels = liveGroups.map(group => group.label).join(',');
+ state.notes = liveGroups.flatMap(group => group.photos.map(photo => photo.liveNote)).join('|');
+ return state;
+}
+
+function liveSessionState() {
+ return {
+  itemSeq: liveItemSeq,
+  shots: liveCapture.shots,
+  pending: liveCapture.pending === true,
+  seen: liveCapture.seen.slice(),
+  name: liveMemory.name,
+  memorySeen: liveMemory.seen.slice(),
+  retakeStreak: liveMemory.retakeStreak,
+  falseStreak: liveFalseStreak,
+ };
+}
+
+function syncLiveItemLabel() {
+ const group = liveGroups.find(item => item.key === String(liveItemSeq));
+ if (!group) return;
+ const label = liveMemory.name || group.label;
+ const note = LiveLogic.itemNote(label, liveMemory.seen);
+ if (label) group.label = label;
+ for (const photo of group.photos) {
+  if (label) photo.liveLabel = label;
+  photo.liveNote = note;
+ }
+ renderLiveGroups();
+}
+
+function applyLiveHint(hint, hadContext) {
+ const decision = LiveLogic.noteSameItem(liveFalseStreak, hint, hadContext === true);
+ if (decision.switchItem) {
+  beginItem(liveItemSeq + 1);
+  const applied = LiveLogic.absorbMemory(liveMemory, hint);
+  liveMemory = applied.memory;
+  syncLiveItemLabel();
+  return showLiveHint(applied.hint);
+ }
+ liveFalseStreak = decision.falseStreak;
+ // One false frame is not a switch yet. Show it, and keep the current item's memory for the next request.
+ if (liveFalseStreak > 0) return showLiveHint(hint, false);
+ const applied = LiveLogic.absorbMemory(liveMemory, hint);
+ liveMemory = applied.memory;
+ syncLiveItemLabel();
+ return showLiveHint(applied.hint);
+}
+
+function resetLiveItem() {
+ liveMemoryEpoch++;
+ beginItem(liveItemSeq + 1);
+ liveHint = {name: '', model_visible: false, missing_evidence: '', action: '', seen: '', same_item: false};
+ $('live-overlay').textContent = '下一件：把物品拿到画面中央';
+}
+
 async function openLiveCapture() {
+ liveMemoryEpoch++;
  const current = ++liveToken;
  clearTimeout(liveTimer);
  releaseLiveStream();
@@ -227,6 +359,7 @@ async function openLiveCapture() {
  const streamPromise = navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}}, audio: false})
   .catch(() => navigator.mediaDevices.getUserMedia({video: true, audio: false}));
  await restoreLiveGroups();
+ resetLiveViewState();
  fillLiveLocation();
  if (liveForeignDraft()) $('live-status').textContent = '收集页还有未提交的照片。边拍边录不会覆盖它们；请先保存或清空。';
  let stream;
@@ -239,12 +372,13 @@ async function openLiveCapture() {
  const video = liveVideo();
  video.srcObject = stream;
  await video.play().catch(() => {});
- if (!$('live-status').textContent.startsWith('收集页')) $('live-status').textContent = '把物品拿到画面中央。可以手动拍，画面清楚时也会自动抓一张。';
+ if (!$('live-status').textContent.startsWith('收集页')) $('live-status').textContent = '把物品拿到画面中央。认出一件就会自动抓一张，看到另一面再补一张。';
  scheduleLiveSample(Math.min(LIVE_SAMPLE_MS, 400));
 }
 
 $('open-live').onclick = () => switchView('live');
 $('live-shutter').onclick = () => rememberLiveStill(liveHint);
+$('live-next').onclick = () => resetLiveItem();
 $('live-close').onclick = () => switchView('collect');
 $('live-location').onchange = async () => {
  if (liveClosing || !livePhotos().length || liveForeignDraft()) return;
