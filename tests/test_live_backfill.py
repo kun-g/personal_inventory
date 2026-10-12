@@ -3,8 +3,10 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -404,10 +406,10 @@ def test_whisper_command_is_isolated_and_transcribe_is_not_stubbed(tmp_path, mon
     audio = tmp_path / 'clip.wav'
     output = tmp_path / 'clip.whisper.json'
     command = whisper_command(audio, output, model='demo', prompt='测')
-    assert command[:4] == ['uv', 'run', '--with', 'mlx-whisper']
-    assert command[4] == 'python'
-    assert command[5].endswith('whisper_worker.py')
-    assert command[6:] == [str(audio), str(output), '--model', 'demo', '--prompt', '测']
+    assert command[:5] == ['uv', 'run', '--no-project', '--with', 'mlx-whisper']
+    assert command[5] == 'python'
+    assert command[6].endswith('whisper_worker.py')
+    assert command[7:] == [str(audio), str(output), '--model', 'demo', '--prompt', '测']
     assert all(isinstance(part, str) for part in command)
     probe = subprocess.run(
         [sys.executable, '-c',
@@ -435,14 +437,16 @@ def test_whisper_command_is_isolated_and_transcribe_is_not_stubbed(tmp_path, mon
 
     recorded = {}
 
-    def popen(argv, **_kwargs):
+    def popen(argv, **kwargs):
         recorded['argv'] = argv
+        recorded['kwargs'] = kwargs
         return Finished()
 
     monkeypatch.setattr(intake.shutil, 'which', lambda _name: '/usr/bin/uv')
     monkeypatch.setattr(intake.subprocess, 'Popen', popen)
     assert transcribe(audio, model='demo') == payload
     assert recorded['argv'] == whisper_command(audio, output, model='demo', prompt=intake.WHISPER_PROMPT)
+    assert recorded['kwargs'].get('start_new_session') is True
 
 
 def test_real_whisper_worker_skips_without_mlx():
@@ -487,5 +491,139 @@ def test_frame_read_times_out_and_kills_ffmpeg(monkeypatch):
     with pytest.raises(ModelError) as caught:
         frame_stats(Path('clip.mp4'), info)
     assert caught.value.retryable is True
-    assert caught.value.details['reason'] == 'timeout'
+    assert caught.value.details['reason'] == 'local_timeout'
+    assert '云端' not in caught.value.to_dict()['error']
     assert proc.killed is True
+
+
+def _hang_script(path):
+    path.write_text(
+        'import os, signal, sys, time\n'
+        'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+        'child = os.fork()\n'
+        'if child == 0:\n'
+        '    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+        '    with open(sys.argv[1], "w", encoding="utf-8") as handle:\n'
+        '        handle.write(str(os.getpid()))\n'
+        '    time.sleep(30)\n'
+        '    os._exit(0)\n'
+        'if "--byte" in sys.argv:\n'
+        '    os.write(1, b"\\x00")\n'
+        'time.sleep(30)\n',
+        encoding='utf-8')
+
+
+def _assert_dead(pid):
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    os.kill(pid, signal.SIGKILL)
+    raise AssertionError('grandchild still alive')
+
+
+def test_transcribe_timeout_kills_the_grandchild(tmp_path, monkeypatch):
+    script = tmp_path / 'hang.py'
+    pidfile = tmp_path / 'grand.pid'
+    _hang_script(script)
+    monkeypatch.setattr(intake, 'WHISPER_TIMEOUT', 0.4)
+    monkeypatch.setattr(intake, 'STOP_GRACE', 0.2)
+    monkeypatch.setattr(intake.shutil, 'which', lambda _name: sys.executable)
+    monkeypatch.setattr(intake, 'whisper_command', lambda *_args, **_kwargs: [sys.executable, str(script), str(pidfile)])
+    with pytest.raises(ModelError) as caught:
+        transcribe(tmp_path / 'clip.wav')
+    assert caught.value.details['reason'] == 'local_timeout'
+    assert '云端' not in caught.value.to_dict()['error']
+    assert pidfile.is_file()
+    _assert_dead(int(pidfile.read_text(encoding='utf-8')))
+
+
+def test_partial_frame_times_out_and_kills_the_grandchild(tmp_path, monkeypatch):
+    script = tmp_path / 'hang.py'
+    pidfile = tmp_path / 'grand.pid'
+    _hang_script(script)
+    recorded = {}
+    real_popen = subprocess.Popen
+
+    def popen(_args, **kwargs):
+        recorded.update(kwargs)
+        return real_popen([sys.executable, str(script), str(pidfile), '--byte'], **kwargs)
+
+    monkeypatch.setattr(intake.subprocess, 'Popen', popen)
+    monkeypatch.setattr(intake, 'FFMPEG_TIMEOUT', 0.5)
+    monkeypatch.setattr(intake, 'STOP_GRACE', 0.2)
+    info = {'streams': [{'codec_type': 'video', 'width': 16, 'height': 16}]}
+    with pytest.raises(ModelError) as caught:
+        frame_stats(Path('clip.mp4'), info)
+    assert recorded.get('start_new_session') is True
+    assert recorded.get('bufsize') == 0
+    assert caught.value.details['reason'] == 'local_timeout'
+    assert pidfile.is_file()
+    _assert_dead(int(pidfile.read_text(encoding='utf-8')))
+
+
+def test_retry_success_recomputes_retention_and_a_waiting_video_does_not(tmp_path):
+    app, _http = _client(tmp_path)
+    recording, waiting, live_id, supplement_id, waiting_live = uid(), uid(), uid(), uid(), uid()
+    live_stamp, failed_stamp = '2026-08-01T00:00:00+00:00', '2026-09-01T00:00:00+00:00'
+    later_failure, supplement_stamp = '2026-10-11T12:00:00+00:00', '2026-10-11T00:00:00+00:00'
+    with app.app_context():
+        conn = app.db()
+        _batch(conn, live_id, live_stamp)
+        _batch(conn, supplement_id, supplement_stamp, saved=False)
+        _batch(conn, waiting_live, live_stamp)
+        _recording(conn, recording, live_id, stamp=live_stamp)
+        _recording(conn, waiting, waiting_live, status='awaiting_segments', video=False, stamp=live_stamp)
+        conn.execute(
+            '''UPDATE live_recordings SET reviewed_at=?, purge_after=? WHERE id=?''',
+            (live_stamp, '2026-08-31T00:00:00+00:00', waiting))
+        conn.execute(
+            '''INSERT INTO live_backfill_jobs(id,status,progress,found_count,result,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?)''',
+            (recording, 'failed', 1, 0, '{}', live_stamp, failed_stamp))
+        conn.commit()
+
+    failed, removed = _reviewed_row(app, recording)
+    assert failed['reviewed_at'] == failed_stamp
+    assert recording in {item['id'] for item in removed}
+    held, held_removed = _reviewed_row(app, waiting)
+    assert held['reviewed_at'] is None
+    assert waiting not in {item['id'] for item in held_removed}
+
+    with app.app_context():
+        app.db().execute("UPDATE live_backfill_jobs SET status='queued' WHERE id=?", (recording,))
+        app.db().commit()
+    paused, paused_removed = _reviewed_row(app, recording)
+    assert paused['reviewed_at'] == failed_stamp
+    assert recording not in {item['id'] for item in paused_removed}
+
+    with app.app_context():
+        app.db().execute(
+            "UPDATE live_backfill_jobs SET status='failed', updated_at=? WHERE id=?",
+            (later_failure, recording))
+        app.db().commit()
+    again, again_removed = _reviewed_row(app, recording)
+    assert again['reviewed_at'] == failed_stamp
+    assert recording in {item['id'] for item in again_removed}
+
+    with app.app_context():
+        app.db().execute(
+            '''UPDATE live_backfill_jobs SET status='ready', result=? WHERE id=?''',
+            (json.dumps({'batch_ids': [supplement_id]}), recording))
+        app.db().commit()
+    opened, opened_removed = _reviewed_row(app, recording)
+    assert opened['reviewed_at'] is None
+    assert recording not in {item['id'] for item in opened_removed}
+
+    with app.app_context():
+        app.db().execute(
+            'UPDATE batches SET candidates=? WHERE id=?',
+            ('[{"id":"c","saved":true}]', supplement_id))
+        app.db().commit()
+    saved, saved_removed = _reviewed_row(app, recording)
+    assert saved['reviewed_at'] == supplement_stamp
+    assert datetime.fromisoformat(saved['purge_after']) - datetime.fromisoformat(supplement_stamp) == timedelta(days=30)
+    assert recording not in {item['id'] for item in saved_removed}

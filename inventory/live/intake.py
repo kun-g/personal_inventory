@@ -4,9 +4,11 @@ Model and speech calls are injected or imported lazily so tests never hit a live
 Intermediate files belong under a gitignored directory the caller chooses.
 """
 import json
+import os
 import re
 import selectors
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -31,6 +33,8 @@ CARRY_WORDS = ('随身', '在用')
 MAX_BATCH_PHOTOS = 20
 FFMPEG_TIMEOUT = 180
 WHISPER_TIMEOUT = 20 * 60
+STOP_GRACE = 1
+STOP_WAIT = 2
 WHISPER_WORKER = ROOT / 'scripts' / 'video_intake' / 'whisper_worker.py'
 
 SEGMENT_SYSTEM = """你在帮用户把一段「边拍边讲」的库存清点视频切成物品片段。视频里用户手持手机逐件拍物品，口头介绍。
@@ -89,7 +93,7 @@ def _run(args, timeout=FFMPEG_TIMEOUT):
     try:
         return subprocess.run(args, check=True, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise ModelError('timeout') from None
+        raise ModelError('local_timeout', retryable=True) from None
     except FileNotFoundError:
         raise DomainError('invalid', '本机没有 ffmpeg，无法整理录像。') from None
 
@@ -117,7 +121,7 @@ def extract_audio(video, out):
 def whisper_command(audio, output, *, model, prompt):
     """Argv for an isolated mlx-whisper process. The app environment does not install it."""
     return [
-        'uv', 'run', '--with', 'mlx-whisper',
+        'uv', 'run', '--no-project', '--with', 'mlx-whisper',
         'python', str(WHISPER_WORKER),
         str(audio), str(output), '--model', model, '--prompt', prompt,
     ]
@@ -130,28 +134,41 @@ def transcribe(audio, model='mlx-community/whisper-large-v3-turbo'):
     audio = Path(audio)
     output = audio.with_name(audio.stem + '.whisper.json')
     command = whisper_command(audio, output, model=model, prompt=WHISPER_PROMPT)
-    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
         proc.communicate(timeout=WHISPER_TIMEOUT)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        raise ModelError('timeout', retryable=True) from None
+        _stop_group(proc)
+        try:
+            proc.communicate(timeout=STOP_WAIT)
+        except subprocess.TimeoutExpired:
+            pass
+        raise ModelError('local_timeout', retryable=True) from None
     if proc.returncode != 0 or not output.is_file():
         raise ModelError('whisper_failed', retryable=True)
     return json.loads(output.read_text(encoding='utf-8'))
 
 
 def _read_block(stream, size, deadline):
+    """Read until one frame arrives, the pipe closes, or the deadline passes.
+
+    ``read`` on a buffered pipe waits for the whole frame. A producer that
+    writes a few bytes and then stalls must not hold the caller past the deadline.
+    """
+    fd = stream.fileno()
+    os.set_blocking(fd, False)
     selector = selectors.DefaultSelector()
     try:
-        selector.register(stream, selectors.EVENT_READ)
+        selector.register(fd, selectors.EVENT_READ)
         data = bytearray()
         while len(data) < size:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not selector.select(remaining):
                 raise subprocess.TimeoutExpired('ffmpeg', FFMPEG_TIMEOUT)
-            chunk = stream.read(size - len(data))
+            try:
+                chunk = os.read(fd, size - len(data))
+            except BlockingIOError:
+                continue
             if not chunk:
                 break
             data.extend(chunk)
@@ -160,14 +177,47 @@ def _read_block(stream, size, deadline):
         selector.close()
 
 
-def _terminate(proc):
-    if proc.poll() is None:
-        proc.kill()
+def _signal_group(proc, pgid, sig):
+    if pgid is not None and pgid != os.getpgrp():
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+        return
+    if proc.poll() is not None:
+        return
     try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(timeout=5)
+    except OSError:
+        pass
+
+
+def _stop_group(proc):
+    """Stop a child and the grandchildren it started. Neither wait is unbounded."""
+    pid = getattr(proc, 'pid', None)
+    pgid = None
+    if isinstance(pid, int) and pid > 0:
+        try:
+            pgid = os.getpgid(pid)
+        except OSError:
+            pgid = None
+    if proc.poll() is not None:
+        try:
+            proc.wait(timeout=STOP_WAIT)
+        except subprocess.TimeoutExpired:
+            pass
+        return
+    _signal_group(proc, pgid, signal.SIGTERM)
+    try:
+        proc.wait(timeout=STOP_GRACE)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    _signal_group(proc, pgid, signal.SIGKILL)
+    try:
+        proc.wait(timeout=STOP_WAIT)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _frame_metrics(buf, width, height, prev, prev_hist):
@@ -203,7 +253,7 @@ def frame_stats(video, info):
     try:
         proc = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', str(video), '-an', '-vf',
                                  f'fps={SAMPLE_FPS},scale={ANALYSIS_W}:{analysis_h},format=gray', '-f', 'rawvideo', '-'],
-                                stdout=subprocess.PIPE)
+                                stdout=subprocess.PIPE, bufsize=0, start_new_session=True)
     except FileNotFoundError:
         raise DomainError('invalid', '本机没有 ffmpeg，无法整理录像。') from None
     size = ANALYSIS_W * analysis_h
@@ -224,9 +274,9 @@ def frame_stats(video, info):
         if proc.wait(timeout=max(1, remaining)) != 0:
             raise ModelError('frame_failed', retryable=True)
     except subprocess.TimeoutExpired:
-        raise ModelError('timeout', retryable=True) from None
+        raise ModelError('local_timeout', retryable=True) from None
     finally:
-        _terminate(proc)
+        _stop_group(proc)
         if proc.stdout is not None:
             proc.stdout.close()
     return rows

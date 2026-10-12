@@ -267,7 +267,7 @@ class PurgeRecordings(Command):
                  AND status IN ('ready', 'concat_failed', 'awaiting_segments', 'abandoned')''')
         for row in rows:
             due = _parse_time(row['purge_after'])
-            if due is None or clock is None or due > clock:
+            if due is None or clock is None or due > clock or _backfill_busy(ctx.conn, row['id']):
                 continue
             segments = _segment_rows(ctx.conn, row['id'])
             paths = [segment['stored_name'] for segment in segments]
@@ -297,7 +297,7 @@ class ConfirmPurge(Command):
             if row is None or row['status'] not in ('ready', 'concat_failed', 'awaiting_segments', 'abandoned'):
                 continue
             due = _parse_time(row['purge_after'])
-            if row['reviewed_at'] is None or due is None or clock is None or due > clock:
+            if row['reviewed_at'] is None or due is None or clock is None or due > clock or _backfill_busy(ctx.conn, recording_id):
                 continue
             ctx.conn.execute('DELETE FROM live_recording_segments WHERE recording_id=?', (recording_id,))
             ctx.conn.execute(
@@ -439,7 +439,7 @@ def _mark_reviewed(conn):
     marked = 0
     rows = conn.execute(
         '''SELECT * FROM live_recordings
-           WHERE batch_id IS NOT NULL AND reviewed_at IS NULL AND status != 'deleted' ''')
+           WHERE batch_id IS NOT NULL AND status != 'deleted' ''')
     for row in rows:
         batch = conn.execute(
             'SELECT status, candidates, updated_at FROM batches WHERE id=?', (row['batch_id'],)).fetchone()
@@ -453,11 +453,23 @@ def _mark_reviewed(conn):
             continue
         if not all(isinstance(candidate, dict) and candidate.get('saved') is True for candidate in candidates):
             continue
-        anchor = _backfill_anchor(conn, row, batch['updated_at'])
+        decision, anchor = _retention_decision(conn, row, batch['updated_at'])
+        if decision == 'keep':
+            continue
+        if decision == 'clear':
+            if row['reviewed_at'] is None and not row['purge_after']:
+                continue
+            conn.execute(
+                'UPDATE live_recordings SET reviewed_at=NULL, purge_after=NULL, updated_at=? WHERE id=?',
+                (now(), row['id']))
+            marked += 1
+            continue
         reviewed = _parse_time(anchor)
         if reviewed is None:
             continue
         purge_after = (reviewed + timedelta(days=RETENTION_DAYS)).isoformat()
+        if row['reviewed_at'] == anchor and row['purge_after'] == purge_after:
+            continue
         conn.execute(
             'UPDATE live_recordings SET reviewed_at=?, purge_after=?, updated_at=? WHERE id=?',
             (anchor, purge_after, now(), row['id']))
@@ -557,50 +569,64 @@ def _batch_review_time(conn, batch_id):
     return parsed, batch['updated_at']
 
 
-def _backfill_anchor(conn, recording, live_stamp):
-    """When the 30-day clock may start, and from which review time.
+def _backfill_busy(conn, recording_id):
+    job = conn.execute('SELECT status FROM live_backfill_jobs WHERE id=?', (recording_id,)).fetchone()
+    return job is not None and job['status'] in ('queued', 'running', 'retrying')
 
-    A queued or running backfill waits. A failed job, or a recording with no
-    job, does not wait forever. The clock uses the later of the live batch and
-    any supplement batches that had to be reviewed.
+
+def _retention_decision(conn, recording, live_stamp):
+    """('set', stamp), ('clear', None), or ('keep', None).
+
+    A video still waiting for segments, or a backfill that is running again,
+    does not start the clock. A failure keeps the first deadline already
+    written, so another retry cannot push the 30 days out. Success replaces
+    that deadline with the later review time, and waits while supplement
+    batches are still open.
     """
     live_time = _parse_time(live_stamp)
     if live_time is None:
-        return None
+        return 'keep', None
+    if recording['status'] in ('recording', 'awaiting_segments'):
+        return 'clear', None
     if recording['status'] != 'ready' or not recording['video_relpath']:
-        return live_stamp
+        if recording['reviewed_at']:
+            return 'keep', None
+        return 'set', live_stamp
     job = conn.execute(
         'SELECT status, result, updated_at FROM live_backfill_jobs WHERE id=?',
         (recording['id'],)).fetchone()
     if job is None:
-        return live_stamp
+        return 'set', live_stamp
     if job['status'] in ('queued', 'running', 'retrying'):
-        return None
-    moments = [(live_time, live_stamp)]
+        return 'keep', None
     if job['status'] == 'failed':
+        if recording['reviewed_at']:
+            return 'keep', None
+        moments = [(live_time, live_stamp)]
         failed = _parse_time(job['updated_at'])
         if failed is not None:
             moments.append((failed, job['updated_at']))
-        return max(moments)[1]
+        return 'set', max(moments)[1]
     if job['status'] != 'ready':
-        return None
+        return 'keep', None
     try:
         payload = json.loads(job['result'] or '{}')
     except json.JSONDecodeError:
-        return None
+        return 'keep', None
     batch_ids = payload.get('batch_ids') if isinstance(payload, dict) else None
     if not isinstance(batch_ids, list):
-        return None
+        return 'keep', None
+    moments = [(live_time, live_stamp)]
     for batch_id in batch_ids:
         reviewed = _batch_review_time(conn, batch_id)
         if reviewed is None:
-            return None
+            return 'clear', None
         moments.append(reviewed)
     if not batch_ids:
         finished = _parse_time(job['updated_at'])
         if finished is not None:
             moments.append((finished, job['updated_at']))
-    return max(moments)[1]
+    return 'set', max(moments)[1]
 
 
 def _find(conn, recording_id):
