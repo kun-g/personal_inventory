@@ -33,7 +33,10 @@ const LiveLogic = (() => {
   if (!hint || hint.degraded) return '';
   return overlayText(hint);
  }
- function shouldSpeak(enabled, previous, next) {
+ const SPEECH_HELD = '录音时已关闭语音播报，避免被麦克风收成讲解';
+ function shouldSpeak(enabled, previous, next, audible) {
+  // An open microphone would record the prompt and the later narration pass would treat it as speech.
+  if (audible === true) return false;
   return enabled === true && !!next && next !== previous;
  }
  function groupKey(hint) {
@@ -199,6 +202,6 @@ const LiveLogic = (() => {
   }
   return {note, photos};
  }
- return {NOTE_LIMIT, NOTES_TOTAL_LIMIT, FULL_BATCH, FALLBACK_ACTION, RETAKE_LIMIT, CONTEXT_LIMIT, AUTO_SHOT_LIMIT, overlayText, speechText, shouldSpeak, groupKey, hintKey, autoCaptureKey, canTakeStill, acceptHint, dropPhoto, restorePhoto, emptyMemory, emptyCapture, captureFeedback, captureSummary, preferName, itemNote, noteSameItem, planAutoCapture, contextText, absorbMemory, batchText};
+ return {NOTE_LIMIT, NOTES_TOTAL_LIMIT, FULL_BATCH, FALLBACK_ACTION, RETAKE_LIMIT, CONTEXT_LIMIT, AUTO_SHOT_LIMIT, SPEECH_HELD, overlayText, speechText, shouldSpeak, groupKey, hintKey, autoCaptureKey, canTakeStill, acceptHint, dropPhoto, restorePhoto, emptyMemory, emptyCapture, captureFeedback, captureSummary, preferName, itemNote, noteSameItem, planAutoCapture, contextText, absorbMemory, batchText};
 })();
 if (typeof module !== 'undefined') module.exports = LiveLogic;
