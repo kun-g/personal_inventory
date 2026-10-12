@@ -917,6 +917,7 @@ def test_existing_batch_schema_migrates_with_empty_notes(app, client, location):
     with app.app_context(),app.db():
         app.db().execute('ALTER TABLE batches DROP COLUMN note')
         app.db().execute('ALTER TABLE batches DROP COLUMN photo_notes')
+        app.db().execute('DROP TABLE batch_seed_fingerprints')
         app.db().execute('DROP TABLE live_recording_batches')
         app.db().execute('DROP TABLE live_captures')
         app.db().execute('DROP TABLE live_backfill_jobs')

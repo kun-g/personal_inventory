@@ -1030,3 +1030,105 @@ def test_saved_supplement_is_kept_and_annotated(tmp_path):
     assert supplement_id in _review_ids(http)
     assert any(row['saved'] for row in kept.json['candidates'])
     assert supplement_id in http.get(f'/api/live/recordings/{recording}', headers=H).json['backfill']['batch_ids']
+
+
+def _subset(*names):
+    analyzed = _analyzed()
+    analyzed['segments'] = [row for row in analyzed['segments'] if row['label'] in names]
+    analyzed['candidates'] = [row for row in analyzed['candidates'] if row['name'] in names]
+    return analyzed
+
+
+def test_lost_backfill_lease_does_not_freeze_an_untouched_supplement(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from inventory.live.recordings import RETENTION_DAYS
+    app, http = _client(tmp_path)
+    photos, batch, recording = _ready(app, http)
+    calls = {'n': 0}
+
+    def analyze(_app, _job):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            return _analyzed()
+        if calls['n'] == 2:
+            return _subset('红色杯子', '蓝色胶带', '白色充电器')
+        return _subset('蓝色胶带')
+
+    entered, release = threading.Event(), threading.Event()
+    gate = {'arm': False, 'held': False}
+
+    def after_publish():
+        if not gate['arm'] or gate['held']:
+            return
+        gate['held'] = True
+        entered.set()
+        assert release.wait(5)
+
+    app.config['BACKFILL_ANALYZE'] = analyze
+    app.config['BACKFILL_AFTER_PUBLISH'] = after_publish
+    _link(http, recording, batch, photos)
+    assert app.jobs.run_one('backfill') is True
+    view = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    supplement_id = view['backfill']['batch_ids'][0]
+    with app.app_context():
+        conn = app.db()
+        source = conn.execute('SELECT * FROM batches WHERE id=?', (supplement_id,)).fetchone()
+        clone_id = uid()
+        columns = list(source.keys())
+        conn.execute(
+            f"INSERT INTO batches({','.join(columns)}) VALUES({','.join('?' * len(columns))})",
+            [clone_id if column == 'id' else source[column] for column in columns])
+        fingerprint = conn.execute(
+            'SELECT fingerprint FROM batch_seed_fingerprints WHERE batch_id=?',
+            (supplement_id,)).fetchone()['fingerprint']
+        conn.execute(
+            'INSERT INTO batch_seed_fingerprints(batch_id, fingerprint) VALUES(?,?)',
+            (clone_id, fingerprint))
+        payload = json.loads(conn.execute(
+            'SELECT result FROM live_backfill_jobs WHERE id=?', (recording,)).fetchone()['result'])
+        payload['batch_ids'] = [*payload['batch_ids'], clone_id]
+        conn.execute(
+            'UPDATE live_backfill_jobs SET result=? WHERE id=?',
+            (json.dumps(payload, ensure_ascii=False), recording))
+        conn.commit()
+    _requeue(http, recording, batch['id'])
+    gate['arm'] = True
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(app.jobs.run_one, 'backfill')
+        assert entered.wait(5)
+        with app.app_context():
+            app.db().execute(
+                'UPDATE live_backfill_jobs SET started_at=0 WHERE id=?', (recording,))
+            app.db().commit()
+        assert pool.submit(app.jobs.run_one, 'backfill').result(timeout=5) is True
+        release.set()
+        assert first.result(timeout=5) is True
+    done = http.get(f'/api/live/recordings/{recording}', headers=H).json
+    assert done['backfill']['status'] == 'ready'
+    assert done['backfill']['batch_ids'] == [supplement_id]
+    assert clone_id not in done['backfill']['batch_ids']
+    names = {row['name'] for row in http.get(f'/api/batches/{supplement_id}', headers=H).json['candidates']}
+    assert names == {'蓝色胶带'}
+    assert http.get(f'/api/batches/{clone_id}', headers=H).status_code == 404
+    stamp = (datetime.now(timezone.utc) - timedelta(days=1)).replace(microsecond=0).isoformat()
+
+    def save(batch_id):
+        with app.app_context():
+            row = app.db().execute('SELECT candidates FROM batches WHERE id=?', (batch_id,)).fetchone()
+            candidates = json.loads(row['candidates'] or '[]')
+            for candidate in candidates:
+                candidate['saved'] = True
+            app.db().execute(
+                'UPDATE batches SET candidates=?, status=?, updated_at=? WHERE id=?',
+                (json.dumps(candidates, ensure_ascii=False), 'ready', stamp, batch_id))
+            app.db().commit()
+
+    save(batch['id'])
+    waiting, removed = _reviewed_row(app, recording)
+    assert waiting['purge_after'] is None and removed == []
+    save(supplement_id)
+    reviewed, removed = _reviewed_row(app, recording)
+    assert removed == []
+    assert reviewed['reviewed_at'] == stamp
+    assert datetime.fromisoformat(reviewed['purge_after']) - datetime.fromisoformat(stamp) == timedelta(days=RETENTION_DAYS)

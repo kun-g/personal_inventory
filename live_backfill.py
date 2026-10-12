@@ -4,12 +4,11 @@ import uuid
 from pathlib import Path
 
 from inventory.activity import event as activity_event
-from inventory.batches.service import NoteKeptSeed, RetireUnsavedSeed, SeedCandidates
 from inventory.context import Context
 from inventory.errors import DomainError
 from inventory.jobs import JobKind, JobResult, Retry
 from inventory.live.intake import MAX_BATCH_PHOTOS, organize, plan_rows
-from inventory.live.recordings import record_backfill_stage
+from inventory.live.recordings import PublishBackfillSeeds, record_backfill_stage
 from inventory.operations import apply
 from photo_processing import ORIGIN_CONFLICT
 
@@ -65,62 +64,48 @@ def _publish(app, conn, job):
         conn.commit()
     if prepared:
         app.jobs.notify('preview')
-    prior_ids, fingerprints = _prior_seeds(job)
-    batch_ids = []
-    written = {}
+    prior_ids = _prior_seeds(job)
+    groups = []
+    for index, group in enumerate(_groups(prepared)):
+        batch_id = str(uuid.uuid5(uuid.UUID(recording_id), f'live-backfill:{index}'))
+        photos = []
+        candidates = []
+        for row in group:
+            for photo in row['photos']:
+                if photo not in photos:
+                    photos.append(photo)
+            candidates.append({
+                'id': str(uuid.uuid5(uuid.UUID(batch_id), 'candidate:' + row['segment'])),
+                'name': row['name'], 'model': row['model'], 'category': row['category'],
+                'unit': row['unit'], 'notes': row['notes'], 'location_id': row['location_id'],
+                'quantity': row['quantity'], 'precision': row['precision'], 'photos': row['photos'],
+                'identity': 'pending', 'condition': 'untested',
+            })
+        groups.append({
+            'id': batch_id, 'photos': photos, 'location_id': group[0]['location_id'],
+            'note': NOTE, 'candidates': candidates, 'replace_unsaved': True,
+        })
     ctx = Context(conn, actor='worker', data_dir=app.config['DATA_DIR'],
                   photo_exists=app.photo_exists, require_user_photo=app.require_user_photo, jobs=app.jobs)
     activity_event(app.config['DATA_DIR'], 'live.backfill.write.start', recording_id=recording_id)
     try:
-        for index, group in enumerate(_groups(prepared)):
-            batch_id = str(uuid.uuid5(uuid.UUID(recording_id), f'live-backfill:{index}'))
-            photos = []
-            candidates = []
-            for row in group:
-                for photo in row['photos']:
-                    if photo not in photos:
-                        photos.append(photo)
-                candidates.append({
-                    'id': str(uuid.uuid5(uuid.UUID(batch_id), 'candidate:' + row['segment'])),
-                    'name': row['name'], 'model': row['model'], 'category': row['category'],
-                    'unit': row['unit'], 'notes': row['notes'], 'location_id': row['location_id'],
-                    'quantity': row['quantity'], 'precision': row['precision'], 'photos': row['photos'],
-                    'identity': 'pending', 'condition': 'untested',
-                })
-            outcome = apply(ctx, SeedCandidates({
-                'id': batch_id, 'photos': photos, 'location_id': group[0]['location_id'],
-                'note': NOTE, 'candidates': candidates, 'replace_unsaved': True,
-                'seed_fingerprint': fingerprints.get(batch_id, ''),
-            }))
-            batch_ids.append(batch_id)
-            # A kept draft must stay associated with the fingerprint of the last
-            # backfill write. Hashing the draft would make the next run look untouched.
-            if outcome.get('seed_kept'):
-                written[batch_id] = fingerprints.get(batch_id) or 'kept'
-            else:
-                written[batch_id] = outcome['seed_fingerprint']
-        for old in prior_ids:
-            if old in batch_ids:
-                continue
-            retired = apply(ctx, RetireUnsavedSeed({
-                'id': old, 'fingerprint': fingerprints.get(old, ''),
-            }))
-            if retired.get('retired'):
-                continue
-            if retired.get('reason') == 'saved':
-                apply(ctx, NoteKeptSeed({'id': old, 'note': NOTE}))
-            batch_ids.append(old)
-            written[old] = fingerprints.get(old) or 'kept'
+        outcome = apply(ctx, PublishBackfillSeeds({
+            'attempts': job.get('attempts'), 'groups': groups, 'prior_ids': prior_ids,
+            'note': NOTE, 'found_count': len(prepared),
+        }, target=recording_id))
     except Exception as exc:
         activity_event(app.config['DATA_DIR'], 'live.backfill.write.fail',
                        recording_id=recording_id, error=type(exc).__name__)
         raise
+    batch_ids = outcome['batch_ids']
     activity_event(app.config['DATA_DIR'], 'live.backfill.write.end',
                    recording_id=recording_id, count=len(batch_ids))
+    after = app.config.get('BACKFILL_AFTER_PUBLISH')
+    if after is not None:
+        after()
     return JobResult(values={
         'found_count': len(prepared), 'progress': 4,
-        'result': json.dumps(
-            {'batch_ids': batch_ids, 'fingerprints': written}, ensure_ascii=False),
+        'result': json.dumps({'batch_ids': batch_ids}, ensure_ascii=False),
     })
 
 
@@ -136,8 +121,7 @@ def _prior_seeds(job):
         ids = payload.get('batch_ids')
     if not isinstance(ids, list):
         ids = []
-    fingerprints = payload.get('fingerprints') if isinstance(payload.get('fingerprints'), dict) else {}
-    return [item for item in ids if isinstance(item, str)], fingerprints
+    return [item for item in ids if isinstance(item, str)]
 
 
 def record_stage(app, job, stage, phase):

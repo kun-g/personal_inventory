@@ -545,10 +545,10 @@ def record_backfill_stage(conn, job, stage, phase):
 
 
 def _preserved_seed(conn, recording_id):
-    """Keep the last supplement ids and fingerprints across a requeue.
+    """Keep the last supplement ids across a requeue.
 
     The public batch list is cleared so a queued job does not look finished.
-    The next run still knows which untouched batches it may withdraw.
+    Whether a batch is still untouched is stored on the batch itself.
     """
     row = conn.execute('SELECT result FROM live_backfill_jobs WHERE id=?', (recording_id,)).fetchone()
     try:
@@ -560,12 +560,66 @@ def _preserved_seed(conn, recording_id):
     ids = payload.get('batch_ids')
     if not isinstance(ids, list):
         ids = payload.get('prior_batch_ids')
-    fingerprints = payload.get('fingerprints') if isinstance(payload.get('fingerprints'), dict) else {}
     kept = {
         'prior_batch_ids': [item for item in ids if isinstance(item, str)] if isinstance(ids, list) else [],
-        'fingerprints': {key: value for key, value in fingerprints.items() if isinstance(key, str) and isinstance(value, str)},
     }
     return json.dumps(kept, ensure_ascii=False)
+
+
+class PublishBackfillSeeds(Command):
+    """Write supplement batches, their fingerprints, and batch_ids in one transaction."""
+
+    fields = frozenset({'attempts', 'groups', 'prior_ids', 'note', 'found_count'})
+    kind = 'live.backfill.publish'
+    required_operation = False
+    receipted = False
+
+    def _execute(self, ctx):
+        from inventory.batches.service import note_kept_seed, retire_seed, write_seed
+        recording_id = identifier(self.target)
+        attempts = self.payload.get('attempts')
+        if type(attempts) is not int:
+            raise DomainError('invalid', '整理尝试无效')
+        job = ctx.conn.execute(
+            'SELECT status, attempts FROM live_backfill_jobs WHERE id=?', (recording_id,)).fetchone()
+        if job is None or job['status'] != 'running' or job['attempts'] != attempts:
+            raise DomainError('invalid_state', '整理任务已经由新的尝试接手')
+        groups = self.payload.get('groups')
+        if not isinstance(groups, list):
+            raise DomainError('invalid', '整理结果无效')
+        batch_ids = []
+        for group in groups:
+            if not isinstance(group, dict):
+                raise DomainError('invalid', '整理结果无效')
+            outcome = write_seed(ctx, group)
+            batch_id = outcome.get('id')
+            if isinstance(batch_id, str):
+                batch_ids.append(batch_id)
+        prior = self.payload.get('prior_ids')
+        if not isinstance(prior, list):
+            prior = []
+        note = self.payload.get('note') or ''
+        for old in prior:
+            if not isinstance(old, str) or old in batch_ids:
+                continue
+            retired = retire_seed(ctx, old)
+            if retired.get('retired') or retired.get('reason') == 'missing':
+                continue
+            if retired.get('reason') == 'saved':
+                note_kept_seed(ctx, old, note)
+            batch_ids.append(old)
+        found = self.payload.get('found_count')
+        if type(found) is not int:
+            found = 0
+        result = json.dumps({'batch_ids': batch_ids}, ensure_ascii=False)
+        updated = ctx.conn.execute(
+            '''UPDATE live_backfill_jobs
+               SET result=?, found_count=?, progress=?, updated_at=?
+               WHERE id=? AND status='running' AND attempts=?''',
+            (result, found, 4, now(), recording_id, attempts))
+        if updated.rowcount == 0:
+            raise DomainError('invalid_state', '整理任务已经由新的尝试接手')
+        return {'batch_ids': batch_ids}
 
 
 def _queue_backfill(ctx, recording_id):

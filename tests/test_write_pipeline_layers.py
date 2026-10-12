@@ -24,6 +24,7 @@ OWNERS = {
     'attribute_history': 'inventory/items/', 'locations': 'inventory/locations/',
     'candidate_merges': 'inventory/batches/',
     'batches': 'inventory/batches/', 'batch_feedback': 'inventory/batches/',
+    'batch_seed_fingerprints': 'inventory/batches/',
     'item_showcases': 'inventory/showcase/', 'showcase_candidates': 'inventory/showcase/',
     'location_audits': 'inventory/audits/', 'location_audit_lines': 'inventory/audits/',
     'live_recordings': 'inventory/live/', 'live_recording_segments': 'inventory/live/',
