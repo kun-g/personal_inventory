@@ -18,8 +18,13 @@ from inventory.migrations import runner
 from inventory.migrations.schema import compare_baseline
 from manage import backup, import_from_directory, restore
 
-CURRENT_MIGRATIONS = ['0001_baseline.sql', '0002_live_recordings.sql', '0003_live_backfill.sql', '0004_live_recording_batches.sql']
+CURRENT_MIGRATIONS = [
+    '0001_baseline.sql', '0002_live_recordings.sql', '0003_live_backfill.sql',
+    '0004_purchase_references.sql', '0005_live_recording_batches.sql',
+]
 LATER_OBJECTS = {
+    'purchase_orders', 'purchase_lines', 'purchase_lines_order', 'purchase_reference_history',
+    'purchase_reference_history_entity',
     'live_recordings', 'live_recording_segments', 'live_recordings_batch', 'live_recordings_purge',
     'live_backfill_jobs', 'live_captures', 'live_recording_batches',
 }
@@ -140,6 +145,42 @@ def test_repository_migration_numbers():
     assert runner.migration_files()[0].name == '0001_baseline.sql'
     with sqlite3.connect(':memory:') as conn:
         assert runner.schema_status(conn)['target_version'] == len(runner.migration_files())
+
+
+def test_version_four_store_keeps_purchase_rows_and_linked_recording(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1] / 'inventory' / 'migrations'
+    directory = tmp_path / 'migrations'
+    directory.mkdir()
+    for name in CURRENT_MIGRATIONS[:4]:
+        shutil.copyfile(source / name, directory / name)
+    monkeypatch.setattr(runner, 'DIRECTORY', directory)
+    database = tmp_path / 'data' / 'inventory.sqlite3'
+    database.parent.mkdir()
+    assert migrate(database)['applied'] == CURRENT_MIGRATIONS[:4]
+    with sqlite3.connect(database) as conn:
+        assert conn.execute('PRAGMA user_version').fetchone()[0] == 4
+        conn.execute("""INSERT INTO purchase_orders(id,platform,order_number,document,digest,updated_at)
+                        VALUES('order','jd','1','{}','digest','2026-10-12T00:00:00')""")
+        conn.execute("""INSERT INTO purchase_lines(id,source_order_id,document,digest,updated_at)
+                        VALUES('line','order','{}','line-digest','2026-10-12T00:00:00')""")
+        conn.execute("""INSERT INTO purchase_reference_history(
+                            entity_kind,entity_id,before_json,after_json,actor,reason,created_at)
+                        VALUES('order','order',NULL,'{}','web','seed','2026-10-12T00:00:00')""")
+        conn.execute("""INSERT INTO live_recordings(
+                            id,batch_id,status,slice_mode,started_at,created_at,updated_at)
+                        VALUES('rec-linked','batch-1','ready','A','t0','t0','t1')""")
+        conn.execute("""INSERT INTO live_recordings(
+                            id,batch_id,status,slice_mode,started_at,created_at,updated_at)
+                        VALUES('rec-blank','','ready','A','t0','t0','t0')""")
+        conn.execute("""INSERT INTO live_recordings(id,status,slice_mode,started_at,created_at,updated_at)
+                        VALUES('rec-none','ready','A','t0','t0','t0')""")
+    before = state(database)
+    shutil.copyfile(source / CURRENT_MIGRATIONS[4], directory / CURRENT_MIGRATIONS[4])
+    result = migrate(database)
+    after = state(database)
+    assert result['applied'] == [CURRENT_MIGRATIONS[4]] and after[2] == 5
+    assert_previous_rows(before, after)
+    assert after[1]['live_recording_batches'] == [('rec-linked', 'batch-1', 't1')]
 
 
 def migration_directory(tmp_path, monkeypatch, additions):

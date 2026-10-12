@@ -153,6 +153,10 @@ CHROME_PATH='/浏览器可执行文件绝对路径' .venv/bin/python tests/brows
 
 实现参考：[Flask 文件上传](https://flask.palletsprojects.com/en/stable/patterns/fileuploads/)、[MDN IndexedDB](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API)。
 
+## 购买参考资料
+
+订单采集产生的结构化 `report.json` 可通过 `manage.py purchase-import` 导入购买资料表，再用 `purchase-match` 按实物名称、型号、规格或平台 SKU 查询候选。结果保留匹配理由、冲突和字段来源；`purchase-correct` 的修正不会被后续导入覆盖。当前提供本地命令行，照片识别与核对界面尚未联动。详情及证据备份边界见 [购买参考资料](docs/features/purchase-references.md)。
+
 ## 书籍 ISBN 补全
 
 书籍详情的「按 ISBN 补全」依次查询 Open Library、Google Books，查不到时识别已保存的封面和版权页实拍照片。结果先作为候选，核对并选择字段后才写入结构化属性；保留来源和置信度，可撤销。缺 Key、网络失败、查无结果、ISBN 校验错误均显示原因。Google Key 通过 `INVENTORY_GOOGLE_BOOKS_API_KEY` 由现有 `op run` 注入，新增变量后需用启动器重启服务。接口、密钥引用及限制见 [书籍补全](docs/features/book-isbn.md)。

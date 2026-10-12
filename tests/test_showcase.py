@@ -66,6 +66,45 @@ def add_reference(client, entry, **kwargs):
         image_url='https://cdn.brand.example/product.jpg', **kwargs))
 
 
+def test_order_reference_preserves_order_source_and_requires_selection(client, entry):
+    before = client.get('/api/items').json
+    body = mutation(kind='reference', photo_id=candidate_photo(client), official_source=False,
+                    order_source={'platform': 'jd', 'order_number': '12345', 'sku': '900'},
+                    source='must not be labeled as an official source',
+                    source_url='https://item.jd.com/900.html',
+                    image_url='https://img10.360buyimg.com/imgzone/jfs/image.jpg')
+    route = f'/api/items/{entry["id"]}/showcase/candidates'
+    response = client.post(route, headers=H, json=body)
+    assert response.status_code == 201
+    assert response.json['source'] == '京东订单 12345 / SKU 900'
+    assert response.json['kind'] == 'reference'
+    assert state(client, entry)['current']['kind'] == 'cutout'
+    repeated = client.post(route, headers=H, json=body)
+    assert repeated.headers['X-Inventory-Replayed'] == 'true'
+    assert repeated.json['id'] == response.json['id']
+    assert client.get('/api/items').json == before
+
+
+@pytest.mark.parametrize('changes', [
+    {'official_source': True},
+    {'order_source': {'platform': 'jd', 'order_number': '12345'}},
+    {'order_source': {'platform': 'jd', 'order_number': '../secret', 'sku': '900'}},
+    {'source_url': 'https://item.jd.com/901.html'},
+    {'image_url': 'https://img10.360buyimg.com.example/image.jpg'},
+    {'kind': 'generated', 'generation_requested_by_user': True},
+])
+def test_order_reference_rejects_misleading_provenance(client, entry, changes):
+    kind = changes.get('kind', 'reference')
+    body = mutation(kind='reference', photo_id=candidate_photo(client, kind=kind), official_source=False,
+                    order_source={'platform': 'jd', 'order_number': '12345', 'sku': '900'},
+                    source_url='https://item.jd.com/900.html',
+                    image_url='https://img10.360buyimg.com/imgzone/jfs/image.jpg')
+    body.update(changes)
+    route = f'/api/items/{entry["id"]}/showcase/candidates'
+    assert client.post(route, headers=H, json=body).status_code == 400
+    assert not [c for c in state(client, entry)['candidates'] if c['kind'] in ('reference', 'generated')]
+
+
 def test_background_and_holes_keep_border_connected_transparency():
     assert [background_for(c) for c in ['开发板与模块/开发板', '数码', '书籍', '衣物/上装', '配饰', '厨房与餐具/水杯', '自由文本']] == [
         'dark', 'dark', 'warm', 'warm', 'warm', 'studio', 'studio']

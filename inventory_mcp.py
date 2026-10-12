@@ -876,19 +876,26 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
                                       Image(data=response.content, format='jpeg').to_image_content()],
                               structuredContent=metadata)
 
-    @tool(annotations=UPLOAD, description=photo_rules + '提交展示图候选，通过专用入口保存 reference/generated 来源，不改变当前选择。实拍上传（含批次、历史和未关联照片）不能转成候选，候选不能用作实拍；stdio 复用 photo_id 也需类型匹配。reference 只用官方图：提供图片、图片 URL、官方页面 source_url 与来源名称 source，核对后 official_source=true。generated 仅用户明确要求生成后提交，generation_requested_by_user=true，永久标注「AI 生成」。来源下载沿用公网校验。' + RETRY)
+    @tool(annotations=UPLOAD, description=photo_rules + '提交展示图候选，通过专用入口保存 reference/generated 来源，不改变当前选择。实拍上传（含批次、历史和未关联照片）不能转成候选，候选不能用作实拍；stdio 复用 photo_id 也需类型匹配。reference 可用已核对官方图（official_source=true，提供官方页面 source_url 与来源名称 source），或用户要求采用的订单图（order_source={platform:jd,order_number:订单号,sku:商品编号}，official_source=false，source_url 为对应京东商品页，image_url 为已采到的京东图片地址）。订单图保留订单号与 SKU，不冒充官方或实拍，提交前须核对商品与订单证据。generated 仅用户明确要求生成后提交，generation_requested_by_user=true，永久标注「AI 生成」。来源下载沿用公网校验。' + RETRY)
     async def submit_showcase_candidate(item_id: str, kind: Literal['reference', 'generated'], photo: PhotoSource,
                                         reason: str, source_url: str = '', source: str = '', image_url: str = '',
                                         note: str = '', official_source: bool = False,
-                                        generation_requested_by_user: bool = False, request_key: str = '') -> dict:
+                                        generation_requested_by_user: bool = False, request_key: str = '',
+                                        order_source: dict | None = None) -> dict:
         item_id = str(uuid.UUID(item_id))
-        if kind == 'reference' and (not official_source or not source_url or not source or not (image_url or photo.url)):
+        if kind == 'reference' and order_source is None and (not official_source or not source_url or not source or not (image_url or photo.url)):
             raise InventoryError('请核对官方来源，并提供 source_url、source 和 image_url（或图片 url）')
         if kind == 'generated' and not generation_requested_by_user:
             raise InventoryError('仅在用户明确要求生成时提交生成图候选')
         fields = dict(kind=kind, reason=reason_text(reason), source_url=source_url, source=source,
                       image_url=image_url or photo.url or '', note=note, official_source=official_source,
                       generation_requested_by_user=generation_requested_by_user)
+        if order_source is not None:
+            from inventory.showcase.service import reference_source
+            fields['order_source'] = order_source
+            if kind != 'reference':
+                raise InventoryError('订单图片必须作为参考图提交')
+            reference_source(fields)
         try:
             with anyio.fail_after(PHOTO_TOOL_TIMEOUT):
                 prepared = (await anyio.to_thread.run_sync(prepare_photos, [photo], client.checkout,

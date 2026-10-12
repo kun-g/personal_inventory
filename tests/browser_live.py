@@ -81,10 +81,16 @@ def exercise_link_while_upload_lags(app, port):
         page.locator('#live-finish').click()
         expect(page.locator('#view-batch')).to_be_visible(timeout=20000)
         recording_id = page.evaluate('window.__liveRecordingId')
-        linked = page.evaluate("""async id => {
-          const response = await fetch('/api/live/recordings/' + id, {headers: {'X-Inventory-Client': 'web'}});
-          return response.json();
-        }""", recording_id)
+        deadline = time.monotonic() + 10
+        linked = None
+        while time.monotonic() < deadline:
+            linked = page.evaluate("""async id => {
+              const response = await fetch('/api/live/recordings/' + id, {headers: {'X-Inventory-Client': 'web'}});
+              return response.json();
+            }""", recording_id)
+            if linked.get('batch_id'):
+                break
+            page.wait_for_timeout(200)
         assert linked['batch_id'], linked
         assert linked['backfill']['status'] == ''
         assert linked['video_ready'] is False

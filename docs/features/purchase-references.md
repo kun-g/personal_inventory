@@ -1,0 +1,90 @@
+# 购买参考资料
+
+购买记录用于实物入库和分类时补充身份线索。当前交付本地结构化导入、可解释的候选查询、参考资料修正；照片识别自动调用、网页核对入口和采用建议后的库存关联尚未接入。
+
+## 数据与来源
+
+`inventory/purchases/service.py` 是公开领域入口。SQLite 迁移 `0004_purchase_references.sql` 增加：
+
+| 数据 | 保存内容 |
+| --- | --- |
+| `purchase_orders` | 平台、订单号、店铺、历史时间/状态、金额与支付构成、采集完整性、证据位置 |
+| `purchase_lines` | 订单内商品、品牌、型号、选款、属性、购买数量、赠品关系、原始整理字段与单独的修正字段 |
+| `purchase_reference_history` | 导入更新、归档和修正的前后值、actor、原因、操作编号 |
+
+订单以 `平台:订单号` 标识；商品沿用来源适配器的条目标识。不同平台的 SKU、同款的多次购买分别保留。导入不写库存、位置或批次；查询结果不建议当前数量、位置或实物状态。
+
+导入接受 `schema_version=2` 的完整 `report.json`，从固定字段提取来源订单及商品，不复制原始 HTML、收货地址、电话和授权链接参数。E 卡支付仍单独保存，订单实付不等于现金余款；赠品保留取得关系与依据，未分摊成本保持空值。
+
+标准化字段完整保存在数据库。证据与图片仍位于导入时明确指定的私有 `evidence_root`，数据库保存相对路径及已有哈希。**需要同时保留、备份采集目录和数据库**；现有库存备份只包含数据库与库存照片，不会自动收集这份外部采集目录。当前未实现证据附件搬运或路径重定位。
+
+## 导入与修正
+
+```sh
+# 默认预览，缺失的目标目录也不会创建。
+.venv/bin/python manage.py purchase-import artifacts/jd-orders/web/report/report.json \
+  --evidence-root artifacts/jd-orders --data artifacts/purchase-reference-demo
+
+# 显式指定目标目录后执行；不会启动应用或后台识别。
+.venv/bin/python manage.py purchase-import artifacts/jd-orders/web/report/report.json \
+  --evidence-root artifacts/jd-orders --data artifacts/purchase-reference-demo --apply
+
+.venv/bin/python manage.py purchase-stats --data artifacts/purchase-reference-demo
+```
+
+先验证输入，再创建/升级目标数据库。重复导入相同内容不增加商品或历史行。每份报告是所含订单的完整商品快照：更新其中的订单，不删除没有出现在本次报告中的其他订单；同一订单内移除的旧商品条目标记为归档，证据、修正和历史仍保留。列表级资料不会降级已有详情。
+
+适配器需保持条目标识稳定。同一个条目标识出现不同的已知 SKU 时，整次导入失败；条目标识改变会形成新记录，旧记录归档，修正不会自动转移给可能是另一个商品的新记录。第一版按最近导入的同级快照更新，尚无跨设备冲突合并或自动判断两个详情快照新旧的能力。
+
+```sh
+.venv/bin/python manage.py purchase-show 'jd:示例订单号:main' --data artifacts/purchase-reference-demo
+
+# corrections.json 示例：{"model":"用户核对的完整型号"}。
+# 值为 null 表示撤销该字段修正，恢复导入值。
+.venv/bin/python manage.py purchase-correct 'jd:示例订单号:main' \
+  --data artifacts/purchase-reference-demo --version 1 \
+  --changes artifacts/corrections.json --reason '核对标签后的修正' \
+  --operation-id '00000000-0000-4000-8000-000000000001'
+```
+
+修正独立于导入事实，后续补采保留修正值；属性修正按键覆盖，其他来源属性保留，平台商品编号保持来源身份。冲突版本拒绝覆盖，同一操作编号重试返回原回执。分类校验使用 `taxonomy.json`。CLI 的 actor 是 `cli`，记录修正不代表经过了额外的人类确认流程，调用者须保留真实核对依据。
+
+所有写操作经过 `operations.apply`；查询仅通过只读连接，不迁移、初始化位置或恢复任务。真实库写入前先备份；开发与演示使用显式的临时数据目录。
+
+## 查询与建议
+
+```sh
+.venv/bin/python manage.py purchase-match --data artifacts/purchase-reference-demo \
+  --brand '示例牌' --model 'XY-100' --properties '{"容量":"256GB"}'
+
+.venv/bin/python manage.py purchase-match --data artifacts/purchase-reference-demo \
+  --platform jd --sku '示例SKU'
+
+.venv/bin/python manage.py purchase-match --data artifacts/purchase-reference-demo --query '物品名称关键词'
+```
+
+领域接口为 `match_references(conn, clues, limit=5)`，返回候选、相符理由、冲突字段、尚未核实的字段，以及待采用的字段建议和来源。最多返回 20 个候选；同款多笔订单分别展示。`rank_score` 只用于排序，不是概率；所有结果都需要核对，`automatic_match=false`。
+
+- 同平台 SKU、完整型号与品牌是较强线索；商品文字包含型号但结构化型号缺失时明确说明。数字型号有完整边界，`50503` 不匹配 `505030A`。
+- 多词查询要求至少 80% 的词命中，且带数字的词必须命中，避免相邻代际混淆。只用商品条目自己的名称；有名称时不使用可能混入同单其他商品的订单总标题。“适用/兼容”之后的文字不作身份线索，明确设备配件与本体候选分开。
+- `鼠标`、`袜子`、`3D打印` 等泛称不作型号锚点，也不建议填入型号。只提供产品系列而缺少代际的型号仍标记待核实；已有完整型号不被较粗的系列值覆盖。
+- 第一版使用确定性文字检索，尚无图像相似度、语义检索或通用中文分词，查无结果不能证明没买过；配件、服务和泛称识别仅覆盖有限规则，弱候选仍可能错误。
+- 已知型号、品牌和规格冲突会显示为 `conflicting`，不给出填入建议。字段未知时标记待核实；颜色、容量和长度支持少量明确格式的解析与单位归一，未覆盖的写法保留不确定性。
+- 历史选款优先于当前商品页同名属性，建议保留逐字段来源。查询提供的型号不会被订单型号自动覆盖。分类建议使用项目分类表并注明规则来源。
+- 明确取消、退款、服务或权益记录单列在 `excluded`，没有实物补全建议。服务识别只覆盖明确来源标记与有限的专用标题规则，其他记录仍需核对。
+
+当前没有调用云端模型，也没有传输购买资料。以后接入识别时，只向识别上下文传入少量相关候选及必要商品字段；订单内容作为数据使用，保留与照片直接证据的区别。
+
+已有库存可以先以只读快照的名称、型号和非敏感属性调用同一查询接口，按 `item_id` 与库存版本保存候选建议。现有分类作为比较值，不自动采用候选分类。2026-10-12 的私有回放已验证这种离线对照；它尚不是应用内的关联功能，也没有持久化用户确认关系。下一步需要把候选查询接入物品详情/识别上下文，并在采用时重新读版本、核对字段来源和保存关联证据。
+
+## 订单图片作为展示参考
+
+用户要求使用订单商品图时，可通过已有 `submit_showcase_candidate` 提交 `kind=reference` 候选，并提供 `order_source={"platform":"jd","order_number":"订单号","sku":"商品编号"}`。此时 `official_source=false`，`source_url` 必须为同一 SKU 的 `https://item.jd.com/<sku>.html`，`image_url` 必须为已核对的京东图片地址。当前仅支持京东。
+
+订单图与官方图是两种来源，不能同时声明。候选的来源名称由服务端保存为“京东订单 <订单号> / SKU <商品编号>”，保留原图片地址和说明；仍显示为参考图，不添加到实拍列表。来源字段表示调用者已核对的订单证据，接口不会登录平台重新验证订单，也不表示已建立库存与订单的正式关联关系。确认采用仍走原展示图选择接口及独立版本，不修改物品身份、数量或原照片。
+
+使用前实际检查图片：分辨率足够不代表内容有效，平台失效占位图必须排除；促销文案、当前价格不能当作历史购买事实。URL 对应的原尺寸图片可直接保存，不将缩略图上采样后声称高清。
+
+## 验证
+
+`tests/test_purchase_references.py` 覆盖去重、跨平台、原始与修正字段共存、操作回执、版本冲突、列表不降级详情、旧条目归档、型号/规格冲突、字段来源、服务和退款分离、隐私字段过滤以及只读查询。迁移另跑 `tests/test_migrations.py`，写边界由 `tests/test_write_pipeline_layers.py` 检查。
