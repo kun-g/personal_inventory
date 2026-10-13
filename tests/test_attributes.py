@@ -343,7 +343,7 @@ def test_attribute_extraction_failure_is_logged_and_recognition_completes(app, c
         raise RuntimeError('extractor unavailable')
 
     monkeypatch.setattr(recognition, 'extract_attributes', fail)
-    assert app.run_recognition_job()
+    assert app.jobs.run_one('recognition')
     assert categories == ['开发板与模块/开发板']
     job = client.get(f'/api/items/{item["id"]}/recognition').json
     assert job['status'] == 'ready'
