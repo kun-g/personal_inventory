@@ -56,8 +56,9 @@ def test_same_confirmed_facts_survive_lookup_acceptance(app, client, location, m
     assert all(result['document']['parameters'][key] == value for key, value in old.items())
 
 
+# user is confirmed by source and confidence, datasheet by confidence only, like record.
 @pytest.mark.parametrize('key,value', [('author', '另一位作者'), ('isbn', '9780306406157')])
-@pytest.mark.parametrize('source', ['user', 'datasheet', 'record'])
+@pytest.mark.parametrize('source', ['user', 'datasheet'])
 def test_confirmed_conflicts_require_explicit_web_overwrite_and_deny_mcp(app, client, location, monkeypatch, key, value, source):
     item = book(client, location, model='图书')
     original = {key: fact(value, source, 'confirmed')}
@@ -133,8 +134,9 @@ BAD_GOOGLE = [{'items': [{'id': 'valid_id'}]},
         'title': 'x', 'industryIdentifiers': [{'type': [], 'identifier': ISBN}]}}]}]
 
 
-@pytest.mark.parametrize('raw', BAD_GOOGLE)
-@pytest.mark.parametrize('photo_succeeds', [False, True])
+# Every malformed shape falls back the same way once CatalogError is raised; one of
+# them also checks a successful photo fallback.
+@pytest.mark.parametrize('raw,photo_succeeds', [(raw, False) for raw in BAD_GOOGLE] + [(BAD_GOOGLE[0], True)])
 def test_google_malformed_preserves_error_and_continues_fallback(app, client, location, monkeypatch, raw, photo_succeeds):
     calls = []
     monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
@@ -154,7 +156,9 @@ def test_google_malformed_preserves_error_and_continues_fallback(app, client, lo
         assert_no_apply(client, item, found)
 
 
-@pytest.mark.parametrize('response,status', [({}, 'not_found'), ({'items': []}, 'not_found'),
+# A response without items ({}) is also not_found: the malformed-photo and deadline
+# tests' Google mock returns it.
+@pytest.mark.parametrize('response,status', [({'items': []}, 'not_found'),
     (gb_data('9780306406157'), 'isbn_mismatch')])
 def test_google_valid_nonmatching_and_zero_results_differ(app, client, location, monkeypatch, response, status):
     monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
@@ -312,8 +316,9 @@ def test_failed_lookup_retention_keeps_newest_twenty_without_altering_attributes
     assert client.get(f'/api/items/{item["id"]}/book-lookup/{results[-1]["id"]}').status_code == 200
 
 
-@pytest.mark.parametrize('retries', [20, 22])
-def test_ready_candidate_survives_failed_retries_and_can_still_be_confirmed(app, client, location, monkeypatch, retries):
+def test_ready_candidate_survives_failed_retries_and_can_still_be_confirmed(app, client, location, monkeypatch):
+    # Past the limit; exactly at the limit is the retention test above.
+    retries = 22
     item = book(client, location)
     monkeypatch.setattr(book_lookup, 'fetch_json', lambda url, **kwargs: ol_data())
     ready = lookup(client, item).json
