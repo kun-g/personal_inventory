@@ -454,12 +454,33 @@ def test_whisper_worker_help_does_not_need_mlx():
 
 @pytest.mark.skipif(os.environ.get('INVENTORY_TEST_WHISPER') != '1' or sys.platform != 'darwin',
                     reason='opt-in local mlx-whisper smoke test')
-def test_real_whisper_environment_imports_mlx():
-    # The same isolated uv environment as whisper_command, without downloading.
-    probe = subprocess.run(
-        ['uv', 'run', '--no-project', '--offline', '--with', 'mlx-whisper', 'python', '-c', 'import mlx_whisper'],
-        capture_output=True, text=True, timeout=300)
-    assert probe.returncode == 0, probe.stderr
+def test_real_whisper_worker_transcribes_generated_speech(tmp_path, monkeypatch):
+    # transcribe() runs whisper_worker.py through whisper_command's isolated uv environment,
+    # offline: uv must already cache mlx-whisper and Hugging Face the default model
+    # (mlx-community/whisper-large-v3-turbo, about 1.5 GB). Prefetch both once with
+    #   uv run --no-project --with mlx-whisper python -c "from huggingface_hub import \
+    #   snapshot_download; snapshot_download('mlx-community/whisper-large-v3-turbo')"
+    # mlx-whisper decodes audio with the ffmpeg CLI, which must be on PATH. macOS `say`
+    # generates the clip with the Tingting voice; add it under System Settings >
+    # Accessibility > Spoken Content > System Voice > Manage Voices if `say -v '?'` lacks it.
+    audio = tmp_path / 'clip.wav'
+    subprocess.run(['say', '-v', 'Tingting', '-o', str(audio), '--file-format=WAVE',
+                    '--data-format=LEI16@16000', '下一个，开发板，一块。'], check=True, timeout=60)
+    monkeypatch.setenv('UV_OFFLINE', '1')
+    monkeypatch.setenv('HF_HUB_OFFLINE', '1')
+    result = transcribe(audio)
+    assert set(result) == {'language', 'model', 'segments'}
+    assert (result['language'], result['model']) == ('zh', 'mlx-community/whisper-large-v3-turbo')
+    assert result['segments']
+    for segment in result['segments']:
+        assert set(segment) == {'start', 'end', 'text', 'words', 'no_speech_prob'}
+        assert 0 <= segment['start'] <= segment['end']
+        assert segment['text'] and segment['text'] == segment['text'].strip()
+        assert 0 <= segment['no_speech_prob'] <= 1
+        assert segment['words']
+        for word in segment['words']:
+            assert set(word) == {'start', 'end', 'word'} and word['start'] <= word['end']
+    assert intake.clean_transcript(result)  # the consumer keeps the spoken Chinese
 
 
 def test_frame_read_times_out_and_kills_ffmpeg(monkeypatch):
@@ -821,14 +842,14 @@ def test_reclaimed_backfill_lease_drops_the_late_result(tmp_path):
     import threading
     app, http = _client(tmp_path)
     photos, batch, recording = _ready(app, http)
-    entered, release = threading.Event(), threading.Event()
+    entered, release, released = threading.Event(), threading.Event(), []
     calls = {'n': 0}
 
     def analyze(_app, _job):
         calls['n'] += 1
         if calls['n'] == 1:
             entered.set()
-            assert release.wait(5)
+            released.append(release.wait(5))
             return {'segments': [], 'candidates': []}
         return _analyzed()
 
@@ -843,6 +864,8 @@ def test_reclaimed_backfill_lease_drops_the_late_result(tmp_path):
         assert pool.submit(app.jobs.run_one, 'backfill').result(timeout=5) is True
         release.set()
         assert first.result(timeout=5) is True
+    # The reclaimed attempt's outcome is dropped, so check the wait here.
+    assert released == [True]
     view = http.get(f'/api/live/recordings/{recording}', headers=H).json
     assert view['backfill']['status'] == 'ready'
     assert view['backfill']['found'] == 3
@@ -974,7 +997,7 @@ def test_lost_backfill_lease_does_not_freeze_an_untouched_supplement(tmp_path):
             return _subset('红色杯子', '蓝色胶带', '白色充电器')
         return _subset('蓝色胶带')
 
-    entered, release = threading.Event(), threading.Event()
+    entered, release, released = threading.Event(), threading.Event(), []
     gate = {'arm': False, 'held': False}
 
     def after_publish():
@@ -982,7 +1005,7 @@ def test_lost_backfill_lease_does_not_freeze_an_untouched_supplement(tmp_path):
             return
         gate['held'] = True
         entered.set()
-        assert release.wait(5)
+        released.append(release.wait(5))
 
     app.config['BACKFILL_ANALYZE'] = analyze
     app.config['BACKFILL_AFTER_PUBLISH'] = after_publish
@@ -1023,6 +1046,8 @@ def test_lost_backfill_lease_does_not_freeze_an_untouched_supplement(tmp_path):
         assert pool.submit(app.jobs.run_one, 'backfill').result(timeout=5) is True
         release.set()
         assert first.result(timeout=5) is True
+    # The reclaimed attempt's outcome is dropped, so check the wait here.
+    assert released == [True]
     done = http.get(f'/api/live/recordings/{recording}', headers=H).json
     assert done['backfill']['status'] == 'ready'
     assert done['backfill']['batch_ids'] == [supplement_id]

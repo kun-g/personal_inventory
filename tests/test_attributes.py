@@ -329,6 +329,29 @@ def test_recognition_candidate_is_not_written_until_confirm(app, client, locatio
     assert client.get(f'/api/items/{item["id"]}/attributes').json['history'][0]['reason'] == '核对识别出的属性'
 
 
+def test_attribute_extraction_failure_is_logged_and_recognition_completes(app, client, location,
+                                                                          monkeypatch, caplog):
+    import recognition
+    item = board(client, location)
+    candidate = dict(name='ESP32 开发板', category='开发板与模块/开发板', model='ESP32-DevKitC-32E',
+                     evidence='丝印', uses='实验', uncertainty='核对电压', confidence='high')
+    app.model_context.model = FakeVisionModel(responses=[candidate])
+    categories = []
+
+    def fail(paths, category, **kwargs):
+        categories.append(category)
+        raise RuntimeError('extractor unavailable')
+
+    monkeypatch.setattr(recognition, 'extract_attributes', fail)
+    assert app.jobs.run_one('recognition')
+    assert categories == ['开发板与模块/开发板']
+    job = client.get(f'/api/items/{item["id"]}/recognition').json
+    assert job['status'] == 'ready'
+    assert job['candidate'] == candidate
+    assert '属性抽取失败 (RuntimeError)' in caplog.text
+    assert client.get(f'/api/items/{item["id"]}/attributes').json['version'] == 0
+
+
 def test_batch_commit_confirms_attributes_and_drops_a_mismatched_category(app, client, location):
     pid = photo(client)[0]
     bid = uid()

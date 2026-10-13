@@ -126,12 +126,14 @@ for(const change of ['note','location','clear','submit'])test(`${change} invalid
  if(change==='location'){h.element('batch-location').value='new-box';await h.element('batch-location').onchange();}
  if(change==='clear')await h.element('batch-clear').onclick();
  if(change==='submit'){
+  // submitBatchUpload catches the request error, so assert what the request saw out here.
+  const seen=[];
   h.context.api=async()=>{
-   assert.equal(h.run('batchConflict'),null);
-   assert.equal(h.element('batch-open-original').classList.contains('hidden'),true);
+   seen.push([h.run('batchConflict'),h.element('batch-open-original').classList.contains('hidden')]);
    throw new Error('网络中断');
   };
   await h.element('batch-start').onclick();
+  assert.deepEqual(seen,[[null,true]]);
  }
  assert.equal(h.run('batchConflict'),null);
  assert.equal(h.element('batch-open-original').classList.contains('hidden'),true);

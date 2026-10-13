@@ -217,12 +217,18 @@ def test_default_lan_login_and_write(app_factory):
         assert client.post('/api/locations', json=location(), headers=headers).status_code == 201
 
 
-def test_qr_uses_configured_external_url(monkeypatch, app_factory):
-    monkeypatch.setenv('INVENTORY_PUBLIC_URL', PUBLIC)
+# An empty value equals an unset one: the QR code points at the requesting host.
+@pytest.mark.parametrize('configured,expected', [
+    (PUBLIC, PUBLIC), (None, 'http://192.168.1.5:8766'), ('', 'http://192.168.1.5:8766'),
+])
+def test_qr_uses_configured_external_url_or_the_request_host(monkeypatch, app_factory, configured, expected):
+    if configured is not None:
+        monkeypatch.setenv('INVENTORY_PUBLIC_URL', configured)
     client = app_factory().test_client()
-    assert client.post('/api/login', json={'password': 'test-password'}, headers=H).status_code == 200
+    host = dict(headers=H, base_url='http://192.168.1.5:8766')
+    assert client.post('/api/login', json={'password': 'test-password'}, **host).status_code == 200
     payload = location()
-    assert client.post('/api/locations', json=payload, headers=H).status_code == 201
+    assert client.post('/api/locations', json=payload, **host).status_code == 201
     import app as app_module
     real_make = app_module.qrcode.make
     encoded = []
@@ -232,8 +238,8 @@ def test_qr_uses_configured_external_url(monkeypatch, app_factory):
         return real_make(value)
 
     monkeypatch.setattr(app_module.qrcode, 'make', capture)
-    assert client.get(f'/api/locations/{payload["id"]}/qr').status_code == 200
-    assert encoded == [PUBLIC + '/?location=' + payload['id']]
+    assert client.get(f'/api/locations/{payload["id"]}/qr', **host).status_code == 200
+    assert encoded == [expected + '/?location=' + payload['id']]
 
 
 @pytest.mark.parametrize('trusted', [False, True])

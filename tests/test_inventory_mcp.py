@@ -292,25 +292,29 @@ def test_item_repeated_undo_requires_new_key_and_retry_replays(tmp_path):
 # remaining budget. Both tools share write_photos and replay in the receipt test below.
 @pytest.mark.parametrize('tool_name,failure', [('create_item', 'timeout'), ('collect_photos', 'missing')])
 def test_location_warning_failure_preserves_committed_success_and_replay(tmp_path, monkeypatch, tool_name, failure):
-    import time
+    import inventory_mcp
     app = create_app(tmp_path / 'data', testing=True)
     backend = httpx.WSGITransport(app)
     loc_id = str(uuid.uuid4())
     posts = []
+    spent = [0.0]
     def handler(request):
-        if request.method == 'GET' and request.url.path == '/api/locations':
-            if failure == 'missing':
-                return httpx.Response(200, json=[])
-            time.sleep(0.3)
+        if failure == 'missing' and request.method == 'GET' and request.url.path == '/api/locations':
             return httpx.Response(200, json=[])
+        if failure == 'timeout' and request.url.path.startswith('/api/operations/'):
+            # Each write, first commit or replay, spends the whole tool budget.
+            spent[0] += inventory_mcp.PHOTO_TOOL_TIMEOUT
         if request.method == 'POST':
             posts.append(request.url.path)
         return backend.handle_request(request)
     client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler))
     client.json('POST', '/api/locations', json=dict(id=loc_id, name='盒', code='BOX'))
-    # The advisory read exhausts the remaining operation budget after the write has committed.
+    # The advisory read gets no budget after the write has committed. Only the clock that
+    # write_photos budgets with moves; the event loop keeps real time, so neither the write
+    # nor the read races the wall clock. An unbounded read would find the active location.
     if failure == 'timeout':
-        monkeypatch.setattr('inventory_mcp.PHOTO_TOOL_TIMEOUT', 0.2)
+        real_time = anyio.current_time
+        monkeypatch.setattr(anyio, 'current_time', lambda: real_time() + spent[0])
     async def workflow():
         server = create_server(client)
         args = dict(location_id=loc_id, photos=[{'base64': base64.b64encode(photo_bytes()).decode()}])

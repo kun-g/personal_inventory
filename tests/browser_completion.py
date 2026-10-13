@@ -26,10 +26,13 @@ with tempfile.TemporaryDirectory() as temp:
     phase = os.environ.get('COMPLETION_DELETE_PHASE', 'queued')
     outcome = os.environ.get('COMPLETION_OUTCOME', 'ready')
     started, release = threading.Event(), threading.Event()
+    released = []
     def recognizer(paths):
         if phase == 'running':
             started.set()
-            assert release.wait(15), 'test did not release the running recognizer'
+            # The job runner turns an exception here into a failed job, which the
+            # failed outcome expects anyway; the script checks this after the join.
+            released.append(release.wait(15))
         if outcome == 'failed':
             raise ValueError('synthetic recognition failure')
         return dict(name='测试卫衣', category='衣物/上装', model='', evidence='', uses='', uncertainty='', confidence='medium',
@@ -87,6 +90,7 @@ with tempfile.TemporaryDirectory() as temp:
                 release.set()
                 worker.join(timeout=10)
                 assert not worker.is_alive()
+                assert released == [True], 'test did not release the running recognizer in time'
             else:
                 assert app.run_recognition_job()
             if outcome == 'ready':
