@@ -4,7 +4,7 @@
 
 ## 角色
 
-协调者负责调度、判断和验收，包括把需求写成 Issue、派发 worktree、安排评审、合并与操作真实库存，不写产品代码。开发默认交给 Codex，探索性任务（例如视频入库验证）交给 Claude Code。
+协调者负责调度、判断和验收，包括把需求写成 Issue、派发 worktree、安排评审、合并与操作真实库存，不写产品代码。开发和修复默认交给 Claude Code（Orca agent id `claude`），cursor-agent（`cursor`）作为后备；Codex 只做用户点名的任务，例如 computer use 采集（2026-10-13 用户要求）。
 
 ## 并发与派发
 
