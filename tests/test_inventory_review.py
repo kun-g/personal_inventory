@@ -230,10 +230,54 @@ def test_whitelist_denies_external_symlink_and_read_does_not_discover_unlisted(t
     (directory / 'escape.png').symlink_to(outside)
     seed['candidates'][0]['images'] = [{'path': 'escape.png'}]
     write_json(directory / 'seed.json', seed)
+    before = (directory / 'seed.json').read_bytes()
     store = ReviewStore(directory)
-    assert store.by_id['A01']['images'][0]['url'] is None
+    image = store.by_id['A01']['images'][0]
+    assert image['url'] is None and image['unavailable'] == '照片不在媒体白名单内'
     assert outside.resolve() not in store.media.values()
     assert str(outside) not in json.dumps(store.published)
+    assert (directory / 'seed.json').read_bytes() == before
+    assert not (directory / 'answers.json').exists()
+
+
+def test_partial_unavailable_photos_and_split_source_do_not_rewrite_files(tmp_path):
+    directory = tmp_path / 'review'
+    seed = make_review(directory)
+    (directory / 'notes.txt').write_text('not a photo', encoding='utf-8')
+    seed['candidates'][1]['images'] = [
+        {'photo_id': 'shared', 'boxes': [[.6, .3, .3, .5]]},
+        {'path': 'missing.png'},
+        {'path': 'notes.txt'},
+    ]
+    seed['candidates'].append({
+        'review_id': 'A05', 'name': '拆出的盖', 'region': '桌面',
+        'parent_review_id': 'A02', 'images': [{'photo_id': 'other'}],
+    })
+    write_json(directory / 'seed.json', seed)
+    answers = {'schema_version': 2, 'review_id': seed['review_id'], 'revision': 1,
+               'answers': {'A02': annotation()}, 'manual': []}
+    write_json(directory / 'answers.json', answers)
+    before = {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+    store = ReviewStore(directory)
+    images = store.by_id['A02']['images']
+    assert images[0]['url'] and 'unavailable' not in images[0]
+    assert images[1]['url'] is None and images[1]['unavailable'] == '照片文件不存在'
+    assert images[2]['url'] is None and images[2]['unavailable'] == '照片格式不支持'
+    assert store.by_id['A05']['parent_review_id'] == 'A02'
+    assert 'parent_review_id' not in store.by_id['A01']
+    assert {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()} == before
+
+
+@pytest.mark.parametrize('parent', ['no-such', 'A01'])
+def test_invalid_split_source_is_refused_without_rewriting_seed(tmp_path, parent):
+    seed = make_review(tmp_path)
+    seed['candidates'][0]['parent_review_id'] = parent
+    write_json(tmp_path / 'seed.json', seed)
+    before = (tmp_path / 'seed.json').read_bytes()
+    with pytest.raises(ValueError, match='拆分来源'):
+        ReviewStore(tmp_path)
+    assert (tmp_path / 'seed.json').read_bytes() == before
+    assert not (tmp_path / 'answers.json').exists()
 
 
 def test_seed_removal_cannot_silently_erase_existing_answer(review):

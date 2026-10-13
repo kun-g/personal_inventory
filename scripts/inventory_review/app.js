@@ -87,7 +87,7 @@ function visibleManual(query) {
     if (state.openOnly && !needsAction({review_id: row.id}, row)) return false
     if (!query) return true
     return [row.id, row.name, row.model, row.notes].join(' ').toLowerCase().includes(query)
-  }).map(row => ({ ...row, review_id: row.id, manual: true, inventory_state: 'unmatched', number: row.id, images: manualImages(row), timestamps_seconds: [], next_check: row.parent_review_id ? '从 ' + row.parent_review_id + ' 拆出' : '手动补充' }))
+  }).map(row => ({ ...row, review_id: row.id, manual: true, inventory_state: 'unmatched', number: row.id, images: manualImages(row), timestamps_seconds: [], next_check: '手动补充' }))
 }
 
 function progress() {
@@ -228,6 +228,9 @@ function manualImages(row) {
   return (state.seed.candidates.find(c => c.review_id === row.parent_review_id)?.images || []).map(i => ({...i, boxes: [], box_warning: ''}))
 }
 function allAnswers() { return {...state.answers, ...Object.fromEntries(state.manual.map(r => [r.id, r]))} }
+function splitSource(candidate) {
+  return candidate.parent_review_id ? '从 ' + candidate.parent_review_id + ' 拆出' : ''
+}
 function imageHtml(candidate, image, interactive = true) {
   const targets = Core.targetsFor(allCandidates(), allAnswers(), image.photo_id, candidate.review_id)
   const current = targets.filter(t => t.active)
@@ -358,7 +361,10 @@ function cardHtml(candidate) {
   const answer = candidate.manual ? candidate : answerFor(candidate.review_id, candidate)
   const id = candidate.review_id
   const open = state.expanded === id
-  const thumb = (candidate.images || []).find(image => image.url)
+  const images = candidate.images || []
+  const thumb = images.find(image => image.url)
+  const missingCount = images.filter(image => !image.url).length
+  const source = splitSource(candidate)
   const complete = isComplete(answer)
   const unique = uniqueMatch(candidate)
   const match = unique
@@ -370,6 +376,8 @@ function cardHtml(candidate) {
         ${thumb ? `<span class="thumb">${imageHtml(candidate, thumb, false)}</span>` : '<span class="thumb"></span>'}
         <span class="text"><strong><span class="candidate-number" style="background:${Core.colorFor(id)}">${escapeHtml(candidate.number || id)}</span> ${escapeHtml(answer.name || candidate.name || '未命名补充项')}</strong>
           <span class="tag">${escapeHtml(candidate.region || '')}</span>
+          ${source ? `<span class="tag">${escapeHtml(source)}</span>` : ''}
+          ${missingCount ? `<span class="tag open">${missingCount} 张照片失效</span>` : ''}
           <span class="tag ${complete ? 'done' : 'open'}">${complete ? '已作答' : '未完成'}</span>
           <span class="tag disposition">${escapeHtml(dispositionText(answer))}</span>
           <span class="muted">${escapeHtml(id)}</span>
@@ -387,20 +395,33 @@ function cardHtml(candidate) {
   </article>`
 }
 
-function bodyHtml(candidate, answer) {
-  const shots = (candidate.images || []).filter(image => image.url).map(image => `<figure class="shot">
+function shotHtml(candidate, answer, image, othersAvailable) {
+  if (!image.url) {
+    const reason = image.unavailable || '照片无法显示'
+    const rest = othersAvailable ? '其余照片仍可核对。' : ''
+    return `<figure class="shot shot-missing">
+      <span class="image-stage image-missing" role="img" aria-label="${escapeAttr(reason)}"><span class="missing-photo">${escapeHtml(image.photo_id)}：${escapeHtml(reason)}</span></span>
+      <p class="hint">${escapeHtml(reason)}。${escapeHtml(rest)}</p>
+    </figure>`
+  }
+  return `<figure class="shot">
       ${imageHtml(candidate, image)}
       <div class="legend">${legendHtml(image.photo_id, candidate.review_id)}</div>
       <button type="button" data-zoom="${escapeAttr(image.url)}" data-candidate="${escapeAttr(candidate.review_id)}" data-photo="${escapeAttr(image.photo_id)}" data-seconds="${escapeAttr(image.seconds ?? '')}">放大${image.seconds == null ? '' : ' ' + fmtTime(image.seconds)}</button>
       <details><summary>调整定位框</summary><label>[x,y,w,h] · 0..1 · 多个框用数组
       <textarea data-boxes="${escapeAttr(image.photo_id)}">${escapeHtml(state.boxInputs[candidate.review_id]?.[image.photo_id] ?? JSON.stringify(Core.boxesFor(candidate, answer, image.photo_id)))}</textarea></label>
       <button data-clear-boxes="${escapeAttr(image.photo_id)}">清除本项此图定位</button><small>坐标基于整张显示图；留 [] 表示无定位。编辑后保存核对。</small></details>
-    </figure>`).join('')
+    </figure>`
+}
+function bodyHtml(candidate, answer) {
+  const images = candidate.images || []
+  const othersAvailable = images.some(image => image.url)
+  const shots = images.map(image => shotHtml(candidate, answer, image, othersAvailable && !image.url)).join('')
   const suggested = suggestions(candidate)
   const compare = suggested.map(item => inventoryPanel(item)).join('')
   return `<div class="body">
     <p class="hint">库存现状：${escapeHtml(processingFor(candidate.review_id) ? receiptLabels[processingFor(candidate.review_id).kind] + (processingFor(candidate.review_id).item_id ? ' · 已关联 ' + processingFor(candidate.review_id).item_id : '') : STATE_LABEL[candidate.inventory_state] || '待核对')}</p>
-    <p class="hint">${escapeHtml(candidate.next_check || '')} 这一条是核对项，不要把组数当成实物件数。</p>
+    <p class="hint">${escapeHtml([splitSource(candidate), candidate.manual ? '手动补充' : (candidate.next_check || '')].filter(Boolean).join('。'))} 这一条是核对项，不要把组数当成实物件数。</p>
 <div class="shots">${shots || '<p class="hint">无可用来源图：请检查媒体白名单或补充照片。</p>'}</div>
     ${compare ? `<h3>可能对应的库存</h3><div class="compare">${compare}</div>` : ''}
     <div class="choice">${CHOICES.map(([value, label]) => `<label><input type="radio" name="choice-${escapeAttr(candidate.review_id)}" value="${value}" ${answer.choice === value ? 'checked' : ''}> ${label}</label>`).join('')}</div>
