@@ -184,10 +184,10 @@ def test_waits_for_preview_and_runs_only_one_claim(app, client, location):
     assert not app.run_showcase_job()
     assert client.get('/photos/' + variant_name(photo_id, 'cutout')).mimetype == 'image/svg+xml'
     assert app.run_photo_job()
-    entered, release = threading.Event(), threading.Event()
+    entered, release, released = threading.Event(), threading.Event(), []
     def slow(preview, output):
         entered.set()
-        assert release.wait(5)
+        released.append(release.wait(5))
         return fake_cutter(preview, output)
     app.config['CUTOUT_PROCESSOR'] = slow
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -200,6 +200,8 @@ def test_waits_for_preview_and_runs_only_one_claim(app, client, location):
         finally:
             release.set()
         assert pending.result(timeout=5)
+    # A processor exception only fails the showcase job, which this test does not read; check the wait here.
+    assert released == [True]
     assert not app.run_showcase_job()
 
 
@@ -411,13 +413,13 @@ def test_expired_claim_recovers_after_repeated_database_failures(app, client, en
 
 
 def test_late_attempt_cannot_publish_after_lease_recovery(app, client, entry):
-    entered, release = threading.Event(), threading.Event()
+    entered, release, released = threading.Event(), threading.Event(), []
     calls = []
     def cutter(preview, output):
         calls.append(1)
         if len(calls) == 1:
             entered.set()
-            assert release.wait(5)
+            released.append(release.wait(5))
             return fake_cutter(preview, output)
         return {'instance_count': 0}
     app.config['CUTOUT_PROCESSOR'] = cutter
@@ -431,6 +433,8 @@ def test_late_attempt_cannot_publish_after_lease_recovery(app, client, entry):
         finally:
             release.set()
         assert first.result(timeout=5)
+    # The late attempt's outcome is dropped, so check the wait here.
+    assert released == [True]
     job = state(client, entry)['candidates'][1]['job']
     assert job['attempts'] == 2 and job['status'] == 'fallback'
     assert not (app.config['DATA_DIR'] / 'photos' / variant_name(entry['photos'][0], 'cutout')).exists()

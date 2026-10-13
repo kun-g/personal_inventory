@@ -341,7 +341,6 @@ def test_deleting_old_photo_keeps_covering_job_status_and_result(app, client, lo
         removed.append(True)
 
     def fake(paths, *args):
-        assert [path.name for path in paths] == saved['photos']
         if phase == 'running':
             delete_old()
         if outcome == 'failed':
@@ -354,6 +353,9 @@ def test_deleting_old_photo_keeps_covering_job_status_and_result(app, client, lo
     if phase == 'queued':
         delete_old()
     assert app.run_recognition_job() and removed == [True]
+    # Attribute extraction calls the model inside recognition's except; check every call here.
+    assert fake_model.calls and all([path.name for path in call.images] == saved['photos']
+                                    for call in fake_model.calls)
     view = suggestions(client, record['id'])
     assert view['evaluation']['status'] == outcome
     if outcome == 'ready':

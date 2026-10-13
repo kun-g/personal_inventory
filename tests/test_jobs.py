@@ -167,10 +167,10 @@ def test_feedback_precedes_fair_batch_and_single_scheduling(app, client, locatio
 
 def test_manual_cancellation_survives_restart_and_late_completion(app, client, location):
     ref = collect(client, location, [photo(client)[0]])['job']
-    entered, release = threading.Event(), threading.Event()
+    entered, release, released = threading.Event(), threading.Event(), []
     def model(*_):
         entered.set()
-        assert release.wait(5)
+        released.append(release.wait(5))
         return {'items': [{'name': 'AI', 'model': '', 'category': '', 'notes': '', 'photo_indices': [1]}]}
     app.model_context.model = FakeVisionModel(model)
     with ThreadPoolExecutor() as pool:
@@ -184,6 +184,8 @@ def test_manual_cancellation_survives_restart_and_late_completion(app, client, l
         finally:
             release.set()
         assert work.result(timeout=5)
+    # The cancelled job discards whatever the model does, so check the wait here.
+    assert released == [True]
     assert client.get('/api/batches/' + ref['id']).json['candidates'] == manual['candidates']
     restarted = create_app(app.config['DATA_DIR'], testing=True)
     assert restarted.jobs.get('batch', ref['id'])['status'] == 'cancelled'

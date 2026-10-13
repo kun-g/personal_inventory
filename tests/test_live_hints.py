@@ -279,10 +279,11 @@ def test_timeout_discards_the_frame_instead_of_waiting(app):
 def test_rate_limit_follows_the_client_address_and_does_not_queue(app):
     started = threading.Event()
     release = threading.Event()
+    released = []
 
     def slow(images, prompt, tokens):
         started.set()
-        assert release.wait(3)
+        released.append(release.wait(3))
         return json.dumps(HINT)
 
     app.live_model = FakeVisionModel(slow)
@@ -310,6 +311,8 @@ def test_rate_limit_follows_the_client_address_and_does_not_queue(app):
     assert len(app.live_gate._sessions) == 1
     release.set()
     worker.join(3)
+    # A model exception still answers 200 with a degraded hint, so check the wait here.
+    assert released == [True]
     assert holder['response'].status_code == 200
     allowed = post_frame(second)
     assert allowed.status_code == 200
