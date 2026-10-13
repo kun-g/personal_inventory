@@ -408,9 +408,9 @@ MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delet
 
 字段、规则和接口见 [耗材功能说明](docs/features/consumables.md)，验证见 [Issue #35 验证记录](docs/validation/2026-10-09-issue-35.md)。
 
-## 数字家当（#131、#132）
+## 数字家当（#131、#132、#138）
 
-订阅、会员、域名、服务器和手机号单独记，不进物品库存。「库存 → 数字家当」看每月折合、未来 30 天要扣的钱、风险清单和按分组的全部条目；详情里可以改全部字段、取消订阅、记一笔扣费、显示完整号码和勾掉已换绑的账号。字段、汇总规则、收件箱导入和网页说明见 [数字家当](docs/features/digital-holdings.md)。浏览器测试：`.venv/bin/python tests/browser_digital.py`。
+订阅、会员、域名、服务器和手机号单独记，不进物品库存。「库存」页顶部的数字家当卡片显示每月合计和风险条数，点进去看每月折合、未来 30 天要扣的钱（另列不知道扣费日、没算进来的条目，可以直接去补）、风险清单和按分组的全部条目；「＋ 新建」可以直接建号码，号码可以以后补；详情里可以改全部字段、取消订阅、记一笔扣费、显示完整号码和勾掉已换绑的账号。字段、汇总规则、收件箱导入和网页说明见 [数字家当](docs/features/digital-holdings.md)。浏览器测试：`.venv/bin/python tests/browser_digital.py`。
 
 ## 位置巡检（#37）
 

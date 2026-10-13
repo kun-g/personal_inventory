@@ -31,7 +31,8 @@ class Evidence(WireModel):
 
 
 class PhoneInput(WireModel):
-    number: str | None = Field(None, description='International format such as +852…; 11-digit mainland numbers gain +86.')
+    number: str | None = Field(None, description='International format such as +852…; 11-digit mainland numbers '
+                                                 'gain +86. Blank or null records the line before its number is known.')
     carrier: str | None = None
     purpose: str | None = None
     payment: Payment | None = None
@@ -92,9 +93,9 @@ class RecordCharge(OperationRequest):
 
 
 class PhoneView(WireModel):
-    number: str = Field(description=MASK)
+    number: str | None = Field(description=MASK + ' null while the number is still to be filled in.')
     number_masked: bool
-    number_tail: str
+    number_tail: str | None
     carrier: str
     purpose: str
     payment: str
@@ -284,10 +285,15 @@ class Upcoming(WireModel):
     totals: dict[str, str]
     base_total: str
     unpriced: int
+    undated: list[SummaryRow] = Field(
+        description='Active holdings with a fixed cycle and no charge date to infer from, so they never appear in '
+                    'charges; largest monthly equivalent first. Manual top-up phones are left to the risks.')
+    undated_monthly_total: str = Field(description='Monthly equivalent of undated in the base currency.')
 
 
 class RiskItem(WireModel):
-    type: Literal['lapse_soon', 'cancelled_ending', 'charge_failed', 'phone_status', 'phone_topup', 'phone_rebind']
+    type: Literal['lapse_soon', 'cancelled_ending', 'charge_failed', 'phone_status', 'phone_topup', 'phone_rebind',
+                  'phone_number_missing']
     label: str
     reason: str
     date: str | None

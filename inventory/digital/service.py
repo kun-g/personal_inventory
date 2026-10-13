@@ -80,7 +80,10 @@ class CreateHolding(Command):
 
 
 class UpdateHolding(Command):
-    """Partial changes. Status has its own command; phone changes merge into the stored phone."""
+    """Partial changes. Status has its own command; phone changes merge into the stored phone.
+
+    A line may get its number later, but a saved number is only ever replaced, never cleared.
+    """
     fields = frozenset(('id', 'version', 'changes', 'reason'))
     kind = 'digital.update'
 
@@ -97,6 +100,11 @@ class UpdateHolding(Command):
         if isinstance(changes.get('phone'), dict) and current['phone']:
             fields['phone'] = {**current['phone'], **changes['phone']}
         holding = record(fields)
+        if holding['kind'] == 'phone' and current['phone']:
+            if 'phone' in changes and changes['phone'] is None:
+                raise invalid('号码条目需要 phone；改成别的类型时才会去掉', 'phone')
+            if current['phone']['number'] and not holding['phone']['number']:
+                raise invalid('已经登记的号码不能清空；号码换了就填新号码', 'phone.number')
         store.check_links(ctx.conn, holding, current['id'])
         store.update(ctx, current, holding)
         after = store.load(ctx.conn, current['id'])

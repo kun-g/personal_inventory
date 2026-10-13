@@ -90,7 +90,7 @@ def parse(inbox):
 
 def _label(row):
     entry = {'row': row['row'], 'source_id': row['source_id'], 'name': row['holding']['name']}
-    if row['holding']['phone']:
+    if row['holding']['phone'] and row['holding']['phone']['number']:
         entry['number'] = masked_number(row['holding']['phone']['number'])
     return entry
 
@@ -123,7 +123,7 @@ def plan(conn, inbox, *, stored=True):
             errors.append({'row': row['row'], 'source_id': row['source_id'], 'field': 'item_id',
                            'error': '关联的实物不存在'})
             continue
-        number = holding['phone'] and holding['phone']['number']
+        number = holding['phone'] and holding['phone']['number']  # None for a line whose number comes later
         matches = []
         for other_id, name, other_number in known:
             same_number = bool(number) and number == other_number

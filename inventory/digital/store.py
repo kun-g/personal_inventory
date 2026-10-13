@@ -7,6 +7,16 @@ from inventory.items.service import item_brief
 from inventory.values import now
 from .rules import FIELDS, cycle_anchor
 
+# digital_phones.number is NOT NULL UNIQUE (migration 0008). A line whose number is not known yet keeps
+# this per-holding placeholder there, so its carrier and payment are stored without a schema change.
+# It never leaves this module: loaded holdings carry number None.
+PENDING_NUMBER = 'pending:'
+
+
+def _number(stored):
+    return None if stored.startswith(PENDING_NUMBER) else stored
+
+
 def _holding(row):
     holding = {key: row[key] for key in FIELDS if key not in ('group', 'evidence', 'phone')}
     holding.update(id=row['id'], group=row['group_code'], evidence=json.loads(row['evidence']),
@@ -15,7 +25,7 @@ def _holding(row):
                    version=row['version'],
                    created_at=row['created_at'], updated_at=row['updated_at'], phone=None)
     if row['phone_holding'] is not None:
-        holding['phone'] = {'number': row['number'], 'carrier': row['carrier'], 'purpose': row['purpose'],
+        holding['phone'] = {'number': _number(row['number']), 'carrier': row['carrier'], 'purpose': row['purpose'],
                             'payment': row['payment'], 'last_topup_on': row['last_topup_on'],
                             'bound_accounts': json.loads(row['bound_accounts'])}
     return holding
@@ -53,10 +63,13 @@ def charge_exists(conn, holding_id, source_key):
 
 
 def check_links(conn, holding, holding_id=None):
-    """The optional physical item must exist; a phone number belongs to one holding."""
+    """The optional physical item must exist; a phone number belongs to one holding.
+
+    A line without a number yet never clashes with another.
+    """
     if holding['item_id'] is not None and item_brief(conn, holding['item_id']) is None:
         raise DomainError('invalid', '关联的实物不存在', details={'field': 'item_id'})
-    if holding['phone']:
+    if holding['phone'] and holding['phone']['number']:
         owner = conn.execute('SELECT holding_id FROM digital_phones WHERE number=?',
                              (holding['phone']['number'],)).fetchone()
         if owner is not None and owner[0] != holding_id:
@@ -75,8 +88,8 @@ def _write_phone(ctx, holding_id, phone):
     ctx.conn.execute('DELETE FROM digital_phones WHERE holding_id=?', (holding_id,))
     if phone:
         ctx.conn.execute('''INSERT INTO digital_phones(holding_id,number,carrier,purpose,payment,last_topup_on,bound_accounts)
-            VALUES(?,?,?,?,?,?,?)''', (holding_id, phone['number'], phone['carrier'], phone['purpose'],
-            phone['payment'], phone['last_topup_on'], json.dumps(phone['bound_accounts'], ensure_ascii=False)))
+            VALUES(?,?,?,?,?,?,?)''', (holding_id, phone['number'] or PENDING_NUMBER + holding_id, phone['carrier'],
+            phone['purpose'], phone['payment'], phone['last_topup_on'], json.dumps(phone['bound_accounts'], ensure_ascii=False)))
 
 
 def insert(ctx, holding_id, holding, *, charges=(), source=None, source_id=None, source_digest=None):

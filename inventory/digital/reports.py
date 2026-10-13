@@ -10,8 +10,8 @@ import re
 
 from inventory.items.service import item_brief
 from . import store
-from .rules import (FIELDS, GROUPS, KINDS, PAYERS, STATUSES, USERS, cents, charges_between, choice, labels,
-                    masked_number, monthly_amount, next_charge, reimbursable, to_base)
+from .rules import (FIELDS, GROUPS, KINDS, PAYERS, STATUSES, USERS, cents, charges_between, choice, cycle_months,
+                    labels, masked_number, monthly_amount, next_charge, reimbursable, to_base)
 
 APPROXIMATE = '粗算：按配置里的固定汇率折合，不联网取汇率；年付和多年付按月平摊；只算状态为在扣的条目。'
 CRITICAL = ('taken_back', 'irreplaceable')
@@ -23,6 +23,7 @@ RISK_TYPES = {
     'phone_status': '号码欠费或停机',
     'phone_topup': '手动充值的号码太久没充',
     'phone_rebind': '号码已回收，需要换绑',
+    'phone_number_missing': '号码待补',
 }
 
 
@@ -31,9 +32,12 @@ def today():
 
 
 def phone_view(phone, *, reveal=False):
+    """A line whose number is not filled in yet has number and number_tail None and nothing to mask."""
     if phone is None:
         return None
     number = phone['number']
+    if number is None:
+        return {**phone, 'number_masked': False, 'number_tail': None}
     return {**phone, 'number': number if reveal else masked_number(number),
             'number_masked': not reveal, 'number_tail': number[-4:]}
 
@@ -138,12 +142,33 @@ def summary(conn, config, *, as_of):
     }
 
 
+def _charge_day_unknown(holding, as_of):
+    """Active with a fixed cycle but no saved date to infer from, so it can never show up ahead.
+
+    Usage and one-time holdings have no fixed charge day. Manual top-up phones have none either:
+    risks remind when a top-up is overdue or was never recorded.
+    """
+    phone = holding['phone']
+    return (holding['status'] == 'active' and cycle_months(holding) is not None
+            and not (phone and phone['payment'] == 'manual') and next_charge(holding, as_of)[0] is None)
+
+
 def upcoming(conn, config, *, as_of, days):
-    """Expected charges in [as_of, as_of + days], including inferred dates; never a past date."""
+    """Expected charges in [as_of, as_of + days], including inferred dates; never a past date.
+
+    undated lists the active holdings left out because their charge day is unknown, largest first.
+    """
     until = as_of + timedelta(days=days)
     charges, totals, base_total, unpriced = [], defaultdict(Decimal), Decimal(0), 0
+    undated, undated_total = [], Decimal(0)
     for holding in store.all_holdings(conn):
         if holding['status'] != 'active':
+            continue
+        if _charge_day_unknown(holding, as_of):
+            monthly, _ = monthly_amount(holding)
+            base = to_base(monthly, holding['currency'], config) if monthly is not None else None
+            undated_total += base or 0
+            undated.append(_row(holding, monthly, base))
             continue
         for when, inferred in charges_between(holding, as_of, until):
             amount = Decimal(holding['amount']) if holding['amount'] is not None else None
@@ -158,10 +183,12 @@ def upcoming(conn, config, *, as_of, days):
                             'amount': holding['amount'], 'currency': holding['currency'],
                             'base_amount': cents(base), 'channel': holding['channel']})
     charges.sort(key=lambda row: (row['date'], row['holding']['name']))
+    undated.sort(key=lambda row: (row['monthly_base'] is None, -Decimal(row['monthly_base'] or 0), row['name']))
     return {'as_of': as_of.isoformat(), 'days': days, 'until': until.isoformat(),
             'base_currency': config['base_currency'], 'approximate': True, 'note': APPROXIMATE,
             'charges': charges, 'totals': {code: cents(total) for code, total in sorted(totals.items())},
-            'base_total': cents(base_total), 'unpriced': unpriced}
+            'base_total': cents(base_total), 'unpriced': unpriced,
+            'undated': undated, 'undated_monthly_total': cents(undated_total)}
 
 
 def _risk(kind, holding, as_of, reason, when=None, **extra):
@@ -206,6 +233,8 @@ def risks(conn, config, *, as_of, days, topup_days):
             accounts = phone['bound_accounts']
             found.append(_risk('phone_rebind', holding, as_of,
                                f'号码已被回收，{len(accounts)} 个绑定账号需要逐个换绑', bound_accounts=accounts))
+        if phone['number'] is None and status in HELD:
+            found.append(_risk('phone_number_missing', holding, as_of, '还没填号码，在详情里补上'))
     order = list(RISK_TYPES)
     found.sort(key=lambda row: (order.index(row['type']), row['date'] or '9999', row['holding']['name']))
     counts = {kind: sum(row['type'] == kind for row in found) for kind in RISK_TYPES}

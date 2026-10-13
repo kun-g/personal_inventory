@@ -282,6 +282,85 @@ def test_upcoming_never_lists_a_past_saved_date(client, seeded):
     assert after['base_total'] == '647.00' and after['totals']['CNY'] == '221.00'
 
 
+def test_upcoming_names_active_holdings_whose_charge_day_is_unknown(client, seeded):
+    """Issue #138: monthly holdings without any date never show up ahead, so the page has to say so."""
+    assert report(client, 'upcoming')['undated'] == []  # Manual top-up 移动港币卡 is followed in risks instead.
+    for fields in (dict(name='示例 AI 助手 Pro', group='ai', amount='200', currency='USD', cycle='monthly'),
+                   dict(name='示例编程助手', group='ai', amount='100', cycle='monthly'),
+                   dict(name='示例年付网盘', amount='120', cycle='yearly'),
+                   dict(name='示例备用线路', kind='phone', cycle='monthly', phone=dict(payment='auto')),
+                   dict(name='示例按量接口', amount='30', cycle='usage'),
+                   dict(name='示例一次性买断', amount='300', cycle='one_time'),
+                   dict(name='示例已停订阅', amount='50', cycle='monthly', status='stopped'),
+                   dict(name='示例手动充值卡', kind='phone', cycle='monthly', phone=dict(payment='manual'))):
+        assert create(client, **fields).status_code == 201
+    before = report(client, 'upcoming')
+    assert [(row['name'], row['monthly_base']) for row in before['undated']] == [
+        ('示例 AI 助手 Pro', '1420.00'), ('示例编程助手', '100.00'), ('示例年付网盘', '10.00'), ('示例备用线路', None)]
+    assert before['undated_monthly_total'] == '1530.00'
+    assert {row['holding']['name'] for row in before['charges']}.isdisjoint(row['name'] for row in before['undated'])
+    # Filling in a charge day moves it into the charges ahead.
+    pro = next(h for h in client.get('/api/digital/holdings').json['holdings'] if h['name'] == '示例 AI 助手 Pro')
+    changed = client.put(f"/api/digital/holdings/{pro['id']}", headers=H, json=dict(
+        operation_id=uid(), version=pro['version'], reason='补扣费日', changes={'next_charge_on': '2026-10-21'}))
+    assert changed.status_code == 200, changed.json
+    after = report(client, 'upcoming')
+    assert [row['name'] for row in after['undated']] == ['示例编程助手', '示例年付网盘', '示例备用线路']
+    assert after['undated_monthly_total'] == '110.00'
+    assert ('2026-10-21', '示例 AI 助手 Pro') in [(row['date'], row['holding']['name']) for row in after['charges']]
+
+
+def test_a_phone_line_can_be_recorded_before_its_number(app, client, seeded):
+    """Issue #138: no number yet; masking, the one-number-one-line rule and the risk list still hold."""
+    blank = create(client, name='示例备用线路', kind='phone', cycle='monthly')
+    assert blank.status_code == 201, blank.json
+    line = blank.json
+    assert (line['cycle'], line['impact'], line['amount']) == ('monthly', 'taken_back', None)
+    assert line['phone'] == {'number': None, 'number_masked': False, 'number_tail': None, 'carrier': '', 'purpose': '',
+                             'payment': 'auto', 'last_topup_on': None, 'bound_accounts': []}
+    second = create(client, name='示例流量卡', kind='号码', cycle='月', phone=dict(number=' ', carrier='移动', payment='manual'))
+    assert second.status_code == 201, second.json  # Two lines without numbers do not clash.
+    revealed = client.get(f"/api/digital/holdings/{line['id']}", query_string={'reveal': '1'}).json
+    assert revealed['phone']['number'] is None
+    risks = report(client, 'risks')
+    missing = [(row['holding']['name'], row['label']) for row in risks['items'] if row['type'] == 'phone_number_missing']
+    assert missing == [('示例备用线路', '号码待补'), ('示例流量卡', '号码待补')]
+    assert risks['counts']['phone_number_missing'] == 2
+    assert [row['type'] for row in risks['items']][-2:] == ['phone_number_missing'] * 2
+
+    taken = client.put(f"/api/digital/holdings/{line['id']}", headers=H, json=dict(
+        operation_id=uid(), version=line['version'], reason='补号码', changes={'phone': {'number': number(1)}}))
+    assert taken.status_code == 409 and taken.json['code'] == 'id_taken'
+    filled = client.put(f"/api/digital/holdings/{line['id']}", headers=H, json=dict(
+        operation_id=uid(), version=line['version'], reason='补号码',
+        changes={'phone': {'number': '+86 100 0000 0006', 'carrier': '电信'}}))
+    assert filled.status_code == 200, filled.json
+    assert filled.json['phone']['number'] == '••••••••••0006' and filled.json['phone']['carrier'] == '电信'
+    names = [row['holding']['name'] for row in report(client, 'risks')['items'] if row['type'] == 'phone_number_missing']
+    assert names == ['示例流量卡']
+    # A saved number is only replaced, never cleared, and a phone line keeps its phone data.
+    version = filled.json['version']
+    for changes, field in (({'phone': {'number': ''}}, 'phone.number'), ({'phone': None}, 'phone')):
+        refused = client.put(f"/api/digital/holdings/{line['id']}", headers=H, json=dict(
+            operation_id=uid(), version=version, reason='清空', changes=changes))
+        assert refused.status_code == 400 and refused.json['details']['field'] == field, refused.json
+    kept = client.get(f"/api/digital/holdings/{line['id']}").json['phone']
+    assert (kept['number_tail'], kept['carrier']) == ('0006', '电信')
+    # A line that is no longer held is not nagged about its number.
+    flow = second.json
+    stopped = client.post(f"/api/digital/holdings/{flow['id']}/status", headers=H, json=dict(
+        operation_id=uid(), version=flow['version'], status='reclaimed', reason='已回收'))
+    assert stopped.status_code == 200, stopped.json
+    assert report(client, 'risks')['counts']['phone_number_missing'] == 0
+    # The placeholder that keeps the line's phone row stays inside the store.
+    with app.app_context():
+        rows = app.db().execute('SELECT after_json FROM digital_history WHERE holding_id IN (?, ?)',
+                                (line['id'], flow['id'])).fetchall()
+        assert rows and not any('pending:' in row[0] for row in rows)
+    listed = client.get('/api/digital/holdings', query_string={'reveal': '1'}).json
+    assert 'pending:' not in json.dumps(listed) and 'pending:' not in json.dumps(report(client, 'risks'))
+
+
 def cycle_holding(cycle='monthly', last=None, nxt=None, anchor=None, years=None):
     holding = {'status': 'active', 'cycle': cycle, 'cycle_years': years, 'last_charged_on': last,
                'next_charge_on': nxt, 'cycle_anchor_on': None}
@@ -586,7 +665,9 @@ def test_cancel_keeps_the_record_and_requires_the_last_day(client, seeded):
     (dict(cycle='multi_year'), 'cycle_years'),
     (dict(channel='0000 0000 0000 0000'), 'channel'),
     (dict(status='arrears'), 'status'),
-    (dict(kind='phone'), 'phone'),
+    (dict(cycle=None), 'cycle'),
+    (dict(kind='phone', cycle=None), 'cycle'),  # Quick create sends monthly; the API still needs a cycle.
+    (dict(phone=dict(carrier='电信')), 'phone'),
     (dict(kind='phone', phone=dict(number='abc')), 'phone.number'),
     (dict(kind='phone', phone=dict(number='1000001')), 'phone.number'),
     (dict(evidence=[dict(file='mail.eml', body='原文')]), 'evidence'),
@@ -742,6 +823,17 @@ def test_import_lists_suspected_duplicates_instead_of_merging(tmp_path, capsys, 
     confirmed[0]['not_duplicate_of'] = [existing]
     second = run_import(capsys, write(tmp_path, inbox(confirmed), 'confirmed.json'), data, '--apply')
     assert second['counts']['created'] == 1 and second['counts']['duplicates'] == 0
+
+
+def test_import_creates_lines_without_numbers_and_never_matches_them_by_number(tmp_path, capsys, app, client):
+    assert create(client, name='示例旧线路', kind='phone', cycle='monthly').status_code == 201
+    rows = [{'source_id': f'line-{index}', 'name': name, 'kind': 'phone', 'cycle': 'monthly', 'phone': {'carrier': '联通'}}
+            for index, name in enumerate(('示例新线路一', '示例新线路二'))]
+    result = run_import(capsys, write(tmp_path, inbox(rows)), app.config['DATA_DIR'], '--apply')
+    assert result['counts']['created'] == 2 and result['counts']['duplicates'] == 0
+    assert all('number' not in entry for entry in result['created'])
+    risks = report(client, 'risks')
+    assert risks['counts']['phone_number_missing'] == 3
 
 
 def test_import_keeps_an_existing_anchor_for_off_cycle_and_late_charges(tmp_path, capsys, app, client):

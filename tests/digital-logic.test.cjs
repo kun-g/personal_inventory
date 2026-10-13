@@ -137,3 +137,40 @@ test('a reload after a conflict keeps only the inputs the user changed', () => {
  const resumed = holding({status:'cancelled', ends_on:'2026-10-31'});
  assert.deepEqual(logic.touched(logic.planSave(resumed, formOf(resumed, {status:'active', notes:'x'}))), ['notes', 'status']);
 });
+
+test('quick create: a phone line may leave out its number, amount and cycle (sent as monthly)', () => {
+ const blankPhone = logic.createBody({name:' 示例备用线路 ', kind:'phone', group:'other', amount:'', currency:'', cycle:'',
+  cycle_years:'2', next_charge_on:'', number:' ', carrier:' 移动 ', payment:'manual', last_topup_on:''});
+ assert.deepEqual(blankPhone, {name:'示例备用线路', kind:'phone', group:'other', amount:null, currency:'CNY',
+  next_charge_on:null, reason:'新建数字家当', cycle:'monthly', phone:{carrier:'移动', payment:'manual', last_topup_on:null}});
+ assert.equal(logic.validateCreate(blankPhone), '');
+ const filled = logic.createBody({name:'示例主力号', kind:'phone', cycle:'quarterly', amount:'59', number:'+86 100 0000 0006',
+  carrier:'电信', payment:'auto', last_topup_on:'2026-10-01'});
+ assert.equal(filled.cycle, 'quarterly');
+ assert.deepEqual(filled.phone, {carrier:'电信', payment:'auto', last_topup_on:'2026-10-01', number:'+86 100 0000 0006'});
+ // Other kinds never carry phone fields and must give a cycle.
+ const subscription = logic.createBody({name:'示例笔记应用', kind:'subscription', cycle:'multi_year', cycle_years:'3',
+  amount:'12', currency:'usd', number:'+86 100 0000 0006', carrier:'电信'});
+ assert.equal('phone' in subscription, false);
+ assert.deepEqual([subscription.cycle, subscription.cycle_years, subscription.currency], ['multi_year', 3, 'USD']);
+ assert.equal(logic.validateCreate(logic.createBody({name:'示例', kind:'domain', cycle:''})), '请选择周期');
+ assert.equal(logic.validateCreate(logic.createBody({name:' ', kind:'phone'})), '请填写名称');
+ assert.deepEqual(Object.keys(logic.NEW_TITLE), Object.keys(logic.CHOICES.kind));
+});
+
+test('a line without a number says so, saves without one and takes a typed number later', () => {
+ const line = holding({kind:'phone', amount:null, phone:{number:null, number_masked:false, number_tail:null, carrier:'',
+  purpose:'', payment:'auto', last_topup_on:null, bound_accounts:[]}});
+ assert.equal(logic.phoneText(line.phone), '号码待补');
+ assert.equal(logic.phoneText({number:'••••••••••0001', number_tail:'0001'}), '尾号 0001');
+ assert.equal(logic.phoneText(null), '');
+ assert.deepEqual(logic.planSave(line, formOf(line)).changes, {});
+ assert.deepEqual(logic.planSave(line, formOf(line, {number:'+86 100 0000 0006'})).changes,
+  {phone:{number:'+86 100 0000 0006'}});
+ // Turning a subscription into a phone no longer needs a number.
+ const h = holding();
+ const form = formOf(h, {kind:'phone', carrier:'电信'});
+ const plan = logic.planSave(h, form);
+ assert.equal(logic.validate(plan, form), '');
+ assert.deepEqual(plan.changes, {kind:'phone', phone:{carrier:'电信', purpose:'', payment:'auto', last_topup_on:null, bound_accounts:[]}});
+});
