@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -28,6 +29,7 @@ FIELDS = ('choice', 'target_item_id', 'name', 'model', 'category', 'location_id'
           'precision', 'quantity', 'unit', 'notes', 'boxes')
 KINDS = ('created', 'existing', 'ignored', 'reshoot', 'split_pending', 'failed')
 ID = re.compile(r'^[\w.-]{1,100}$')
+IMAGE_SUFFIXES = {'.jpg', '.jpeg', '.png', '.webp'}
 
 
 def read_json(path):
@@ -169,9 +171,19 @@ class ReviewStore:
         self.photos[photo_id] = resolved
         self.path_ids[resolved] = photo_id
         if (resolved.is_file() and any(resolved.is_relative_to(root) for root in self.roots)
-                and resolved.suffix.lower() in {'.jpg', '.jpeg', '.png', '.webp'}):
+                and resolved.suffix.lower() in IMAGE_SUFFIXES):
             self.media[photo_id] = resolved
         return photo_id
+
+    def unavailable_reason(self, photo_id):
+        path = self.photos.get(photo_id)
+        if path is None or not path.is_file():
+            return '照片文件不存在'
+        if path.suffix.lower() not in IMAGE_SUFFIXES:
+            return '照片格式不支持'
+        if not any(path.resolve().is_relative_to(root) for root in self.roots):
+            return '照片不在媒体白名单内'
+        return '照片无法显示'
 
     def public_images(self, row):
         result = []
@@ -194,9 +206,13 @@ class ReviewStore:
             ok = valid_boxes(boxes)
             if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
                 seconds = None
-            result.append({'photo_id': photo_id, 'url': '/media/' + photo_id if photo_id in self.media else None,
-                           'boxes': boxes if ok else [], 'box_warning': '' if ok else '无定位：原始框坐标无效',
-                           'seconds': seconds})
+            available = photo_id in self.media
+            image_row = {'photo_id': photo_id, 'url': '/media/' + photo_id if available else None,
+                         'boxes': boxes if ok else [], 'box_warning': '' if ok else '无定位：原始框坐标无效',
+                         'seconds': seconds}
+            if not available:
+                image_row['unavailable'] = self.unavailable_reason(photo_id)
+            result.append(image_row)
         return result
 
     def public_seed(self):
@@ -209,10 +225,28 @@ class ReviewStore:
             row['location_path'] = paths.get(item.get('location_id'), '')
             row['photos'] = [i['url'] for i in self.public_images(item) if i['url']]
             inventory.append(row)
+        source_rows = seed.get('candidates') or []
+        candidate_ids = {item.get('review_id') for item in source_rows}
         candidates = []
-        for index, item in enumerate(seed.get('candidates') or [], 1):
+        for index, item in enumerate(source_rows, 1):
             row = pick(item, ('review_id', 'name', 'model', 'category', 'region', 'next_check', 'inventory_state',
                               'target_item_id', 'possible_existing', 'location_id', 'quantity', 'precision', 'unit', 'notes'))
+            parent = item.get('parent_review_id', None)
+            review_id = item.get('review_id', '')
+            if parent not in (None, ''):
+                if type(parent) is not str:
+                    reason = '拆分来源不是字符串'
+                elif parent == review_id:
+                    reason = '拆分来源不能指向自己'
+                elif parent not in candidate_ids:
+                    reason = '拆分来源不在这份 seed 中'
+                else:
+                    reason = ''
+                if reason:
+                    # Candidate id and reason only; the raw value can be a path or a large object.
+                    print(f'警告：{review_id} 的{reason}', file=sys.stderr)
+                else:
+                    row['parent_review_id'] = parent
             row['number'] = str(item.get('number') or index)
             row['images'] = self.public_images(item)
             candidates.append(row)

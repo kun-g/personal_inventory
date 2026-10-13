@@ -14,13 +14,32 @@
 
 ## MCP 操作
 
+读取结果时用同一种外层，不要把不同工具的包装套在一起。
+
+- 返回单个对象的工具（`get_item`、`update_item`、`create_item`、`commit_candidates`）只有一个 text 内容块，JSON 就是这个对象，并同时放在 `structuredContent`。解析这一份。
+- 返回列表的工具（`search_items`、`list_locations`、`list_review_queue`）每个元素单独占一个 text 内容块。逐块解析再组成列表。`structuredContent.result` 才是包好的数组。不要把第一块当成整份列表，也不要把多块文本拼成一个 JSON。
+- `get_item` 的对象是 `{item, history, recognition}`。名称、型号、位置、数量、精度、单位和照片在 `item` 上，例如 `item.photos`。历史在同级的 `history`，最新一条在前，撤销编号是 `history[0].id`。不要读 `item.history`，也不要把这一层当成写入工具的返回。`recognition` 不提供 history 编号。
+- 写入工具的对象是 `{operation_id, result, replayed}`。`result` 是物品本身，字段在顶层，没有再包一层 `item`，也不含 history 编号。`replayed: true` 只表示拿到的是原回执。
+- `get_photo` 只有一个 image 内容块，没有 JSON。`get_showcase_image` 先是一个 text 元数据块（`kind`、`label`、`source_url`、`fallback`，同样在 `structuredContent`），后面才是 image。不要把图片块当 JSON，也不要只读文本块就忽略图片。
+- 错误是 `isError: true`。JSON 在 text 块和 `structuredContent`，包含 `error`、`code`、`retry`。
+
+```json
+{"item": {"name": "杯子", "photos": ["预览照片ID"], "location_id": "位置ID", "quantity": null, "precision": "unknown", "unit": ""}, "history": [{"id": 123}], "recognition": {}}
+```
+
+```json
+{"operation_id": "操作ID", "replayed": false, "result": {"name": "杯子", "photos": ["预览照片ID"]}}
+```
+
+列表工具则是多个 text 块，例如第一块 `{"id":"…","name":"杯子"}`、第二块 `{"id":"…","name":"另一件"}`，而 `structuredContent` 为 `{"result":[…]}`。
+
 - 新物品：存在应用批次时，用其准确候选 ID 调 `commit_candidates`，只选本轮已确认项；已确认同图另一实物按 MCP 契约传 `separate_candidate_ids`。独立素材用 `create_item(photos, location_id, reason, fields, request_key)`，照片必须是该对象的原始来源图、1–8 张，身份默认 pending。不把组数、框数量或同图物品数写成 quantity。位置空缺使用库存现有“未定位”位置 ID；数量缺失按分类 skill 的未知规则保持未知，单位如果领域写入要求但用户未给且现有规则无法确定，则该项留待确认。核对文件中的空值不被改写成补造值。
-- 已有同一件：先 `get_item`，已有字段和用户已确认差异逐字段比较。无差异只核实关联；有差异只把确认的字段交 `update_item`，不再次 `create_item`，不顺便改数量/身份。已处理候选后来选“新物品”也优先指向先前 item_id；若用户实际要表达另一个实物，另建新候选让用户确认，原关系保留。
+- 已有同一件：先 `get_item`，用 `item` 里的已有字段和用户已确认差异逐字段比较。无差异只核实关联；有差异只把确认的字段交 `update_item`，不再次 `create_item`，不顺便改数量/身份。已处理候选后来选“新物品”也优先指向先前 item_id；若用户实际要表达另一个实物，另建新候选让用户确认，原关系保留。
 - 忽略：不写库存。读备注中的拆分、补充或更正意图；与忽略矛盾则保留原决定，建立空 choice 的拆分候选，并记 `split_pending`。备注为空或一致才记 `ignored`。不能用备注覆盖 choice 自动入库。
 - 补拍：不写库存，保留具体补拍任务。已有 item_id 的后续忽略/补拍也不能删除原库存记录。
 - 错误：单条内容冲突停止该项并保留请求、操作 ID，核实后处理；全局连接、磁盘或备份故障停止后续写入。连接中断不能被记录为成功，也不能被记录为确定失败后换键重建。
 
-每次成功之后立即 `get_item` 比对实际名称、型号、位置、数量/精度/单位、照片与授权差异。`update_item` 回答若没有 history ID，从 `get_item.history` 找本次操作对应历史；无变更的已有确认可以不含 history ID。保存实际 item_id、operation_id、history_id 和结果，之后再处理下一项。若中断，先从 journal 恢复未确定的操作，确认它是否已执行，再继续。
+每次成功之后立即 `get_item`，用 `item` 比对实际名称、型号、位置、数量/精度/单位、照片与授权差异。history 编号取同级 `history` 的第一条 `id`，不要从 `update_item.result` 里找。无变更的已有确认可以不含 history ID。保存实际 item_id、operation_id、history_id 和结果，之后再处理下一项。若中断，先从 journal 恢复未确定的操作，确认它是否已执行，再继续。
 
 ## processing.json
 

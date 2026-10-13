@@ -23,6 +23,10 @@ def run():
         for i in range(5, 25):
             seed['candidates'].append({'review_id': f'A{i:02}', 'name': f'待核对物品 {i}', 'region': '收纳区',
                                        'images': [{'photo_id': 'other'}]})
+        seed['candidates'].append({
+            'review_id': 'A99', 'name': '部分失效', 'region': '收纳区', 'parent_review_id': 'A02',
+            'images': [{'photo_id': 'other', 'boxes': [[.1, .2, .2, .2]]}, {'path': 'missing-photo.png'}],
+        })
         (path / 'seed.json').write_text(json.dumps(seed, ensure_ascii=False))
         store = ReviewStore(path)
         server = make_server(store)
@@ -36,7 +40,7 @@ def run():
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 page.goto(base)
-                expect(page.locator('.card')).to_have_count(24)
+                expect(page.locator('.card')).to_have_count(25)
                 assert not path.joinpath('answers.json').exists()
                 page.locator('[data-id="A01"] [data-act="confirm"]').click()
                 expect(page.locator('.card[data-id="A01"]')).to_have_attribute('data-choice', 'existing')
@@ -165,10 +169,28 @@ def run():
                 page.locator('#region').select_option('桌面')
                 expect(page.locator('.card')).to_have_count(2)
                 page.locator('#region').select_option('')
+                page.locator('[data-toggle="A99"]').click()
+                page.locator('.card[data-id="A99"]').scroll_into_view_if_needed()
+                expect(page.locator('.card[data-id="A99"]')).to_contain_text('从 A02 拆出')
+                expect(page.locator('.card[data-id="A99"] .shot-missing')).to_contain_text('照片文件不存在')
+                expect(page.locator('.card[data-id="A99"] .shot-missing')).to_contain_text('其余照片仍可核对')
+                expect(page.locator('.card[data-id="A99"] .shot img')).to_be_visible()
+                legend = page.locator('.card[data-id="A99"] .legend button').first.bounding_box()
+                assert legend['height'] >= 44 and legend['width'] >= 44, legend
+                issue_shots = ARTIFACTS.parent / 'issue-95'
+                issue_shots.mkdir(parents=True, exist_ok=True)
+                page.locator('.card[data-id="A99"] .shot-missing').screenshot(path=str(issue_shots / 'missing-placeholder.png'))
+                page.screenshot(path=str(issue_shots / 'mobile-missing-and-legend.png'), full_page=False)
                 page.locator('[data-toggle="A02"]').click() if page.locator('.card[data-id="A02"] .body').count() else None
                 page.screenshot(path=str(ARTIFACTS / 'mobile-list.png'), full_page=False)
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 page.set_viewport_size({'width':1365,'height':900})
+                if page.locator('.card[data-id="A99"] .shot-missing').count() == 0:
+                    page.locator('[data-toggle="A99"]').click()
+                page.locator('.card[data-id="A99"]').scroll_into_view_if_needed()
+                page.screenshot(path=str(issue_shots / 'desktop-missing-and-legend.png'), full_page=False)
+                legend = page.locator('.card[data-id="A99"] .legend button').first.bounding_box()
+                assert legend['height'] >= 44 and legend['width'] >= 44, legend
                 page.screenshot(path=str(ARTIFACTS / 'desktop-list.png'), full_page=False)
                 page.locator('[data-toggle="A02"]').click()
                 page.screenshot(path=str(ARTIFACTS / 'desktop-expanded.png'), full_page=False)
