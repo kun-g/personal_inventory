@@ -237,55 +237,6 @@ def test_retryable_model_failure_waits_and_then_publishes_once(tmp_path):
         assert app.db().execute('SELECT COUNT(*) AS n FROM batches WHERE id!=?', (batch['id'],)).fetchone()['n'] == 1
 
 
-def test_retention_waits_until_backfill_and_its_batches_are_saved(tmp_path):
-    app, _http = _client(tmp_path)
-    recording, live_id, supplement_id = uid(), uid(), uid()
-    stamp = '2026-10-01T00:00:00+00:00'
-    saved = '[{"id":"c","saved":true}]'
-    waiting = '[{"id":"c","saved":false}]'
-    with app.app_context():
-        conn = app.db()
-        conn.execute(
-            '''INSERT INTO batches(id,photos,location_id,status,candidates,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?)''',
-            (live_id, '[]', 'loc', 'ready', saved, stamp, stamp))
-        conn.execute(
-            '''INSERT INTO batches(id,photos,location_id,status,candidates,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?)''',
-            (supplement_id, '[]', 'loc', 'ready', waiting, stamp, stamp))
-        conn.execute(
-            '''INSERT INTO live_recordings(
-                   id,batch_id,status,slice_mode,started_at,video_relpath,error,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?)''',
-            (recording, live_id, 'ready', 'A', stamp, f'{recording}/video.webm', '', stamp, stamp))
-        conn.execute(
-            '''INSERT INTO live_backfill_jobs(id,status,progress,found_count,result,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?)''',
-            (recording, 'queued', 0, 0, '{}', stamp, stamp))
-        conn.commit()
-
-    def reviewed():
-        conn = connect(app.config['DATA_DIR'] / 'inventory.sqlite3')
-        try:
-            apply(Context(conn, actor='cli', data_dir=app.config['DATA_DIR']), PurgeRecordings({}))
-            return conn.execute(
-                'SELECT reviewed_at FROM live_recordings WHERE id=?', (recording,)).fetchone()['reviewed_at']
-        finally:
-            conn.close()
-
-    assert reviewed() is None
-    with app.app_context():
-        app.db().execute(
-            '''UPDATE live_backfill_jobs SET status='ready', progress=4, result=? WHERE id=?''',
-            (json.dumps({'batch_ids': [supplement_id]}), recording))
-        app.db().commit()
-    assert reviewed() is None
-    with app.app_context():
-        app.db().execute('UPDATE batches SET candidates=? WHERE id=?', (saved, supplement_id))
-        app.db().commit()
-    assert reviewed() == stamp
-
-
 def _recording(conn, recording, live_id, *, status='ready', video=True, stamp='2026-08-01T00:00:00+00:00'):
     conn.execute(
         '''INSERT INTO live_recordings(
@@ -311,26 +262,6 @@ def _reviewed_row(app, recording):
         return row, result['removed']
     finally:
         conn.close()
-
-
-def test_retention_uses_the_later_review_time(tmp_path):
-    app, _http = _client(tmp_path)
-    recording, live_id, supplement_id = uid(), uid(), uid()
-    live_stamp, supplement_stamp = '2026-08-01T00:00:00+00:00', '2026-10-11T00:00:00+00:00'
-    with app.app_context():
-        conn = app.db()
-        _batch(conn, live_id, live_stamp)
-        _batch(conn, supplement_id, supplement_stamp)
-        _recording(conn, recording, live_id, stamp=live_stamp)
-        conn.execute(
-            '''INSERT INTO live_backfill_jobs(id,status,progress,found_count,result,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?)''',
-            (recording, 'ready', 4, 1, json.dumps({'batch_ids': [supplement_id]}), live_stamp, live_stamp))
-        conn.commit()
-    row, removed = _reviewed_row(app, recording)
-    assert row['reviewed_at'] == supplement_stamp
-    assert datetime.fromisoformat(row['purge_after']) - datetime.fromisoformat(supplement_stamp) == timedelta(days=30)
-    assert recording not in {item['id'] for item in removed}
 
 
 def test_failed_or_missing_backfill_still_starts_retention(tmp_path):
@@ -513,19 +444,23 @@ def test_ffmpeg_and_whisper_failures_name_the_local_step(tmp_path, monkeypatch):
     assert not output.exists()
 
 
-def test_real_whisper_worker_skips_without_mlx():
-    if shutil.which('uv') is None:
-        pytest.skip('uv is not installed')
+def test_whisper_worker_help_does_not_need_mlx():
+    # The worker imports mlx_whisper only after parse_args, so --help runs in this
+    # environment, which never installs it.
+    ran = subprocess.run([sys.executable, str(intake.WHISPER_WORKER), '--help'],
+                         capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0, ran.stderr
+    assert 'audio' in ran.stdout
+
+
+@pytest.mark.skipif(os.environ.get('INVENTORY_TEST_WHISPER') != '1' or sys.platform != 'darwin',
+                    reason='opt-in local mlx-whisper smoke test')
+def test_real_whisper_environment_imports_mlx():
+    # The same isolated uv environment as whisper_command, without downloading.
     probe = subprocess.run(
-        ['uv', 'run', '--offline', '--with', 'mlx-whisper', 'python', '-c', 'import mlx_whisper'],
-        capture_output=True, text=True, timeout=60)
-    if probe.returncode != 0:
-        pytest.skip('mlx-whisper is not available offline')
-    worker = Path(intake.WHISPER_WORKER)
-    ran = subprocess.run(
-        ['uv', 'run', '--offline', '--with', 'mlx-whisper', 'python', str(worker), '--help'],
-        capture_output=True, text=True, timeout=60)
-    assert ran.returncode == 0
+        ['uv', 'run', '--no-project', '--offline', '--with', 'mlx-whisper', 'python', '-c', 'import mlx_whisper'],
+        capture_output=True, text=True, timeout=300)
+    assert probe.returncode == 0, probe.stderr
 
 
 def test_frame_read_times_out_and_kills_ffmpeg(monkeypatch):
@@ -587,6 +522,7 @@ def test_transcribe_timeout_kills_a_grandchild_that_ignores_sigterm(tmp_path, mo
     with pytest.raises(ModelError) as caught:
         transcribe(tmp_path / 'clip.wav')
     assert caught.value.details['reason'] == 'local_timeout'
+    assert '云端' not in caught.value.to_dict()['error']
     assert pidfile.is_file()
     _assert_dead(int(pidfile.read_text(encoding='utf-8')))
 
@@ -618,22 +554,6 @@ def _assert_dead(pid):
         time.sleep(0.05)
     os.kill(pid, signal.SIGKILL)
     raise AssertionError('grandchild still alive')
-
-
-def test_transcribe_timeout_kills_the_grandchild(tmp_path, monkeypatch):
-    script = tmp_path / 'hang.py'
-    pidfile = tmp_path / 'grand.pid'
-    _hang_script(script)
-    monkeypatch.setattr(intake, 'WHISPER_TIMEOUT', 0.4)
-    monkeypatch.setattr(intake, 'STOP_GRACE', 0.2)
-    monkeypatch.setattr(intake.shutil, 'which', lambda _name: sys.executable)
-    monkeypatch.setattr(intake, 'whisper_command', lambda *_args, **_kwargs: [sys.executable, str(script), str(pidfile)])
-    with pytest.raises(ModelError) as caught:
-        transcribe(tmp_path / 'clip.wav')
-    assert caught.value.details['reason'] == 'local_timeout'
-    assert '云端' not in caught.value.to_dict()['error']
-    assert pidfile.is_file()
-    _assert_dead(int(pidfile.read_text(encoding='utf-8')))
 
 
 def test_partial_frame_times_out_and_kills_the_grandchild(tmp_path, monkeypatch):

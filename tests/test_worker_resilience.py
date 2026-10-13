@@ -10,10 +10,11 @@ from app import create_app
 from test_app import H, payload, uid
 
 
-@pytest.mark.parametrize('worker_name', [
-    'inventory-preview', 'inventory-model', 'inventory-showcase', 'inventory-backfill'])
+# Every lane runs the same _worker loop with one except Exception; keep both error
+# kinds on one lane.
 @pytest.mark.parametrize('error_type', [sqlite3.OperationalError, RuntimeError])
-def test_worker_logs_database_failure_and_continues(tmp_path, monkeypatch, caplog, worker_name, error_type):
+def test_worker_logs_database_failure_and_continues(tmp_path, monkeypatch, caplog, error_type):
+    worker_name = 'inventory-model'
     targets = {}
     class CapturedThread:
         def __init__(self, *, target, name, **kwargs):

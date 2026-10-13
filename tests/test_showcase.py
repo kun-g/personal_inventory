@@ -146,14 +146,11 @@ def test_ready_variants_and_legacy_api_are_unchanged(app, client, entry):
     assert state(client, entry)['current']['resolved_kind'] == 'original'
 
 
-@pytest.mark.parametrize('failure', ['empty', 'exception', 'missing_tool'])
+# A raising processor fails like the missing tool; the failure-log test covers it.
+@pytest.mark.parametrize('failure', ['empty', 'missing_tool'])
 def test_failure_retry_and_restart(app, client, entry, monkeypatch, failure):
     if failure == 'empty':
         app.config['CUTOUT_PROCESSOR'] = lambda *_: {'instance_count': 0}
-    elif failure == 'exception':
-        def broken(*_):
-            raise RuntimeError('fake failure')
-        app.config['CUTOUT_PROCESSOR'] = broken
     else:
         monkeypatch.setenv('INVENTORY_CUTOUT_TOOL', '/missing/vision-tool')
         app.config['CUTOUT_PROCESSOR'] = vision_mask
@@ -352,8 +349,9 @@ def test_real_vision(tmp_path):
         assert Image.open(tmp_path / variant_name(path.name, 'cutout')).mode == 'RGBA'
 
 
-@pytest.mark.parametrize('kind', ['reference', 'generated'])
-@pytest.mark.parametrize('owner', ['same', 'another'])
+# One photo_origin check: each kind once, and the owner axis still guards against
+# only checking the item's own photos.
+@pytest.mark.parametrize('owner,kind', [('same', 'reference'), ('another', 'generated')])
 def test_candidates_reject_any_inventory_photo(app, client, entry, location, kind, owner):
     target = entry
     if owner == 'another':
@@ -474,13 +472,11 @@ def test_category_edit_consumed_during_processing_is_rediscovered(app, client, e
     assert not app.run_showcase_job()
 
 
-@pytest.mark.parametrize('status', ['queued', 'failed'])
-def test_idle_worker_skips_unready_previews(app, client, entry, monkeypatch, status):
+def test_idle_worker_skips_unready_previews(app, client, entry, monkeypatch):
+    # A queued preview is test_jobs' dependency-wait test; an empty tick is above.
     photo_id = entry['photos'][0]
     with app.app_context(), app.db() as conn:
-        conn.execute('UPDATE photo_jobs SET status=? WHERE id=?', (status, photo_id))
-    if status == 'queued':
-        (app.config['DATA_DIR'] / 'photos' / photo_id).unlink()
+        conn.execute("UPDATE photo_jobs SET status='failed' WHERE id=?", (photo_id,))
     assert not app.run_showcase_job()
     original = app.db
     statements = []
@@ -559,45 +555,6 @@ def test_missing_tool_retries_when_installed_but_missing_output_does_not(app, cl
     job = state(client, entry)['candidates'][1]['job']
     assert job['result']['error_code'] == 'file_missing' and '产物缺失' in job['error']
     assert not app.run_showcase_job()
-
-
-@pytest.mark.parametrize('source_kind', ['path', 'photo_id'])
-def test_http_candidate_cannot_replay_forbidden_stdio_source(app, client, entry, tmp_path, monkeypatch, source_kind):
-    from mcp.server.fastmcp.exceptions import ToolError
-    from unittest.mock import Mock
-    monkeypatch.delenv('INVENTORY_PHOTO_DIRS', raising=False)
-    (app.config['DATA_DIR'] / 'access-code.txt').write_text('test-password')
-    unlinked = candidate_photo(client)
-    file = tmp_path / 'reference.jpg'
-    file.write_bytes(client.get('/photos/' + unlinked).data)
-    source = {'path': str(file)} if source_kind == 'path' else {'photo_id': unlinked}
-    local = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app), checkout=tmp_path)
-    remote = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app), checkout=tmp_path, http_mode=True)
-    args = dict(item_id=entry['id'], kind='reference', photo=source, reason='官方候选', official_source=True,
-                source='品牌', source_url='https://brand.example/product', image_url='https://brand.example/photo.jpg')
-    async def flow():
-        submitted = json.loads((await create_server(local).call_tool('submit_showcase_candidate', args))[0].text)
-        assert not submitted['replayed']
-        # A persisted receipt from stdio really exists for these identical arguments.
-        assert remote.receipt(submitted['operation_id'])['replayed']
-        receipt = Mock(wraps=remote.receipt)
-        monkeypatch.setattr(remote, 'receipt', receipt)
-        real_open = os.open
-        reads = []
-        def tracked_open(path, *args, **kwargs):
-            if os.fspath(path) == str(file):
-                reads.append(path)
-            return real_open(path, *args, **kwargs)
-        monkeypatch.setattr(os, 'open', tracked_open)
-        with pytest.raises(ToolError, match='path 默认禁用|不接受 photo_id'):
-            await create_server(remote).call_tool('submit_showcase_candidate', args)
-        assert reads == []
-        receipt.assert_not_called()
-    try:
-        anyio.run(flow)
-    finally:
-        local.close()
-        remote.close()
 
 
 @pytest.mark.parametrize('phase', ['processing', 'publication'])

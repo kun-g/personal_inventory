@@ -96,9 +96,9 @@ def test_retry_clock_exact_boundaries_and_exhaustion(app, client, location, monk
     assert ref['id'] in caplog.text
 
 
-@pytest.mark.parametrize('reason', ['not_configured', 'truncated', 'image_limit', 'http_400', 'invalid_url'])
-def test_permanent_model_errors_do_not_schedule_retry(app, client, location, reason):
-    app.model_context.model = FakeVisionModel(ModelError(reason, retryable=False))
+def test_permanent_model_errors_do_not_schedule_retry(app, client, location):
+    # The code and Retry only read retryable, never the reason.
+    app.model_context.model = FakeVisionModel(ModelError('http_400', retryable=False))
     ref = collect(client, location, [photo(client)[0]])['job']
     assert app.jobs.run_one('batch') and not app.jobs.run_one('batch')
     failure = status(client, ref)

@@ -238,6 +238,8 @@ def test_model_failures_degrade_without_calling_storage(client, app, monkeypatch
         ('```json\n' + json.dumps({**HINT, 'model': '', 'model_visible': True, 'capture_suggested': 'yes'}) + '\n```',
          '', ''),
     ]
+    # Live hints never reuse the recognition copy, which mentions the kept photo.
+    assert '原照片已保留' in message_for('truncated')
     clock = {'now': 0.0}
     app.live_gate.clock = lambda: clock['now']
     for index, (reply, degraded, action) in enumerate(cases):
@@ -393,16 +395,6 @@ def test_describe_keeps_the_frame_in_memory(app, monkeypatch):
     assert result['name'] == '读写器'
     assert result['degraded'] == ''
     assert app.live_model.calls[0].images[0].read_bytes()[:2] == b'\xff\xd8'
-
-
-def test_truncated_hint_does_not_reuse_recognition_copy(app):
-    assert '原照片已保留' in message_for('truncated')
-    with app.app_context():
-        result = describe(app.db(), jpeg(), model=FakeVisionModel(ModelError('truncated', retryable=False)), timeout=2)
-    assert result['degraded'] == 'unavailable'
-    assert result['action'] == LIVE_ACTIONS['truncated']
-    assert '原照片已保留' not in result['action']
-    assert result['capture_suggested'] is False
 
 
 def test_context_is_data_and_length_limited(app):

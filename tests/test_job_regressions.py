@@ -59,8 +59,10 @@ def test_single_is_claimed_within_two_rounds_despite_batch_backlog(app, client, 
         assert app.db().execute("SELECT count(*) FROM batches WHERE status='queued'").fetchone()[0] >= 3
 
 
-@pytest.mark.parametrize('failure_point', ['candidates', 'ready'])
-def test_feedback_publication_storage_failure_rolls_back_and_allows_retry(app, client, location, monkeypatch, failure_point):
+def test_feedback_publication_storage_failure_rolls_back_and_allows_retry(app, client, location, monkeypatch):
+    # Failing on the ready status, after the candidates are written, also checks that
+    # the candidate write rolls back.
+    failure_point = 'ready'
     queued, request = feedback_job(client, location)
     app.model_context.model = FakeVisionModel({'items': [
         {'name': 'new candidate', 'model': '', 'category': '', 'notes': '', 'photo_indices': [1]}]})
