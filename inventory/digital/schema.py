@@ -124,8 +124,14 @@ class HoldingView(WireModel):
     cycle_years: int | None
     quantity: int
     last_charged_on: str | None
-    next_charge_on: str | None
-    next_charge_projected: bool
+    next_charge_on: str | None = Field(description='The saved next charge date only; never an inferred value.')
+    next_charge_inferred_on: str | None = Field(
+        description='Inferred from the cycle anchor when the holding is active with a fixed cycle and no saved '
+                    'date today or later; read-only, never write it back.')
+    next_charge_is_inferred: bool
+    cycle_anchor_on: str | None = Field(
+        description='Read-only billing anchor: every expected date is this date plus whole cycles, month ends '
+                    'truncated (1-31 → 2-28 → 3-31).')
     channel: str
     used_by: str
     paid_by: str
@@ -259,7 +265,7 @@ class Summary(WireModel):
 
 class UpcomingCharge(WireModel):
     date: str
-    projected: bool
+    inferred: bool
     holding: SummaryRow
     amount: str | None
     currency: str

@@ -252,38 +252,75 @@ def cycle_months(holding):
     return CYCLE_MONTHS.get(holding['cycle'])
 
 
-def next_charge(holding, today):
-    """(date or None, projected). Only active holdings with a fixed cycle are projected.
+def _month_gap(start, end):
+    return (end.year - start.year) * 12 + end.month - start.month
 
-    A stored future date wins. Otherwise the stored date, or the last charge plus
-    one cycle, rolls forward by whole cycles to the first date not before today.
+
+def on_cycle(anchor, day, months):
+    """Whether day is anchor plus whole cycles, counting month-end truncation (1-31 → 2-28)."""
+    gap = _month_gap(anchor, day)
+    return gap % months == 0 and add_months(anchor, gap) == day
+
+
+def cycle_anchor(holding, previous=None, charges=()):
+    """The stored date that fixes the billing day; every expected date is anchor + k cycles.
+
+    The first saved date or charge becomes the anchor. A later saved date or
+    charge that lies on the anchor's cycle keeps it, so 1-31 → 2-28 → 3-31 does
+    not drift; one that does not means the billing day changed and replaces it.
+    Charges backfilled before the anchor leave it alone.
+    """
+    months = cycle_months(holding)
+    anchor = date.fromisoformat(previous) if previous else None
+    saved = [(day, False) for day in (holding['last_charged_on'], holding['next_charge_on']) if day]
+    for day, backfill in sorted([(day, True) for day in charges] + saved):
+        day = date.fromisoformat(day)
+        if anchor is not None and backfill and day < anchor:
+            continue
+        if anchor is None or months is None or not on_cycle(anchor, day, months):
+            anchor = day
+    return anchor.isoformat() if anchor else None
+
+
+def _anchor(holding):
+    anchor = holding.get('cycle_anchor_on') or holding['next_charge_on'] or holding['last_charged_on']
+    return date.fromisoformat(anchor) if anchor else None
+
+
+def next_charge(holding, today):
+    """(date or None, inferred). Only active holdings with a fixed cycle are inferred.
+
+    A stored date today or later wins. Otherwise the first anchor + k cycles that
+    is not before today and after the last charge, computed from the anchor
+    every time so month ends do not drift.
     """
     stored = date.fromisoformat(holding['next_charge_on']) if holding['next_charge_on'] else None
     months = cycle_months(holding)
     if holding['status'] != 'active' or months is None or (stored and stored >= today):
         return stored, False
-    if stored:
-        base, step = stored, 0
-    elif holding['last_charged_on']:
-        base, step = date.fromisoformat(holding['last_charged_on']), 1
-    else:
+    anchor = _anchor(holding)
+    if anchor is None:
         return None, False
-    while add_months(base, step * months) < today:
+    last = holding['last_charged_on'] and date.fromisoformat(holding['last_charged_on'])
+    step = _month_gap(anchor, today) // months - 1
+    while (due := add_months(anchor, step * months)) < today or (last and due <= last):
         step += 1
-    return add_months(base, step * months), True
+    return due, True
 
 
 def charges_between(holding, start, end):
-    """Every expected charge date in [start, end], with whether each one is projected."""
-    first, projected = next_charge(holding, start)
-    if first is None or first > end:
+    """Every expected charge date in [start, end], with whether each one is inferred."""
+    first, inferred = next_charge(holding, start)
+    if first is None or first < start or first > end:
         return []
-    found = [(first, projected)]
+    found = [(first, inferred)]
     months = cycle_months(holding)
     if holding['status'] != 'active' or months is None:
         return found
-    step = 1
-    while (following := add_months(first, step * months)) <= end:
+    anchor = _anchor(holding)
+    base = anchor if anchor and on_cycle(anchor, first, months) else first
+    step = _month_gap(base, first) // months + 1
+    while (following := add_months(base, step * months)) <= end:
         found.append((following, True))
         step += 1
     return found

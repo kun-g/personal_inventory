@@ -24,12 +24,12 @@
 | `cycle` | `monthly` 月 / `quarterly` 季 / `yearly` 年 / `multi_year` N 年 / `usage` 按量 / `one_time` 一次性；必填 |
 | `cycle_years` | 只有 `multi_year` 需要，2–20 |
 | `quantity` | 数量，例如 2 个席位；只作说明，不再乘到金额上。默认 1 |
-| `last_charged_on` / `next_charge_on` | 最近一次扣费日、下次扣费日，`YYYY-MM-DD`，可为空 |
+| `last_charged_on` / `next_charge_on` | 最近一次扣费日、下次扣费日，`YYYY-MM-DD`，可为空。响应里的 `next_charge_on` 只是保存的值，推算值在单独的字段里，见下 |
 | `channel` | 扣费渠道：卡尾号、Apple、支付宝、微信、平台余额等，最多 60 字。连续 7 位以上数字会被拒绝，避免存完整卡号 |
 | `used_by` | 谁在用：`personal` 个人 / `company` 公司；默认个人 |
 | `paid_by` | 谁付钱：`personal` 个人 / `company` 公司 / `unknown` 未知；默认未知 |
 | `status` | `active` 在扣 / `cancelled` 已取消 / `failed` 扣款失败 / `stopped` 已停；号码另有 `arrears` 欠费 / `suspended` 停机 / `reclaimed` 已回收。已取消必须写 `ends_on` |
-| `ends_on` | 已取消时写用到哪天；其他状态可写到期日，例如域名注册到期日 |
+| `ends_on` | 已取消时写用到哪天；其他状态可写到期日，例如域名注册到期日。从已取消改回在扣时会清空，见第 5 节 |
 | `impact` | 断了会怎样：`rejoin` 随时可重订 / `data_loss` 会丢数据 / `taken_back` 会被收走 / `irreplaceable` 断了买不回。默认按类型：域名和号码为会被收走，服务器为会丢数据，其余为随时可重订 |
 | `notes` | 备注，最多 2000 字 |
 | `evidence` | 证据列表，每条只有 `file`（来源文件）、`email_date`、`sender`，不保存邮件原文或标题；最多 20 条 |
@@ -50,7 +50,20 @@
 
 **扣费记录**：每笔有日期、金额、原币种和来源。详情返回全部扣费记录，以及按月、按币种合计的 `monthly_charges`，用来看金额浮动的订阅每月怎么变。记一笔比 `last_charged_on` 更新的扣费时，会把它写成最近扣费日；如果保存的下次扣费日不晚于这笔扣费，就清空它，改由周期推算。
 
-**下次扣费日推算**：只对在扣、周期固定（月、季、年、N 年）的条目推算。保存的下次扣费日在今天或以后，就用保存的值。否则从保存的下次扣费日，或最近扣费日加一个周期，按整周期往后推，直到不早于今天。推算出来的值带 `next_charge_projected: true`。月末日期按月份天数截断，例如 1 月 31 日加一个月是 2 月 28 日或 29 日。
+**锚定日**：只读字段 `cycle_anchor_on`，周期扣费的基准日期。第一次保存的扣费日（最近扣费日或下次扣费日）或第一笔扣费记录成为锚定日。之后保存的日期或新记的扣费，如果正好是锚定日加整数个周期（月末按月份天数截断，例如 1-31 加一个月是 2-28），锚定日不变；对不上，说明扣费日变了，就以这个新日期为锚定日。改周期后，原锚定日到不了保存的日期时也会换。早于锚定日的补记扣费不改锚定日。
+
+**下次扣费日推算**：只对在扣、周期固定（月、季、年、N 年）的条目推算。保存的下次扣费日在今天或以后，就用保存的值，不推算。否则取「锚定日 + k 个周期」里第一个不早于今天、并且晚于最近扣费日的日期。每次都从锚定日算，月末不会漂移：1-31 起算是 2-28、3-31、4-30；2-29 的年付在平年是 2-28，闰年回到 2-29。
+
+响应里这几个字段分开：
+
+| 字段 | 含义 |
+| --- | --- |
+| `next_charge_on` | 只放用户保存的下次扣费日，没有就是 `null`。不会被推算值替换 |
+| `next_charge_inferred_on` | 推算出的下次扣费日；没有推算时为 `null`。只读，不要写回 |
+| `next_charge_is_inferred` | 是否用了推算值 |
+| `cycle_anchor_on` | 锚定日，只读 |
+
+页面显示「下次扣费」时，`next_charge_is_inferred` 为真就用 `next_charge_inferred_on` 并标「推算」，否则用 `next_charge_on`。修改接口只接受第 2 节的字段，把只读字段写回会返回 400。
 
 ## 3. 汇总与提醒（只读）
 
@@ -62,7 +75,7 @@
 - 公司在用、个人付钱的条目单独列为「待报销」（`reimbursable`），条目视图里也有 `reimbursable: true`。
 - 在扣但金额未知、币种没有汇率的条目列在 `unpriced`，不计入总额。
 
-**未来 30 天要扣的钱**（`GET /api/digital/upcoming?days=30`）：只列在扣的条目，按日期排列，包括推算的下次扣费日（`projected: true`）；窗口内同一条目的多次扣费都会列出。给出按原币种的合计和折合后的 `base_total`。手动充值的号码没有固定扣费日，不在这里，见风险清单。
+**未来 30 天要扣的钱**（`GET /api/digital/upcoming?days=30`）：只列在扣的条目，按日期排列，包括推算的下次扣费日（`inferred: true`）；窗口内同一条目的多次扣费都会列出，后面几次同样从锚定日算。早于 `as_of` 的日期不会出现：按量、一次性条目保存的下次扣费日已经过去时不推算，也不列入、不计入合计。给出按原币种的合计和折合后的 `base_total`。手动充值的号码没有固定扣费日，不在这里，见风险清单。
 
 **风险清单**（`GET /api/digital/risks?days=30&topup_days=60`），每条带 `type`、中文 `label` 和 `reason`：
 
@@ -149,7 +162,7 @@ HTTP（契约见 `docs/api/openapi.json` 的 `digital` 标签）：
 | `POST /api/digital/holdings` | 新建；`operation_id` 必填，`id`、`reason` 可选；201 |
 | `GET /api/digital/holdings/<id>` | 详情，含关联实物、扣费记录和按月合计 |
 | `PUT /api/digital/holdings/<id>` | 修改：`changes` 只放要改的字段，`phone` 按字段合并；`version`、`reason`、`operation_id` 必填。不能改状态 |
-| `POST /api/digital/holdings/<id>/status` | 改状态：`status`，可带 `ends_on`；已取消必须有截止日。只改状态和截止日，不删除记录 |
+| `POST /api/digital/holdings/<id>/status` | 改状态：`status`，可带 `ends_on`；已取消必须有截止日。只改状态和截止日，不删除记录。从已取消改回在扣时，请求里没有 `ends_on` 就清空截止日，免得「会被收走」的条目被报成已过期；要保留或换成新的到期日，在请求里显式给 `ends_on`。其他状态之间切换不动截止日，因为那里它是到期日 |
 | `POST /api/digital/holdings/<id>/charges` | 记一笔扣费：`charged_on`、`amount`，可选 `currency`、`source`、`charge_id`、`reason`；201 |
 | `GET /api/digital/summary` | 每月折合 |
 | `GET /api/digital/upcoming` | 未来 N 天要扣的钱 |

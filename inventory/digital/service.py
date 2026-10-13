@@ -40,7 +40,7 @@ def _after_charges(ctx, holding, added, reason):
     """Record charges on a holding; a newer charge date becomes the last charge.
 
     A stored next charge date on or before that charge is cleared, so the next
-    date is projected from the cycle again.
+    date is inferred from the cycle anchor again.
     """
     fields = _fields(holding)
     latest = max(charge['charged_on'] for charge in added)
@@ -48,7 +48,7 @@ def _after_charges(ctx, holding, added, reason):
         fields['last_charged_on'] = latest
         if fields['next_charge_on'] and fields['next_charge_on'] <= latest:
             fields['next_charge_on'] = None
-        store.update(ctx, holding['id'], fields)
+        store.update(ctx, holding, fields, charges=[charge['charged_on'] for charge in added])
     after = store.load(ctx.conn, holding['id'])
     store.history(ctx, holding['id'], holding, dict(after, charges_added=added), reason)
     return after
@@ -92,14 +92,18 @@ class UpdateHolding(Command):
             fields['phone'] = {**current['phone'], **changes['phone']}
         holding = record(fields)
         store.check_links(ctx.conn, holding, current['id'])
-        store.update(ctx, current['id'], holding)
+        store.update(ctx, current, holding)
         after = store.load(ctx.conn, current['id'])
         store.history(ctx, current['id'], current, after, reason)
         return view(after, today())
 
 
 class ChangeStatus(Command):
-    """Cancelling keeps the record and states the last usable day; nothing is deleted."""
+    """Cancelling keeps the record and states the last usable day; nothing is deleted.
+
+    Going from cancelled back to active clears that last usable day unless the
+    request gives ends_on, so a resumed holding is not reported as expired.
+    """
     fields = frozenset(('id', 'version', 'status', 'ends_on', 'reason'))
     kind = 'digital.status'
 
@@ -113,7 +117,9 @@ class ChangeStatus(Command):
         if 'ends_on' in self.payload:
             fields['ends_on'] = self.payload['ends_on']
         holding = record(fields)
-        store.update(ctx, current['id'], holding)
+        if current['status'] == 'cancelled' and holding['status'] == 'active' and 'ends_on' not in self.payload:
+            holding['ends_on'] = None
+        store.update(ctx, current, holding)
         after = store.load(ctx.conn, current['id'])
         store.history(ctx, current['id'], current, after, reason)
         return view(after, today())
@@ -152,8 +158,8 @@ class ImportInbox(Command):
             if action[0] == 'create':
                 _, holding_id, row = action
                 store.check_links(ctx.conn, row['holding'])
-                store.insert(ctx, holding_id, row['holding'], source=report['source'],
-                             source_id=row['source_id'], source_digest=row['digest'])
+                store.insert(ctx, holding_id, row['holding'], charges=[c['charged_on'] for c in row['charges']],
+                             source=report['source'], source_id=row['source_id'], source_digest=row['digest'])
                 after = store.load(ctx.conn, holding_id)
                 store.history(ctx, holding_id, None, after, reason)
                 charges = row['charges']

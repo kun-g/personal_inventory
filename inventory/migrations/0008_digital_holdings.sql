@@ -10,6 +10,7 @@ CREATE TABLE digital_holdings (
     quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity >= 1),
     last_charged_on TEXT,
     next_charge_on TEXT,
+    cycle_anchor_on TEXT,
     channel TEXT NOT NULL DEFAULT '',
     used_by TEXT NOT NULL,
     paid_by TEXT NOT NULL,

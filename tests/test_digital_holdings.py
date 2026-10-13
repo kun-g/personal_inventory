@@ -3,6 +3,7 @@
 100 is not a mobile prefix, so no placeholder can reach a real person. Reports
 use as_of=2026-10-13 so dates are reproducible.
 """
+from datetime import date
 import json
 import sqlite3
 
@@ -11,6 +12,7 @@ import httpx
 import pytest
 
 from inventory.context import Context
+from inventory.digital.rules import charges_between, cycle_anchor, next_charge
 from inventory.digital.service import ChangeStatus, CreateHolding, ImportInbox, RecordCharge
 from inventory.errors import DomainError
 from inventory.operations import apply
@@ -100,10 +102,10 @@ def test_summary_splits_personal_company_reimbursable_and_ai(client, seeded):
     assert '电信主力号' in rows and '+86' not in json.dumps(summary)
 
 
-def test_upcoming_lists_stored_and_projected_charges_by_date(client, seeded):
+def test_upcoming_lists_stored_and_inferred_charges_by_date(client, seeded):
     upcoming = report(client, 'upcoming')
     assert upcoming['until'] == '2026-11-12'
-    assert [(row['date'], row['holding']['name'], row['projected']) for row in upcoming['charges']] == [
+    assert [(row['date'], row['holding']['name'], row['inferred']) for row in upcoming['charges']] == [
         ('2026-10-20', '示例设计工具团队版', True),
         ('2026-10-30', 'example-domain.test', False),
         ('2026-11-01', '电信主力号', True),
@@ -222,14 +224,14 @@ def test_charge_updates_last_charge_and_monthly_history(client, seeded):
             operation_id=uid(), charged_on=charged_on, amount=amount, source='示例收据.pdf'))
         assert response.status_code == 201, response.json
     detail = client.get(f"/api/digital/holdings/{holding['id']}", query_string={'as_of': AS_OF}).json
-    assert detail['last_charged_on'] == '2026-10-28' and detail['next_charge_on'] == '2026-11-28'
-    assert detail['next_charge_projected'] is True
+    assert detail['last_charged_on'] == '2026-10-28' and detail['next_charge_on'] is None
+    assert detail['next_charge_inferred_on'] == '2026-11-28' and detail['next_charge_is_inferred'] is True
     assert [(m['month'], m['totals']) for m in detail['monthly_charges']] == [
         ('2026-10', {'USD': '23.50'}), ('2026-09', {'USD': '20.00'})]
     assert [c['charged_on'] for c in detail['charges']] == ['2026-10-28', '2026-09-28']
 
 
-def test_stored_next_charge_on_or_before_a_new_charge_is_reprojected(client, seeded):
+def test_stored_next_charge_on_or_before_a_new_charge_is_inferred_again(client, seeded):
     domain = seeded['example-domain.test']
     response = client.post(f"/api/digital/holdings/{domain['id']}/charges", headers=H, json=dict(
         operation_id=uid(), charged_on='2026-10-30', amount='150', currency='cny'))
@@ -237,7 +239,125 @@ def test_stored_next_charge_on_or_before_a_new_charge_is_reprojected(client, see
     holding = response.json['holding']
     assert holding['last_charged_on'] == '2026-10-30' and holding['version'] == domain['version'] + 1
     detail = client.get(f"/api/digital/holdings/{domain['id']}", query_string={'as_of': AS_OF}).json
-    assert detail['next_charge_on'] == '2028-10-30' and detail['next_charge_projected'] is True
+    assert detail['next_charge_on'] is None
+    assert detail['next_charge_inferred_on'] == '2028-10-30' and detail['next_charge_is_inferred'] is True
+
+
+def test_upcoming_never_lists_a_past_saved_date(client, seeded):
+    """Usage and one-time holdings are never rolled forward, so a past saved date must be dropped."""
+    before = report(client, 'upcoming')
+    for cycle in ('usage', 'one_time'):
+        assert create(client, name=f'示例过期{cycle}', amount='99', cycle=cycle, next_charge_on='2026-09-01').status_code == 201
+    assert create(client, name='示例按量下月', amount='12', cycle='usage', next_charge_on='2026-10-20').status_code == 201
+    after = report(client, 'upcoming')
+    rows = [(row['date'], row['holding']['name'], row['inferred']) for row in after['charges']]
+    assert ('2026-10-20', '示例按量下月', False) in rows
+    assert all(row['date'] >= AS_OF for row in after['charges']) and len(rows) == len(before['charges']) + 1
+    assert after['base_total'] == '647.00' and after['totals']['CNY'] == '221.00'
+
+
+def cycle_holding(cycle='monthly', last=None, nxt=None, anchor=None, years=None):
+    holding = {'status': 'active', 'cycle': cycle, 'cycle_years': years, 'last_charged_on': last,
+               'next_charge_on': nxt, 'cycle_anchor_on': None}
+    holding['cycle_anchor_on'] = anchor or cycle_anchor(holding)
+    return holding
+
+
+def dates(holding, start, end):
+    return [(day.isoformat(), inferred) for day, inferred in
+            charges_between(holding, date.fromisoformat(start), date.fromisoformat(end))]
+
+
+def test_month_ends_follow_the_anchor_day_without_drifting():
+    monthly = cycle_holding(last='2026-01-31')
+    assert dates(monthly, '2026-02-01', '2026-06-01') == [
+        ('2026-02-28', True), ('2026-03-31', True), ('2026-04-30', True), ('2026-05-31', True)]
+    # After the 2-28 charge the anchor still says 31, so the next inferred date is 3-31.
+    charged = dict(monthly, last_charged_on='2026-02-28')
+    assert cycle_anchor(charged, monthly['cycle_anchor_on'], ['2026-02-28']) == '2026-01-31'
+    assert next_charge(charged, date(2026, 3, 1)) == (date(2026, 3, 31), True)
+    quarterly = cycle_holding('quarterly', last='2026-11-30')
+    assert dates(quarterly, '2026-12-01', '2027-09-01') == [
+        ('2027-02-28', True), ('2027-05-30', True), ('2027-08-30', True)]
+    leap = cycle_holding('yearly', last='2024-02-29')
+    assert next_charge(leap, date(2025, 1, 1)) == (date(2025, 2, 28), True)
+    assert next_charge(dict(leap, last_charged_on='2025-02-28'), date(2027, 3, 1)) == (date(2028, 2, 29), True)
+    two_years = cycle_holding('multi_year', nxt='2026-02-28', anchor='2024-02-29', years=2)
+    assert next_charge(two_years, date(2026, 3, 1)) == (date(2028, 2, 29), True)
+
+
+def test_cycle_anchor_moves_only_when_the_billing_day_changes():
+    holding = cycle_holding(last='2026-01-31')
+    assert cycle_anchor(dict(holding, next_charge_on='2026-04-30'), '2026-01-31') == '2026-01-31'
+    moved = dict(holding, last_charged_on='2026-02-28', next_charge_on='2026-03-15')
+    assert cycle_anchor(moved, '2026-01-31') == '2026-03-15'
+    # A backfilled older charge does not move the anchor; a new off-cycle charge does.
+    assert cycle_anchor(holding, '2026-01-31', ['2025-12-15']) == '2026-01-31'
+    assert cycle_anchor(dict(holding, last_charged_on='2026-02-10'), '2026-01-31', ['2026-02-10']) == '2026-02-10'
+    # Monthly 2025-03-31 reaches 2026-01-31, a yearly cycle does not: changing the cycle re-anchors.
+    assert cycle_anchor(holding, '2025-03-31') == '2025-03-31'
+    assert cycle_anchor(dict(holding, cycle='yearly'), '2025-03-31') == '2026-01-31'
+
+
+def test_month_end_anchor_survives_recorded_charges_over_http(client):
+    created = create(client, name='示例月末订阅', amount='9.90', cycle='monthly', last_charged_on='2026-01-31')
+    assert created.status_code == 201 and created.json['cycle_anchor_on'] == '2026-01-31'
+    path = f"/api/digital/holdings/{created.json['id']}"
+    charged = client.post(path + '/charges', headers=H, json=dict(operation_id=uid(), charged_on='2026-02-28', amount='9.90'))
+    assert charged.status_code == 201
+    detail = client.get(path, query_string={'as_of': '2026-03-01'}).json
+    assert detail['last_charged_on'] == '2026-02-28' and detail['cycle_anchor_on'] == '2026-01-31'
+    assert detail['next_charge_on'] is None and detail['next_charge_inferred_on'] == '2026-03-31'
+
+
+def test_saved_next_charge_is_never_replaced_by_the_inferred_date(client, seeded):
+    holding = seeded['示例 AI 助手 Plus']
+    assert holding['next_charge_on'] is None
+    listed = next(h for h in client.get('/api/digital/holdings', query_string={'as_of': AS_OF}).json['holdings']
+                  if h['id'] == holding['id'])
+    assert listed['next_charge_on'] is None
+    assert listed['next_charge_inferred_on'] == '2026-11-01' and listed['next_charge_is_inferred'] is True
+    changed = client.put(f"/api/digital/holdings/{holding['id']}", headers=H, json=dict(
+        operation_id=uid(), version=holding['version'], reason='补备注', changes={'notes': '个人用'}))
+    assert changed.status_code == 200 and changed.json['next_charge_on'] is None
+    stored = client.get(f"/api/digital/holdings/{holding['id']}", query_string={'as_of': AS_OF}).json
+    assert stored['next_charge_on'] is None and stored['next_charge_inferred_on'] == '2026-11-01'
+    # A saved future date is shown as saved, with no inferred value beside it.
+    domain = client.get(f"/api/digital/holdings/{seeded['example-domain.test']['id']}",
+                        query_string={'as_of': AS_OF}).json
+    assert domain['next_charge_on'] == '2026-10-30'
+    assert domain['next_charge_inferred_on'] is None and domain['next_charge_is_inferred'] is False
+    # Writing the read-only inferred field back is rejected instead of being stored.
+    rejected = client.put(f"/api/digital/holdings/{holding['id']}", headers=H, json=dict(
+        operation_id=uid(), version=changed.json['version'], reason='整体回写',
+        changes={'next_charge_inferred_on': '2026-11-01'}))
+    assert rejected.status_code == 400 and rejected.json['details']['field'] == 'next_charge_inferred_on'
+
+
+def test_resuming_a_cancelled_holding_clears_its_end_date(client):
+    domain = create(client, name='example-resume.test', kind='domain', group='dev_cloud', amount='80',
+                    cycle='yearly', next_charge_on='2027-06-01').json
+    path = f"/api/digital/holdings/{domain['id']}/status"
+    cancelled = client.post(path, headers=H, json=dict(operation_id=uid(), version=domain['version'],
+                                                       status='cancelled', ends_on='2026-10-01', reason='不续了'))
+    assert cancelled.json['ends_on'] == '2026-10-01'
+    resumed = client.post(path, headers=H, json=dict(operation_id=uid(), version=cancelled.json['version'],
+                                                     status='active', reason='又续上了'))
+    assert resumed.status_code == 200 and resumed.json['status'] == 'active' and resumed.json['ends_on'] is None
+    risks = report(client, 'risks')
+    assert not [row for row in risks['items'] if row['holding']['id'] == domain['id']]
+    # An explicit ends_on is kept, for example the new registration expiry.
+    again = client.post(path, headers=H, json=dict(operation_id=uid(), version=resumed.json['version'],
+                                                   status='cancelled', ends_on='2026-10-20', reason='再停'))
+    kept = client.post(path, headers=H, json=dict(operation_id=uid(), version=again.json['version'],
+                                                  status='在扣', ends_on='2028-06-01', reason='续两年'))
+    assert kept.json['status'] == 'active' and kept.json['ends_on'] == '2028-06-01'
+    # Other transitions keep the saved date; it is an expiry there, not a cancellation day.
+    failed = client.post(path, headers=H, json=dict(operation_id=uid(), version=kept.json['version'],
+                                                    status='failed', reason='扣款失败'))
+    restored = client.post(path, headers=H, json=dict(operation_id=uid(), version=failed.json['version'],
+                                                      status='active', reason='换卡'))
+    assert restored.json['ends_on'] == '2028-06-01'
 
 
 def test_cancel_keeps_the_record_and_requires_the_last_day(client, seeded):

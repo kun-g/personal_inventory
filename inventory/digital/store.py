@@ -5,12 +5,13 @@ import uuid
 from inventory.errors import DomainError
 from inventory.items.service import item_brief
 from inventory.values import now
-from .rules import FIELDS
+from .rules import FIELDS, cycle_anchor
 
 def _holding(row):
     holding = {key: row[key] for key in FIELDS if key not in ('group', 'evidence', 'phone')}
     holding.update(id=row['id'], group=row['group_code'], evidence=json.loads(row['evidence']),
-                   source=row['source'], source_id=row['source_id'], source_digest=row['source_digest'],
+                   cycle_anchor_on=row['cycle_anchor_on'], source=row['source'], source_id=row['source_id'],
+                   source_digest=row['source_digest'],
                    version=row['version'],
                    created_at=row['created_at'], updated_at=row['updated_at'], phone=None)
     if row['phone_holding'] is not None:
@@ -62,8 +63,8 @@ def check_links(conn, holding, holding_id=None):
             raise DomainError('id_taken', '这个号码已经登记过', details={'field': 'phone.number', 'id': owner[0]})
 
 
-def _columns(holding):
-    return (holding['name'], holding['kind'], holding['group'], holding['amount'], holding['currency'],
+def _columns(holding, anchor):
+    return (anchor, holding['name'], holding['kind'], holding['group'], holding['amount'], holding['currency'],
             holding['cycle'], holding['cycle_years'], holding['quantity'], holding['last_charged_on'],
             holding['next_charge_on'], holding['channel'], holding['used_by'], holding['paid_by'],
             holding['status'], holding['ends_on'], holding['impact'], holding['notes'],
@@ -78,23 +79,30 @@ def _write_phone(ctx, holding_id, phone):
             phone['payment'], phone['last_topup_on'], json.dumps(phone['bound_accounts'], ensure_ascii=False)))
 
 
-def insert(ctx, holding_id, holding, *, source=None, source_id=None, source_digest=None):
-    """source/source_id identify an inbox row; source_digest is that row as last imported."""
+def insert(ctx, holding_id, holding, *, charges=(), source=None, source_id=None, source_digest=None):
+    """source/source_id identify an inbox row; source_digest is that row as last imported.
+
+    charges are the dates of charges imported with the row; with the saved dates
+    they fix the cycle anchor.
+    """
     stamp = now()
-    ctx.conn.execute('''INSERT INTO digital_holdings(name,kind,group_code,amount,currency,cycle,cycle_years,quantity,
-        last_charged_on,next_charge_on,channel,used_by,paid_by,status,ends_on,impact,notes,evidence,item_id,
-        id,source,source_id,source_digest,version,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)''',
-        (*_columns(holding), holding_id, source, source_id, source_digest, stamp, stamp))
+    ctx.conn.execute('''INSERT INTO digital_holdings(cycle_anchor_on,name,kind,group_code,amount,currency,cycle,
+        cycle_years,quantity,last_charged_on,next_charge_on,channel,used_by,paid_by,status,ends_on,impact,notes,
+        evidence,item_id,id,source,source_id,source_digest,version,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)''',
+        (*_columns(holding, cycle_anchor(holding, charges=charges)), holding_id, source, source_id,
+         source_digest, stamp, stamp))
     _write_phone(ctx, holding_id, holding['phone'])
 
 
-def update(ctx, holding_id, holding):
-    ctx.conn.execute('''UPDATE digital_holdings SET name=?,kind=?,group_code=?,amount=?,currency=?,cycle=?,
-        cycle_years=?,quantity=?,last_charged_on=?,next_charge_on=?,channel=?,used_by=?,paid_by=?,status=?,
+def update(ctx, current, holding, *, charges=()):
+    """Write a validated holding over current; the cycle anchor moves only by the rules in cycle_anchor."""
+    anchor = cycle_anchor(holding, current['cycle_anchor_on'], charges)
+    ctx.conn.execute('''UPDATE digital_holdings SET cycle_anchor_on=?,name=?,kind=?,group_code=?,amount=?,currency=?,
+        cycle=?,cycle_years=?,quantity=?,last_charged_on=?,next_charge_on=?,channel=?,used_by=?,paid_by=?,status=?,
         ends_on=?,impact=?,notes=?,evidence=?,item_id=?,version=version+1,updated_at=? WHERE id=?''',
-        (*_columns(holding), now(), holding_id))
-    _write_phone(ctx, holding_id, holding['phone'])
+        (*_columns(holding, anchor), now(), current['id']))
+    _write_phone(ctx, current['id'], holding['phone'])
 
 
 def insert_charge(ctx, holding_id, charge, *, source_key=None, charge_id=None):

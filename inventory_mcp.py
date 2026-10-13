@@ -1212,7 +1212,7 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     @tool(annotations=READ)
     def list_digital_upcoming(days: int = 30, as_of: str = '') -> dict:
-        """未来 days 天要扣的钱，按日期排列；projected=true 表示由周期和最近扣费日推算。只列在扣的条目。"""
+        """未来 days 天要扣的钱，按日期排列，不含已经过去的日期；inferred=true 表示由周期和锚定日推算。只列在扣的条目。"""
         return client.json('GET', '/api/digital/upcoming', params=digital_params(days=days, as_of=as_of))
 
     @tool(annotations=READ)

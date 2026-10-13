@@ -5606,6 +5606,18 @@
             "title": "Cycle",
             "type": "string"
           },
+          "cycle_anchor_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Read-only billing anchor: every expected date is this date plus whole cycles, month ends truncated (1-31 → 2-28 → 3-31).",
+            "title": "Cycle Anchor On"
+          },
           "cycle_years": {
             "anyOf": [
               {
@@ -5733,6 +5745,22 @@
             "title": "Name",
             "type": "string"
           },
+          "next_charge_inferred_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inferred from the cycle anchor when the holding is active with a fixed cycle and no saved date today or later; read-only, never write it back.",
+            "title": "Next Charge Inferred On"
+          },
+          "next_charge_is_inferred": {
+            "title": "Next Charge Is Inferred",
+            "type": "boolean"
+          },
           "next_charge_on": {
             "anyOf": [
               {
@@ -5742,11 +5770,8 @@
                 "type": "null"
               }
             ],
+            "description": "The saved next charge date only; never an inferred value.",
             "title": "Next Charge On"
-          },
-          "next_charge_projected": {
-            "title": "Next Charge Projected",
-            "type": "boolean"
           },
           "notes": {
             "title": "Notes",
@@ -5803,7 +5828,9 @@
           "quantity",
           "last_charged_on",
           "next_charge_on",
-          "next_charge_projected",
+          "next_charge_inferred_on",
+          "next_charge_is_inferred",
+          "cycle_anchor_on",
           "channel",
           "used_by",
           "paid_by",
@@ -5891,6 +5918,18 @@
           "cycle": {
             "title": "Cycle",
             "type": "string"
+          },
+          "cycle_anchor_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Read-only billing anchor: every expected date is this date plus whole cycles, month ends truncated (1-31 → 2-28 → 3-31).",
+            "title": "Cycle Anchor On"
           },
           "cycle_years": {
             "anyOf": [
@@ -6002,6 +6041,22 @@
             "title": "Name",
             "type": "string"
           },
+          "next_charge_inferred_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inferred from the cycle anchor when the holding is active with a fixed cycle and no saved date today or later; read-only, never write it back.",
+            "title": "Next Charge Inferred On"
+          },
+          "next_charge_is_inferred": {
+            "title": "Next Charge Is Inferred",
+            "type": "boolean"
+          },
           "next_charge_on": {
             "anyOf": [
               {
@@ -6011,11 +6066,8 @@
                 "type": "null"
               }
             ],
+            "description": "The saved next charge date only; never an inferred value.",
             "title": "Next Charge On"
-          },
-          "next_charge_projected": {
-            "title": "Next Charge Projected",
-            "type": "boolean"
           },
           "notes": {
             "title": "Notes",
@@ -6072,7 +6124,9 @@
           "quantity",
           "last_charged_on",
           "next_charge_on",
-          "next_charge_projected",
+          "next_charge_inferred_on",
+          "next_charge_is_inferred",
+          "cycle_anchor_on",
           "channel",
           "used_by",
           "paid_by",
@@ -10585,14 +10639,14 @@
           "holding": {
             "$ref": "#/components/schemas/SummaryRow"
           },
-          "projected": {
-            "title": "Projected",
+          "inferred": {
+            "title": "Inferred",
             "type": "boolean"
           }
         },
         "required": [
           "date",
-          "projected",
+          "inferred",
           "holding",
           "amount",
           "currency",

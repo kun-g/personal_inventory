@@ -39,12 +39,14 @@ def phone_view(phone, *, reveal=False):
 
 
 def view(holding, as_of, *, reveal=False):
-    upcoming, projected = next_charge(holding, as_of)
+    """next_charge_on is only ever the saved value; an inferred date has its own fields."""
+    upcoming, inferred = next_charge(holding, as_of)
     monthly, note = monthly_amount(holding)
     result = {key: holding[key] for key in FIELDS if key != 'phone'}
     result.update(
-        id=holding['id'], next_charge_on=upcoming.isoformat() if upcoming else None,
-        next_charge_projected=projected, labels=labels(holding), reimbursable=reimbursable(holding),
+        id=holding['id'], next_charge_inferred_on=upcoming.isoformat() if inferred else None,
+        next_charge_is_inferred=inferred, cycle_anchor_on=holding['cycle_anchor_on'],
+        labels=labels(holding), reimbursable=reimbursable(holding),
         monthly_amount=cents(monthly), monthly_note=note, phone=phone_view(holding['phone'], reveal=reveal),
         import_source=({'source': holding['source'], 'source_id': holding['source_id']}
                        if holding['source'] is not None else None),
@@ -137,13 +139,13 @@ def summary(conn, config, *, as_of):
 
 
 def upcoming(conn, config, *, as_of, days):
-    """Expected charges in [as_of, as_of + days], including projected dates."""
+    """Expected charges in [as_of, as_of + days], including inferred dates; never a past date."""
     until = as_of + timedelta(days=days)
     charges, totals, base_total, unpriced = [], defaultdict(Decimal), Decimal(0), 0
     for holding in store.all_holdings(conn):
         if holding['status'] != 'active':
             continue
-        for when, projected in charges_between(holding, as_of, until):
+        for when, inferred in charges_between(holding, as_of, until):
             amount = Decimal(holding['amount']) if holding['amount'] is not None else None
             base = to_base(amount, holding['currency'], config) if amount is not None else None
             if amount is not None:
@@ -152,7 +154,7 @@ def upcoming(conn, config, *, as_of, days):
                 unpriced += 1
             else:
                 base_total += base
-            charges.append({'date': when.isoformat(), 'projected': projected, 'holding': _row(holding),
+            charges.append({'date': when.isoformat(), 'inferred': inferred, 'holding': _row(holding),
                             'amount': holding['amount'], 'currency': holding['currency'],
                             'base_amount': cents(base), 'channel': holding['channel']})
     charges.sort(key=lambda row: (row['date'], row['holding']['name']))
