@@ -408,6 +408,10 @@ MCP 新增 `update_location(location_id, changes, reason, request_key)`、`delet
 
 字段、规则和接口见 [耗材功能说明](docs/features/consumables.md)，验证见 [Issue #35 验证记录](docs/validation/2026-10-09-issue-35.md)。
 
+## 数字家当（#131、#132）
+
+订阅、会员、域名、服务器和手机号单独记，不进物品库存。「库存 → 数字家当」看每月折合、未来 30 天要扣的钱、风险清单和按分组的全部条目；详情里可以改全部字段、取消订阅、记一笔扣费、显示完整号码和勾掉已换绑的账号。字段、汇总规则、收件箱导入和网页说明见 [数字家当](docs/features/digital-holdings.md)。浏览器测试：`.venv/bin/python tests/browser_digital.py`。
+
 ## 位置巡检（#37）
 
 打开一个位置（扫码仍是 `/?location=<位置 id>`，或从位置列表选中）后，`GET /api/locations/:id/audit` 给出**直接**放在这里的应有物品，不含子位置，也不含已处理（`disposed`）和待到货（`incoming`）。用户逐件标 `present`（在）或 `missing`（不在），可以跳过使用频率，并列出多出来的东西。`POST /api/locations/:id/audits` 一次写完：清单必须和当前应有物品一致，否则 `409 audit_stale` 并返回当前编号。不在只新增一条待查，不删除、不改实物状态、不改位置。频率没填或没变时不写物品 history；频率变了才写。多出来的物品带上已上传的实拍预览编号才入库（身份待确认、数量未知，history 原因即本次巡检原因）；没有照片只记待拍照，下次带同一 `observation_id` 和照片再入库。相同 `operation_id` 和相同的原因、清单、多出物品返回原回执。`POST .../audits/:audit_id/revert` 只能撤销该位置最近一次，把这次新建且仍未被修改的物品标为已处理；把这次写下且之后没再改过的频率恢复回去，并重新打开这次关掉的待查。撤销回执包含位置，同一个 `operation_id` 换位置不会当成重放。

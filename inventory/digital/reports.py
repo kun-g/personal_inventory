@@ -201,7 +201,8 @@ def risks(conn, config, *, as_of, days, topup_days):
             elif (as_of - last).days > topup_days:
                 found.append(_risk('phone_topup', holding, as_of,
                                    f'手动充值，距最近一次充值 {(as_of - last).days} 天（超过 {topup_days} 天）', last))
-        if status == 'reclaimed':
+        if status == 'reclaimed' and phone['bound_accounts']:
+            # Rebound accounts are removed from the list; an empty list means the rebinding is done.
             accounts = phone['bound_accounts']
             found.append(_risk('phone_rebind', holding, as_of,
                                f'号码已被回收，{len(accounts)} 个绑定账号需要逐个换绑', bound_accounts=accounts))
