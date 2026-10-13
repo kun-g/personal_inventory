@@ -25,6 +25,7 @@ const DigitalLogic = (() => {
   'last_charged_on', 'next_charge_on', 'channel', 'used_by', 'paid_by', 'ends_on', 'impact', 'notes',
   'evidence', 'item_id'];
  const PHONE_EDITABLE = ['carrier', 'purpose', 'payment', 'last_topup_on', 'bound_accounts'];
+ const NEW_TITLE = {subscription:'新建订阅', domain:'新建域名', server:'新建服务器', phone:'新建号码', other:'新建条目'};
 
  const blank = value => value === undefined || value === null || String(value).trim() === '';
  const orNull = value => blank(value) ? null : String(value).trim();
@@ -155,8 +156,38 @@ const DigitalLogic = (() => {
  function validate(plan, form) {
   if (plan.status?.status === 'cancelled' && !plan.status.ends_on) return '已取消要写明能用到哪天';
   if (normalize(form).name === '') return '请填写名称';
-  if (form.kind === 'phone' && !form.hasPhone && !String(form.number || '').trim()) return '号码条目需要填写号码';
   return '';
+ }
+ /**
+  * Quick create body. A phone line may leave out its number, amount and cycle; a line without
+  * a cycle is sent as monthly, the usual phone plan. Other kinds always carry a cycle.
+  */
+ function createBody(form) {
+  const kind = form.kind || 'subscription';
+  const body = {name: String(form.name || '').trim(), kind, group: form.group || 'other', amount: orNull(form.amount),
+   currency: String(form.currency || '').trim().toUpperCase() || 'CNY', next_charge_on: orNull(form.next_charge_on),
+   reason: '新建数字家当'};
+  if (!blank(form.cycle)) body.cycle = form.cycle;
+  else if (kind === 'phone') body.cycle = 'monthly';
+  if (form.cycle === 'multi_year') body.cycle_years = Number(form.cycle_years);
+  if (kind === 'phone') {
+   const phone = {carrier: String(form.carrier || '').trim(), payment: form.payment || 'auto',
+    last_topup_on: orNull(form.last_topup_on)};
+   const number = String(form.number || '').trim();
+   if (number) phone.number = number;
+   body.phone = phone;
+  }
+  return body;
+ }
+ function validateCreate(body) {
+  if (!body.name) return '请填写名称';
+  if (body.kind !== 'phone' && !body.cycle) return '请选择周期';
+  return '';
+ }
+ // The tail shown in lists; a line recorded before its number says so.
+ function phoneText(phone) {
+  if (!phone) return '';
+  return phone.number_tail ? `尾号 ${phone.number_tail}` : '号码待补';
  }
  function reasonFor(plan) {
   const parts = [];
@@ -182,8 +213,8 @@ const DigitalLogic = (() => {
  function cycleText(holding) {
   return holding.cycle === 'multi_year' && holding.cycle_years ? `${holding.cycle_years} 年一付` : CYCLE_TEXT[holding.cycle] || holding.cycle;
  }
- return {CHOICES, CYCLE_TEXT, PHONE_STATUSES, FIELD_LABELS, cycleText, EDITABLE, money, amountText, nextCharge, shortDate, relativeDays,
-  daysBetween, share, grouped, statusOptions, cancelUntil, cleanEvidence, cleanAccounts, planSave, validate,
-  reasonFor, rebindReason, touched};
+ return {CHOICES, CYCLE_TEXT, PHONE_STATUSES, FIELD_LABELS, NEW_TITLE, cycleText, EDITABLE, money, amountText, nextCharge,
+  shortDate, relativeDays, daysBetween, share, grouped, statusOptions, cancelUntil, cleanEvidence, cleanAccounts, planSave,
+  validate, createBody, validateCreate, phoneText, reasonFor, rebindReason, touched};
 })();
 if (typeof module !== 'undefined') module.exports = DigitalLogic;

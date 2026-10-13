@@ -2,7 +2,7 @@
 // Digital holdings page: totals, charges ahead, risks, every holding, detail editing and quick create.
 // Rules live on the server (inventory/digital); this file only shows them and sends writes.
 const DL = DigitalLogic;
-let digitalData = null, digitalRequest = 0, digitalDetail = null, digitalRevealed = null, digitalBusy = false;
+let digitalData = null, digitalRequest = 0, digitalEntryRequest = 0, digitalDetail = null, digitalRevealed = null, digitalBusy = false;
 // Bumped when a detail opens or closes, so a late answer cannot land on another holding.
 let digitalSession = 0;
 // Each reveal request gets a number; hiding, reopening or re-rendering after a write voids it.
@@ -39,7 +39,7 @@ const digitalOptions = (table, selected, allowed = Object.keys(table)) =>
  allowed.map(code => `<option value="${escapeHTML(code)}"${code === selected ? ' selected' : ''}>${escapeHTML(table[code])}</option>`).join('');
 
 async function loadDigital() {
- const request = ++digitalRequest;
+ const request = ++digitalRequest, entry = ++digitalEntryRequest;
  if (!digitalData) $('digital-status').textContent = '正在读取…';
  try {
   const [summary, upcoming, risks, list] = await Promise.all([api('/api/digital/summary'), api('/api/digital/upcoming'),
@@ -48,9 +48,27 @@ async function loadDigital() {
   digitalData = {summary, upcoming, risks, holdings:list.holdings};
   $('digital-status').textContent = '';
   renderDigital();
+  if (entry === digitalEntryRequest) renderDigitalEntry(summary, risks);
  } catch (error) {
   if (request === digitalRequest) $('digital-status').textContent = error.message;
  }
+}
+
+// The entry card on the inventory page: monthly total and risk count, refreshed whenever that page opens.
+// loadDigital counts as a card request too, so whichever request started last fills the card.
+async function loadDigitalEntry() {
+ const request = ++digitalEntryRequest;
+ try {
+  const [summary, risks] = await Promise.all([api('/api/digital/summary'), api('/api/digital/risks')]);
+  if (request === digitalEntryRequest) renderDigitalEntry(summary, risks);
+ } catch { /* The card still opens the page; its numbers wait for the next visit. */ }
+}
+function renderDigitalEntry(summary, risks) {
+ const base = summary.base_currency, count = risks.items.length;
+ $('digital-entry-total').textContent = `每月 ${DL.money(summary.monthly_total, base, base)}`;
+ $('digital-entry-risks').textContent = count ? `${count} 条风险` : '暂无风险';
+ $('digital-entry-risks').dataset.state = count ? 'warn' : '';
+ $('digital-entry-meta').textContent = ` · ${summary.counts.active} 条在扣`;
 }
 
 function renderDigital() {
@@ -69,10 +87,10 @@ function renderDigital() {
 
  $('digital-upcoming-title').textContent = `未来 ${upcoming.days} 天要扣`;
  $('digital-upcoming-total').textContent = upcoming.charges.length ? `约 ${cny(upcoming.base_total)}` : '';
- $('digital-upcoming').innerHTML = upcoming.charges.map(row => {
+ $('digital-upcoming').innerHTML = (upcoming.charges.map(row => {
   const equivalent = row.currency !== base && row.base_amount ? `<small>≈ ${escapeHTML(cny(row.base_amount))}</small>` : '';
   return `<button type="button" class="digital-line" data-digital="${escapeHTML(row.holding.id)}"><span class="digital-date"><b>${escapeHTML(DL.shortDate(row.date, today))}</b><small>${escapeHTML(DL.relativeDays(row.date, today))}</small></span><span class="digital-line-main"><strong>${escapeHTML(row.holding.name)}</strong><small>${escapeHTML([DL.cycleText(row.holding), row.channel].filter(Boolean).join(' · '))}</small></span><span class="digital-line-amount">${escapeHTML(DL.money(row.amount, row.currency, base))}${equivalent}${row.inferred ? '<span class="digital-inferred">推算</span>' : ''}</span></button>`;
- }).join('') || `<p class="digital-empty">${upcoming.days} 天内没有要扣的钱</p>`;
+ }).join('') || `<p class="digital-empty">${upcoming.days} 天内没有要扣的钱</p>`) + digitalUndated(upcoming, base);
 
  $('digital-risks-count').textContent = risks.items.length ? `${risks.items.length} 条` : '';
  $('digital-risks').innerHTML = risks.items.map(row => {
@@ -85,8 +103,23 @@ function renderDigital() {
  $('digital-groups').innerHTML = DL.grouped(holdings).map(section => {
   const subtotal = Number(summary.by_group[section.group]) > 0 ? `${cny(summary.by_group[section.group])} / 月` : '';
   return `<section class="digital-group" aria-label="${escapeHTML(section.label)}"><h3>${escapeHTML(section.label)}<span>${escapeHTML(subtotal)}</span></h3>${section.holdings.map(h => digitalRow(h, base, today, monthlyBase[h.id])).join('')}</section>`;
- }).join('') || '<p class="digital-empty">还没有记录。点「新建订阅」记下第一条。</p>';
+ }).join('') || '<p class="digital-empty">还没有记录。点「新建」记下第一条。</p>';
  document.querySelectorAll('#view-digital [data-digital]').forEach(button => button.onclick = () => openDigital(button.dataset.digital));
+ document.querySelectorAll('#view-digital [data-digital-date]').forEach(button =>
+  button.onclick = () => openDigital(button.dataset.digitalDate, 'next_charge_on'));
+}
+
+// Active holdings without a charge day never show up ahead; say how many and lead to each one's date.
+function digitalUndated(upcoming, base) {
+ const rows = upcoming.undated;
+ if (!rows.length) return '';
+ const cny = value => DL.money(value, base, base);
+ const total = Number(upcoming.undated_monthly_total) > 0 ? `，每月约 ${cny(upcoming.undated_monthly_total)} 没算进来` : '';
+ return `<details class="digital-undated"><summary>另有 ${rows.length} 条在扣的条目不知道扣费日${escapeHTML(total)}</summary>${rows.map(row => {
+  const monthly = row.monthly_amount !== null ? `${DL.money(row.monthly_amount, row.currency, base)} / 月` : '金额未知';
+  const equivalent = row.currency !== base && row.monthly_base ? ` ≈ ${cny(row.monthly_base)}` : '';
+  return `<button type="button" class="digital-undated-line" data-digital-date="${escapeHTML(row.id)}"><span class="digital-line-main"><strong>${escapeHTML(row.name)}</strong><small>${escapeHTML(`${DL.cycleText(row)} · ${monthly}${equivalent}`)}</small></span><span class="digital-undated-action">补扣费日</span></button>`;
+ }).join('')}</details>`;
 }
 
 function digitalRow(h, base, today, monthlyBase) {
@@ -95,11 +128,12 @@ function digitalRow(h, base, today, monthlyBase) {
  const next = DL.nextCharge(h);
  const when = h.status === 'cancelled' && h.ends_on ? `用到 ${DL.shortDate(h.ends_on, today)}`
   : next.date ? `下次 ${DL.shortDate(next.date, today)}` : '下次 —';
- const sub = [h.labels.kind, DL.cycleText(h), h.phone ? `尾号 ${h.phone.number_tail}` : ''].filter(Boolean).join(' · ');
+ const sub = [h.labels.kind, DL.cycleText(h), DL.phoneText(h.phone)].filter(Boolean).join(' · ');
  return `<button type="button" class="digital-row" data-digital="${escapeHTML(h.id)}"><strong class="digital-row-name">${escapeHTML(h.name)}</strong><span class="digital-row-money">${escapeHTML(monthly)}${equivalent}</span><small class="digital-row-sub">${escapeHTML(sub)}</small><span class="digital-row-meta"><span class="digital-status" data-status="${escapeHTML(h.status)}">${escapeHTML(h.labels.status)}</span><small>${escapeHTML(when)}${next.inferred && h.status !== 'cancelled' ? '<span class="digital-inferred">推算</span>' : ''}</small></span></button>`;
 }
 
-async function openDigital(id) {
+// focus names an edit form field to go straight to, e.g. the charge day a holding is missing.
+async function openDigital(id, focus = '') {
  const session = ++digitalSession;
  try {
   const holding = await digitalHolding(id);
@@ -108,6 +142,8 @@ async function openDigital(id) {
   $('digital-detail-status').textContent = '';
   renderDigitalDetail();
   if (!$('digital-dialog').open) $('digital-dialog').showModal();
+  const input = focus && $('digital-edit-form').elements[focus];
+  if (input) { input.scrollIntoView({block:'center'}); input.focus({preventScroll:true}); }
  } catch (error) { toast(error.message); }
 }
 
@@ -118,7 +154,8 @@ function renderDigitalDetail() {
  const fact = (label, value) => `<div><dt>${escapeHTML(label)}</dt><dd>${value}</dd></div>`;
  const amount = h.amount !== null ? `${DL.money(h.amount, h.currency, base)} · ${DL.cycleText(h)}` : `金额未知 · ${DL.cycleText(h)}`;
  const monthly = h.monthly_amount !== null ? `${DL.money(h.monthly_amount, h.currency, base)} / 月` : (h.monthly_note || '—');
- const phone = h.phone ? `<div class="digital-phone"><span id="digital-number" class="serial-display">${escapeHTML(digitalRevealed || h.phone.number)}</span><button id="digital-reveal" class="secondary" type="button">${digitalRevealed || digitalRevealing ? '隐藏号码' : '显示号码'}</button></div>` : '';
+ const phone = !h.phone ? '' : h.phone.number === null ? '<div class="digital-phone digital-phone-missing"><span>号码待补：在下面「完整号码」里填上</span></div>'
+  : `<div class="digital-phone"><span id="digital-number" class="serial-display">${escapeHTML(digitalRevealed || h.phone.number)}</span><button id="digital-reveal" class="secondary" type="button">${digitalRevealed || digitalRevealing ? '隐藏号码' : '显示号码'}</button></div>`;
  const canCancel = ['active', 'failed'].includes(h.status);
  $('digital-detail-top').innerHTML = `<div class="digital-detail-head"><p class="digital-detail-money"><b>${escapeHTML(monthly)}</b><span class="digital-status" data-status="${escapeHTML(h.status)}">${escapeHTML(h.labels.status)}</span></p><dl class="digital-facts">` +
   fact('每期', escapeHTML(amount)) +
@@ -153,7 +190,11 @@ function digitalEditForm(h, next) {
  const value = v => escapeHTML(v ?? '');
  const itemOptions = [`<option value="">不关联</option>`, ...items.map(item => `<option value="${escapeHTML(item.id)}"${item.id === h.item_id ? ' selected' : ''}>${escapeHTML(item.name)}</option>`)];
  if (h.item_id && !items.some(item => item.id === h.item_id)) itemOptions.push(`<option value="${escapeHTML(h.item_id)}" selected>${escapeHTML(h.item?.name || h.item_id)}</option>`);
- const inferred = next.inferred ? `留空时按周期推算，目前推算为 ${next.date}；推算值不会写回。` : '留空时按周期推算；推算值不会写回。';
+ // Same rule as the server's undated list: active, fixed cycle, no date at all, not a manual top-up phone.
+ const undated = !next.date && !h.cycle_anchor_on && h.status === 'active' && h.phone?.payment !== 'manual' &&
+  ['monthly', 'quarterly', 'yearly', 'multi_year'].includes(h.cycle);
+ const inferred = undated ? '还不知道扣费日：填最近扣费日或下次扣费日，以后按周期推算。'
+  : next.inferred ? `留空时按周期推算，目前推算为 ${next.date}；推算值不会写回。` : '留空时按周期推算；推算值不会写回。';
  const evidence = h.evidence.map(digitalEvidenceRow).join('');
  return `<form id="digital-edit-form" class="digital-form" novalidate><h3>全部字段</h3>
 <label>名称<input name="name" maxlength="120" required value="${value(h.name)}"></label>
@@ -168,9 +209,9 @@ function digitalEditForm(h, next) {
 <div class="form-grid two"><label>断了会怎样<select name="impact">${digitalOptions(C.impact, h.impact)}</select></label><label>扣费渠道<input name="channel" maxlength="60" placeholder="卡尾号、Apple、支付宝…" value="${value(h.channel)}"></label></div>
 <label>关联实物<select name="item_id">${itemOptions.join('')}</select></label>
 <fieldset data-digital-phone class="digital-fieldset${h.kind === 'phone' ? '' : ' hidden'}"><legend>号码</legend>
-<label>完整号码<input name="number" inputmode="tel" autocomplete="off" placeholder="${escapeHTML(phone ? phone.number + '（不改就留空）' : '+86 开头的国际格式')}"></label>
+<label>完整号码<input name="number" inputmode="tel" autocomplete="off" placeholder="${escapeHTML(phone?.number ? phone.number + '（不改就留空）' : '+86 开头的国际格式，可以以后补')}"></label>
 <div class="form-grid two"><label>运营商<input name="carrier" maxlength="40" value="${value(phone?.carrier)}"></label><label>用途<input name="purpose" maxlength="120" value="${value(phone?.purpose)}"></label></div>
-<div class="form-grid two"><label>充值方式<select name="payment">${digitalOptions(C.payment, phone?.payment || 'auto')}</select></label><label>最近充值日<input name="last_topup_on" type="date" value="${value(phone?.last_topup_on)}"></label></div>
+<div class="form-grid two"><label>缴费方式<select name="payment">${digitalOptions(C.payment, phone?.payment || 'auto')}</select></label><label>最近充值日<input name="last_topup_on" type="date" value="${value(phone?.last_topup_on)}"></label></div>
 <label>绑定账号 <span class="optional">一行一个</span><textarea name="bound_accounts" maxlength="3100">${value((phone?.bound_accounts || []).join('\n'))}</textarea></label></fieldset>
 <label>备注<textarea name="notes" maxlength="2000">${value(h.notes)}</textarea></label>
 <fieldset class="digital-fieldset"><legend>证据 <span class="optional">来源文件、邮件日期、发件人</span></legend><div id="digital-evidence">${evidence}</div><button id="digital-evidence-add" class="text-button" type="button">＋ 添加一条证据</button></fieldset>
@@ -425,29 +466,43 @@ async function rebaseDigital() {
  } catch (error) { setDigitalEditStatus(error.message, 'error'); }
 }
 
+// The kind decides the title and fields: a phone line shows its number fields, and amount and cycle become optional.
+function syncDigitalNew() {
+ const kind = $('digital-new-kind').value, phone = kind === 'phone', cycle = $('digital-new-cycle'), current = cycle.value;
+ $('digital-new-title').textContent = DL.NEW_TITLE[kind];
+ $('digital-new-name').placeholder = phone ? '例如：电信副卡' : '例如：AI 助手 Plus';
+ $('digital-new-phone').classList.toggle('hidden', !phone);
+ document.querySelectorAll('#digital-new-form [data-new-optional]').forEach(tag => tag.classList.toggle('hidden', !phone));
+ cycle.innerHTML = (phone ? '<option value="">不填（按月记）</option>' : '') +
+  digitalOptions(DL.CYCLE_TEXT, phone ? (current === 'monthly' ? '' : current) : current || 'monthly');
+ $('digital-new-years-label').classList.toggle('hidden', cycle.value !== 'multi_year');
+ $('digital-new-hint').textContent = phone ? '号码、金额和周期都可以先不填，以后在详情里补。' : '其他字段保存后在详情里补。';
+}
 function openDigitalNew() {
  $('digital-new-status').textContent = '';
- $('digital-new-years-label').classList.toggle('hidden', $('digital-new-cycle').value !== 'multi_year');
+ syncDigitalNew();
  $('digital-new-dialog').showModal();
  $('digital-new-name').focus();
 }
 async function createDigital(event) {
  event.preventDefault();
- const name = $('digital-new-name').value.trim();
- if (!name) { $('digital-new-status').textContent = '请填写名称'; return; }
- const cycle = $('digital-new-cycle').value;
- const body = {name, cycle, kind:'subscription', group:$('digital-new-group').value,
-  amount:$('digital-new-amount').value.trim() || null,
-  currency:$('digital-new-currency').value.trim().toUpperCase() || 'CNY',
-  next_charge_on:$('digital-new-next').value || null, reason:'新建数字家当'};
- if (cycle === 'multi_year') body.cycle_years = Number($('digital-new-years').value);
- const button = event.submitter;
+ const value = id => $(id).value;
+ const body = DL.createBody({name:value('digital-new-name'), kind:value('digital-new-kind'), group:value('digital-new-group'),
+  amount:value('digital-new-amount'), currency:value('digital-new-currency'), cycle:value('digital-new-cycle'),
+  cycle_years:value('digital-new-years'), next_charge_on:value('digital-new-next'), number:value('digital-new-number'),
+  carrier:value('digital-new-carrier'), payment:value('digital-new-payment'), last_topup_on:value('digital-new-topup')});
+ const problem = DL.validateCreate(body);
+ if (problem) { $('digital-new-status').textContent = problem; return; }
+ const name = body.name, button = event.submitter;
  if (button) button.disabled = true;
  $('digital-new-status').textContent = '正在保存…';
  try {
   await digitalWrite('create', body, payload => api('/api/digital/holdings', {method:'POST', body:payload}));
   $('digital-new-dialog').close();
   $('digital-new-form').reset();
+  // reset() returns to the options marked when the sheet was last synced; start over as monthly.
+  $('digital-new-cycle').value = 'monthly';
+  syncDigitalNew();
   toast(`已新建：${name}`);
   await loadDigital();
  } catch (error) {
@@ -455,14 +510,19 @@ async function createDigital(event) {
  } finally { if (button) button.disabled = false; }
 }
 
-$('digital-new-cycle').innerHTML = digitalOptions(DL.CYCLE_TEXT, 'monthly');
+$('digital-new-kind').innerHTML = digitalOptions(DL.CHOICES.kind, 'subscription');
 $('digital-new-group').innerHTML = digitalOptions(DL.CHOICES.group, 'other');
+$('digital-new-payment').innerHTML = digitalOptions(DL.CHOICES.payment, 'auto');
+syncDigitalNew();
+$('digital-new-kind').onchange = syncDigitalNew;
 $('digital-new-cycle').onchange = () => $('digital-new-years-label').classList.toggle('hidden', $('digital-new-cycle').value !== 'multi_year');
 $('open-digital').onclick = () => switchView('digital');
 $('close-digital').onclick = () => switchView('find');
 $('digital-refresh').onclick = loadDigital;
 $('digital-new').onclick = openDigitalNew;
 $('digital-new-close').onclick = () => $('digital-new-dialog').close();
+// A typed number does not stay behind in a closed sheet.
+$('digital-new-dialog').addEventListener('close', () => { $('digital-new-number').value = ''; });
 $('digital-new-form').onsubmit = createDigital;
 // Nothing from a closed holding stays in the DOM, the full number included.
 function clearDigitalDetail() {

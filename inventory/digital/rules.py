@@ -114,9 +114,14 @@ def positive_int(value, field, *, minimum=1, maximum=10000):
 
 
 def phone_number(value, field='phone.number'):
-    """International format. Mainland 11-digit numbers gain +86; no carrier prefix list is assumed."""
+    """International format. Mainland 11-digit numbers gain +86; no carrier prefix list is assumed.
+
+    None or blank means the line is recorded before its number is known.
+    """
+    if value is None or isinstance(value, str) and not value.strip():
+        return None
     if not isinstance(value, str):
-        raise invalid('请填写号码', field)
+        raise invalid('号码需要文本，例如 +86 开头的国际格式', field)
     raw = re.sub(r'[\s\-().]', '', value)
     if raw.startswith('00'):
         raw = '+' + raw[2:]
@@ -218,9 +223,7 @@ def record(data):
     elif data['cycle_years'] not in (None, ''):
         raise invalid('只有 multi_year（N 年）需要 cycle_years', 'cycle_years')
     if kind == 'phone':
-        if data['phone'] is None:
-            raise invalid('号码条目需要 phone', 'phone')
-        result['phone'] = phone(data['phone'])
+        result['phone'] = phone(data['phone'] if data['phone'] is not None else {})
     elif data['phone'] is not None:
         raise invalid('只有号码条目可以填 phone', 'phone')
     if result['status'] in PHONE_STATUSES and kind != 'phone':

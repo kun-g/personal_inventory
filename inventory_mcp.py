@@ -1212,12 +1212,12 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
 
     @tool(annotations=READ)
     def list_digital_upcoming(days: int = 30, as_of: str = '') -> dict:
-        """未来 days 天要扣的钱，按日期排列，不含已经过去的日期；inferred=true 表示由周期和锚定日推算。只列在扣的条目。"""
+        """未来 days 天要扣的钱，按日期排列，不含已经过去的日期；inferred=true 表示由周期和锚定日推算。只列在扣的条目。undated 是不知道扣费日、因而没列进来的在扣条目（每月折合合计 undated_monthly_total），回答时要一并说明。"""
         return client.json('GET', '/api/digital/upcoming', params=digital_params(days=days, as_of=as_of))
 
     @tool(annotations=READ)
     def list_digital_risks(days: int = 30, topup_days: int | None = None, as_of: str = '') -> dict:
-        """数字家当风险清单：会被收走或买不回且 days 天内要续或到期的（月付只看到期日）、已取消快到截止日的、扣款失败的、手动充值超过 topup_days 天（默认 60）或欠费停机的号码、已回收号码的换绑清单。号码只显示尾号。"""
+        """数字家当风险清单：会被收走或买不回且 days 天内要续或到期的（月付只看到期日）、已取消快到截止日的、扣款失败的、手动充值超过 topup_days 天（默认 60）或欠费停机的号码、已回收号码的换绑清单、还没填号码的线路（号码待补）。号码只显示尾号。"""
         return client.json('GET', '/api/digital/risks',
                            params=digital_params(days=days, topup_days=topup_days, as_of=as_of))
 

@@ -8279,7 +8279,7 @@
               }
             ],
             "default": null,
-            "description": "International format such as +852…; 11-digit mainland numbers gain +86.",
+            "description": "International format such as +852…; 11-digit mainland numbers gain +86. Blank or null records the line before its number is known.",
             "title": "Number"
           },
           "payment": {
@@ -8342,17 +8342,31 @@
             "title": "Last Topup On"
           },
           "number": {
-            "description": "Masked to the last four digits unless a browser list/detail read passes reveal=1.",
-            "title": "Number",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Masked to the last four digits unless a browser list/detail read passes reveal=1. null while the number is still to be filled in.",
+            "title": "Number"
           },
           "number_masked": {
             "title": "Number Masked",
             "type": "boolean"
           },
           "number_tail": {
-            "title": "Number Tail",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number Tail"
           },
           "payment": {
             "title": "Payment",
@@ -9448,7 +9462,8 @@
               "charge_failed",
               "phone_status",
               "phone_topup",
-              "phone_rebind"
+              "phone_rebind",
+              "phone_number_missing"
             ],
             "title": "Type",
             "type": "string"
@@ -10575,6 +10590,19 @@
             "title": "Totals",
             "type": "object"
           },
+          "undated": {
+            "description": "Active holdings with a fixed cycle and no charge date to infer from, so they never appear in charges; largest monthly equivalent first. Manual top-up phones are left to the risks.",
+            "items": {
+              "$ref": "#/components/schemas/SummaryRow"
+            },
+            "title": "Undated",
+            "type": "array"
+          },
+          "undated_monthly_total": {
+            "description": "Monthly equivalent of undated in the base currency.",
+            "title": "Undated Monthly Total",
+            "type": "string"
+          },
           "unpriced": {
             "title": "Unpriced",
             "type": "integer"
@@ -10594,7 +10622,9 @@
           "charges",
           "totals",
           "base_total",
-          "unpriced"
+          "unpriced",
+          "undated",
+          "undated_monthly_total"
         ],
         "title": "Upcoming",
         "type": "object"
