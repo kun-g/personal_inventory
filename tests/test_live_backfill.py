@@ -454,12 +454,30 @@ def test_whisper_worker_help_does_not_need_mlx():
 
 @pytest.mark.skipif(os.environ.get('INVENTORY_TEST_WHISPER') != '1' or sys.platform != 'darwin',
                     reason='opt-in local mlx-whisper smoke test')
-def test_real_whisper_environment_imports_mlx():
-    # The same isolated uv environment as whisper_command, without downloading.
-    probe = subprocess.run(
-        ['uv', 'run', '--no-project', '--offline', '--with', 'mlx-whisper', 'python', '-c', 'import mlx_whisper'],
-        capture_output=True, text=True, timeout=300)
-    assert probe.returncode == 0, probe.stderr
+def test_real_whisper_worker_transcribes_generated_speech(tmp_path, monkeypatch):
+    # transcribe() runs whisper_worker.py through whisper_command's isolated uv environment,
+    # offline: uv must already cache mlx-whisper and Hugging Face the default model
+    # (mlx-community/whisper-large-v3-turbo, about 1.5 GB). The first real transcription
+    # downloads both; to prefetch, run this test once without the two offline variables.
+    # macOS `say` with the Tingting voice generates the clip.
+    audio = tmp_path / 'clip.wav'
+    subprocess.run(['say', '-v', 'Tingting', '-o', str(audio), '--file-format=WAVE',
+                    '--data-format=LEI16@16000', '下一个，开发板，一块。'], check=True, timeout=60)
+    monkeypatch.setenv('UV_OFFLINE', '1')
+    monkeypatch.setenv('HF_HUB_OFFLINE', '1')
+    result = transcribe(audio)
+    assert set(result) == {'language', 'model', 'segments'}
+    assert (result['language'], result['model']) == ('zh', 'mlx-community/whisper-large-v3-turbo')
+    assert result['segments']
+    for segment in result['segments']:
+        assert set(segment) == {'start', 'end', 'text', 'words', 'no_speech_prob'}
+        assert 0 <= segment['start'] <= segment['end']
+        assert segment['text'] and segment['text'] == segment['text'].strip()
+        assert 0 <= segment['no_speech_prob'] <= 1
+        assert segment['words']
+        for word in segment['words']:
+            assert set(word) == {'start', 'end', 'word'} and word['start'] <= word['end']
+    assert intake.clean_transcript(result)  # the consumer keeps the spoken Chinese
 
 
 def test_frame_read_times_out_and_kills_ffmpeg(monkeypatch):
