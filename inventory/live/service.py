@@ -2,6 +2,7 @@
 import io
 import json
 import re
+import sys
 import threading
 import unicodedata
 
@@ -71,7 +72,19 @@ LIVE_ACTIONS = {
 }
 
 
+def _log_model_degrade(problem):
+    """One stderr line: ModelError code and reason. No image, prompt, key, or body."""
+    if not isinstance(problem, ModelError):
+        return
+    reason = problem.details.get('reason') if isinstance(problem.details, dict) else ''
+    if not isinstance(reason, str):
+        reason = ''
+    reason = ' '.join(reason.split())
+    print(f'live hint degraded: {problem.code} {reason}', file=sys.stderr)
+
+
 def _degraded(problem):
+    _log_model_degrade(problem)
     if problem == 'timeout':
         return _empty(LIVE_ACTIONS['timeout'], 'timeout')
     if isinstance(problem, ModelError) and problem.details.get('reason') == 'not_configured':

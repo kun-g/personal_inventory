@@ -211,6 +211,24 @@ def test_hint_reports_name_evidence_and_closest_stock(client, app):
     assert client.get('/api/batches').json == []
 
 
+def test_model_error_degrade_logs_code_and_reason_only(app, capsys, monkeypatch):
+    monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'super-secret-key')
+    frame = jpeg()
+    context = '不要把这段上下文写进日志'
+    with app.app_context():
+        result = describe(app.db(), frame, model=FakeVisionModel(
+            ModelError('http_400', retryable=False)), timeout=2, context=context)
+    assert result['degraded'] == 'unavailable'
+    assert result['action'] == LIVE_ACTIONS['unavailable']
+    err = capsys.readouterr().err
+    assert err.splitlines() == ['live hint degraded: model_rejected http_400']
+    assert 'super-secret-key' not in err
+    assert context not in err
+    assert PROMPT not in err
+    assert ModelError('http_400', retryable=False).message not in err
+    assert frame.hex() not in err
+
+
 def test_model_failures_degrade_without_calling_storage(client, app, monkeypatch):
     cases = [
         (ModelError('not_configured', retryable=False), 'not_configured', LIVE_ACTIONS['not_configured']),
