@@ -7,10 +7,13 @@ from pathlib import Path
 
 from PIL import Image
 import pytest
+import app as app_module
 from app import create_app
 from manage import import_notes, backup, restore
 
 H = {'X-Inventory-Client': 'web'}
+# Bound at collection, before conftest's cheap_password_hash replaces it in each test.
+PRODUCTION_PASSWORD_HASH = app_module.generate_password_hash
 
 def uid():
     return str(uuid.uuid4())
@@ -57,6 +60,18 @@ def test_private_data_and_csrf(app, client):
     assert anonymous.post('/api/login',json={'password':'test-password'}).status_code == 403
     assert client.post('/api/locations',json={},headers={**H,'Origin':'https://evil.example'}).status_code == 403
     assert 'HttpOnly' in client.post('/api/login',json={'password':'test-password'},headers=H).headers['Set-Cookie']
+
+
+def test_production_password_hash_keeps_a_strong_method(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, 'generate_password_hash', PRODUCTION_PASSWORD_HASH)
+    production = create_app(tmp_path / 'data', password='test-password', testing=True)
+    method = production.config['PASSWORD_HASH'].split('$', 1)[0].split(':')
+    # werkzeug's defaults: scrypt n=2**15, or 1,000,000 PBKDF2 rounds (OWASP: at least 600,000).
+    assert (method[0] == 'scrypt' and int(method[1]) >= 2 ** 15
+            or method[:2] == ['pbkdf2', 'sha256'] and int(method[2]) >= 600_000), method
+    anonymous = production.test_client()
+    assert anonymous.post('/api/login', json={'password': 'wrong'}, headers=H).status_code == 401
+    assert anonymous.post('/api/login', json={'password': 'test-password'}, headers=H).status_code == 200
 
 
 def test_test_apps_use_cheap_password_hash(app):
