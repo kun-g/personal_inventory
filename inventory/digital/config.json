@@ -12,5 +12,7 @@
     "TWD": "0.22"
   },
   "phone_topup_days": 60,
-  "window_days": 30
+  "window_days": 30,
+  "anchor_tolerance_note": "扣费日比锚定日推算的日期早或晚几天以内，仍算同一期，不换锚定日。0–7；它决定存下的锚定日，数据目录不能覆盖。",
+  "anchor_tolerance_days": 3
 }

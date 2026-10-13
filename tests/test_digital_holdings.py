@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from inventory.context import Context
+from inventory.digital import rules
 from inventory.digital.rules import charges_between, cycle_anchor, next_charge
 from inventory.digital.service import ChangeStatus, CreateHolding, ImportInbox, RecordCharge
 from inventory.errors import DomainError
@@ -299,6 +300,135 @@ def test_cycle_anchor_moves_only_when_the_billing_day_changes():
     assert cycle_anchor(dict(holding, cycle='yearly'), '2025-03-31') == '2026-01-31'
 
 
+def test_only_the_latest_date_decides_whether_the_anchor_moves():
+    """Issue #135: an off-cycle charge earlier in the same batch no longer replaces a month-end anchor."""
+    batch = cycle_holding(last='2026-01-31')
+    assert batch['cycle_anchor_on'] == '2026-01-31'
+    batch['last_charged_on'] = '2026-09-30'
+    for extra in ('2026-05-03', '2026-05-15'):
+        assert cycle_anchor(batch, '2026-01-31', [extra, '2026-09-30']) == '2026-01-31'
+    assert cycle_anchor(batch, '2026-01-31', ['2026-09-30']) == '2026-01-31'
+    assert next_charge(batch, date(2026, 10, 1)) == (date(2026, 10, 31), True)
+    # A new holding picks its anchor from the whole history, then the latest date is checked as usual.
+    fresh = {**batch, 'cycle_anchor_on': None}
+    assert cycle_anchor(dict(fresh, last_charged_on='2026-09-30', next_charge_on='2026-10-31')) == '2026-10-31'
+    assert cycle_anchor(fresh, charges=['2026-01-31', '2026-05-15', '2026-09-30']) == '2026-01-31'
+    assert cycle_anchor(dict(fresh, last_charged_on='2026-09-20'),
+                        charges=['2026-01-31', '2026-05-15', '2026-09-20']) == '2026-09-20'
+
+
+def first_anchor(cycle, charges, years=None):
+    """The anchor a new holding gets from its charge history, as the import computes it."""
+    holding = {'cycle': cycle, 'cycle_years': years, 'last_charged_on': max(charges), 'next_charge_on': None}
+    return cycle_anchor(holding, charges=charges)
+
+
+def test_a_new_holdings_anchor_comes_from_exact_matches_then_same_day_then_larger_day():
+    """Direct calls on the rule the import uses: order and repeats do not matter, ties prefer same-day matches."""
+    assert first_anchor('monthly', ['2026-09-30', '2026-03-31', '2026-03-01', '2026-03-31', '2026-09-30']) == '2026-03-31'
+    # A real 28th opened in February: 2-28 and 3-28 match on the same day, the late 4-30 only by truncation.
+    assert first_anchor('monthly', ['2027-02-28', '2027-03-28', '2027-04-30']) == '2027-03-28'
+    assert first_anchor('monthly', ['2027-02-28', '2027-03-31', '2027-04-30']) == '2027-03-31'
+    # Two charges cannot tell a 28th charged 3 days late from a 31st clipped by February: the larger month end wins.
+    assert first_anchor('monthly', ['2027-02-28', '2027-03-31']) == '2027-03-31'
+    assert first_anchor('monthly', ['2027-02-28', '2027-04-30']) == '2027-04-30'
+    # Nothing matches: the larger day wins, and 9-02 stays with it because it is within 3 days of 8-30.
+    assert first_anchor('monthly', ['2026-03-30', '2026-09-02']) == '2026-03-30'
+    assert next_charge(cycle_holding(last='2026-09-02', anchor='2026-03-30'), date(2026, 9, 3)) == (date(2026, 9, 30), True)
+    # Quarterly month ends, and the same history with a first charge two days late.
+    assert first_anchor('quarterly', ['2026-11-30', '2027-02-28', '2027-05-31']) == '2027-05-31'
+    late_first = first_anchor('quarterly', ['2026-12-02', '2027-02-28', '2027-05-31', '2027-08-31'])
+    assert late_first == '2027-08-31'
+    assert next_charge(cycle_holding('quarterly', last='2027-08-31', anchor=late_first),
+                       date(2027, 9, 1)) == (date(2027, 11, 30), True)
+    # Two-year renewals around a leap day: 2-29 matches 2-29 on the same day and beats the clipped 2-28.
+    assert first_anchor('multi_year', ['2024-02-29', '2026-02-28', '2028-02-29'], years=2) == '2028-02-29'
+
+
+@pytest.mark.parametrize('cycle, years, anchor, kept, moved', [
+    ('quarterly', None, '2023-11-30', ('2024-02-26', '2024-03-03'), ('2024-02-25', '2024-03-04')),
+    ('yearly', None, '2024-02-29', ('2025-02-25', '2025-03-01', '2025-03-03'), ('2025-02-24', '2025-03-04')),
+    ('multi_year', 2, '2024-02-29', ('2026-02-25', '2026-03-03'), ('2026-02-24', '2026-03-04')),
+    ('multi_year', 4, '2024-02-29', ('2028-02-26', '2028-03-03'), ('2028-02-25', '2028-03-04')),
+])
+def test_leap_day_tolerance_boundaries_for_longer_cycles(cycle, years, anchor, kept, moved):
+    """Quarterly 11-30 lands on 2024-02-29; yearly and N-year 2-29 lands on 2-28 or 2-29; ±3 days keeps it."""
+    holding = cycle_holding(cycle, last=anchor, years=years)
+    for day in kept:
+        assert cycle_anchor(dict(holding, last_charged_on=day), anchor) == anchor
+    for day in moved:
+        assert cycle_anchor(dict(holding, last_charged_on=day), anchor) == day
+
+
+def test_charges_within_the_tolerance_keep_the_anchor():
+    """±3 days from config: a late or early charge is still that cycle's charge; 4 days means the day changed."""
+    month_end = cycle_holding(last='2026-01-31')
+    # The 2-28 charge slipped past a weekend to 3-01; 3-03 is the last day that still counts.
+    for late in ('2026-03-01', '2026-03-03'):
+        assert cycle_anchor(dict(month_end, last_charged_on=late), '2026-01-31', [late]) == '2026-01-31'
+    assert cycle_anchor(dict(month_end, last_charged_on='2026-03-04'), '2026-01-31', ['2026-03-04']) == '2026-03-04'
+    assert next_charge(dict(month_end, last_charged_on='2026-03-01'), date(2026, 3, 2)) == (date(2026, 3, 31), True)
+    # Three days early keeps the anchor and pays the 2-15 date, so the next one is 3-15; four days early moves it.
+    mid = cycle_holding(last='2026-01-15')
+    assert cycle_anchor(dict(mid, last_charged_on='2026-02-12'), '2026-01-15', ['2026-02-12']) == '2026-01-15'
+    assert cycle_anchor(dict(mid, last_charged_on='2026-02-11'), '2026-01-15', ['2026-02-11']) == '2026-02-11'
+    assert next_charge(dict(mid, last_charged_on='2026-02-12'), date(2026, 2, 13)) == (date(2026, 3, 15), True)
+    # A saved next date two days late stands for the 2-28 charge; later dates still follow the 31st.
+    saved = dict(month_end, next_charge_on='2026-03-02')
+    assert cycle_anchor(saved, '2026-01-31') == '2026-01-31'
+    assert dates(saved, '2026-03-01', '2026-05-31') == [
+        ('2026-03-02', False), ('2026-03-31', True), ('2026-04-30', True), ('2026-05-31', True)]
+    # Month ends get no exception once the anchor exists: a 28th subscription anchored on 2-28 keeps the 28th
+    # when charged 3 days late on 3-31, 2 days late on 4-30 or 1 day late on a leap 2-29.
+    february = cycle_holding(last='2027-02-28')
+    for late in ('2027-03-31', '2027-04-30', '2028-02-29'):
+        assert cycle_anchor(dict(february, last_charged_on=late), '2027-02-28') == '2027-02-28'
+    assert next_charge(dict(february, last_charged_on='2027-04-30'), date(2027, 5, 1)) == (date(2027, 5, 28), True)
+    yearly = cycle_holding('yearly', last='2027-02-28')
+    assert cycle_anchor(dict(yearly, last_charged_on='2028-02-29'), '2027-02-28') == '2027-02-28'
+    assert cycle_anchor(dict(february, last_charged_on='2027-05-31'), '2027-04-30') == '2027-04-30'
+    assert cycle_anchor(dict(february, last_charged_on='2026-03-31'), '2026-01-28') == '2026-01-28'
+    # Yearly and leap days use the same tolerance.
+    leap = cycle_holding('yearly', last='2024-02-29')
+    assert cycle_anchor(dict(leap, last_charged_on='2025-03-03'), '2024-02-29') == '2024-02-29'
+    assert cycle_anchor(dict(leap, last_charged_on='2025-03-04'), '2024-02-29') == '2025-03-04'
+
+
+def test_next_charge_skips_a_cycle_date_only_when_a_charge_paid_it_early():
+    third = cycle_holding(last='2026-01-03')
+    for last in ('2026-09-03', '2026-09-06'):  # On time, and 3 days late for 9-03.
+        assert next_charge(dict(third, last_charged_on=last), date(2026, 9, 29)) == (date(2026, 10, 3), True)
+    # 9-30 is 3 days before 10-03, so it paid that date early.
+    assert next_charge(dict(third, last_charged_on='2026-09-30'), date(2026, 10, 1)) == (date(2026, 11, 3), True)
+    # Anchored on the 30th (not a month end in January), a 9-30 charge does not push 10-30 back.
+    thirtieth = cycle_holding(last='2026-01-30')
+    assert next_charge(dict(thirtieth, last_charged_on='2026-09-30'), date(2026, 10, 1)) == (date(2026, 10, 30), True)
+
+
+def test_anchor_tolerance_comes_only_from_the_committed_config(tmp_path, monkeypatch):
+    committed = json.loads(rules.CONFIG_PATH.read_text(encoding='utf-8'))
+    assert committed['anchor_tolerance_days'] == 3 == rules.anchor_tolerance()
+    late = dict(cycle_holding(last='2026-01-31'), last_charged_on='2026-03-01')
+    assert cycle_anchor(late, '2026-01-31') == '2026-01-31'
+
+    def committed_as(name, tolerance):
+        path = tmp_path / name
+        path.write_text(json.dumps(dict(committed, anchor_tolerance_days=tolerance)), encoding='utf-8')
+        monkeypatch.setattr(rules, 'CONFIG_PATH', path)
+
+    committed_as('exact.json', 0)
+    assert cycle_anchor(late, '2026-01-31') == '2026-03-01'
+    committed_as('too-wide.json', 8)
+    with pytest.raises(DomainError):
+        rules.anchor_tolerance()
+    monkeypatch.undo()
+    # The data directory may override rates, not the tolerance that stored anchors depend on.
+    (tmp_path / 'digital-config.json').write_text(json.dumps({'anchor_tolerance_days': 7}), encoding='utf-8')
+    with pytest.raises(DomainError) as rejected:
+        rules.load_config(tmp_path)
+    assert 'anchor_tolerance_days' in rejected.value.message
+
+
 def test_month_end_anchor_survives_recorded_charges_over_http(client):
     created = create(client, name='示例月末订阅', amount='9.90', cycle='monthly', last_charged_on='2026-01-31')
     assert created.status_code == 201 and created.json['cycle_anchor_on'] == '2026-01-31'
@@ -308,6 +438,50 @@ def test_month_end_anchor_survives_recorded_charges_over_http(client):
     detail = client.get(path, query_string={'as_of': '2026-03-01'}).json
     assert detail['last_charged_on'] == '2026-02-28' and detail['cycle_anchor_on'] == '2026-01-31'
     assert detail['next_charge_on'] is None and detail['next_charge_inferred_on'] == '2026-03-31'
+
+
+def test_recorded_charges_keep_the_anchor_when_backfilled_late_or_early_over_http(client):
+    """Issue #135 over HTTP: backfilled and slightly late or early charges keep the billing day."""
+    def charge(holding, charged_on):
+        response = client.post(f"/api/digital/holdings/{holding['id']}/charges", headers=H, json=dict(
+            operation_id=uid(), charged_on=charged_on, amount='9.90'))
+        assert response.status_code == 201, response.json
+        return response.json['holding']
+
+    def inferred(holding, as_of):
+        return client.get(f"/api/digital/holdings/{holding['id']}", query_string={'as_of': as_of}).json
+
+    month_end = create(client, name='示例月末订阅', amount='9.90', cycle='monthly', last_charged_on='2026-01-31').json
+    # September first, then the May charges backfilled in between: the anchor stays on the 31st.
+    for charged_on in ('2026-09-30', '2026-05-03', '2026-05-15'):
+        assert charge(month_end, charged_on)['cycle_anchor_on'] == '2026-01-31'
+    assert inferred(month_end, '2026-10-01')['next_charge_inferred_on'] == '2026-10-31'
+    # The 10-31 charge slips to 11-02, two days late: same billing day, so the next one is 11-30.
+    assert charge(month_end, '2026-11-02')['cycle_anchor_on'] == '2026-01-31'
+    assert inferred(month_end, '2026-11-03')['next_charge_inferred_on'] == '2026-11-30'
+    # Four days late means the billing day really changed.
+    assert charge(month_end, '2026-12-04')['cycle_anchor_on'] == '2026-12-04'
+    assert inferred(month_end, '2026-12-05')['next_charge_inferred_on'] == '2027-01-04'
+
+    # First seen on 2-28: 3-31 is within 3 days of 3-28, so the anchor stays on the 28th and the reminder
+    # comes early, never late. A real 28th subscription charged 2 days late on 4-30 keeps the 28th too.
+    february = create(client, name='示例二月开通', amount='9.90', cycle='monthly', last_charged_on='2026-02-28').json
+    assert charge(february, '2026-03-31')['cycle_anchor_on'] == '2026-02-28'
+    assert inferred(february, '2026-04-01')['next_charge_inferred_on'] == '2026-04-28'
+    assert charge(february, '2026-04-30')['cycle_anchor_on'] == '2026-02-28'
+    assert inferred(february, '2026-05-01')['next_charge_inferred_on'] == '2026-05-28'
+
+    # Paid two days before the saved 11-30: that date is paid, and the next one is 12-31.
+    early = create(client, name='示例提前扣费', amount='5', cycle='monthly', last_charged_on='2026-10-31',
+                   next_charge_on='2026-11-30').json
+    paid = charge(early, '2026-11-28')
+    assert paid['cycle_anchor_on'] == '2026-10-31' and paid['next_charge_on'] is None
+    assert inferred(early, '2026-11-29')['next_charge_inferred_on'] == '2026-12-31'
+    # Usage and one-time holdings are never inferred, so a typed next date after the charge is kept.
+    for cycle in ('usage', 'one_time'):
+        typed = create(client, name=f'示例手填 {cycle}', amount='12', cycle=cycle, next_charge_on='2026-11-05').json
+        assert charge(typed, '2026-11-02')['next_charge_on'] == '2026-11-05'
+        assert charge(typed, '2026-11-05')['next_charge_on'] is None
 
 
 def test_saved_next_charge_is_never_replaced_by_the_inferred_date(client, seeded):
@@ -543,6 +717,59 @@ def test_import_lists_suspected_duplicates_instead_of_merging(tmp_path, capsys, 
     confirmed[0]['not_duplicate_of'] = [existing]
     second = run_import(capsys, write(tmp_path, inbox(confirmed), 'confirmed.json'), data, '--apply')
     assert second['counts']['created'] == 1 and second['counts']['duplicates'] == 0
+
+
+def test_import_keeps_an_existing_anchor_for_off_cycle_and_late_charges(tmp_path, capsys, app, client):
+    """Issue #135 over the import path: anchor 1-31, one import with an off-cycle charge, then a late one."""
+    data = app.config['DATA_DIR']
+    rows = [{'source_id': source_id, 'name': name, 'amount': '9.90', 'cycle': 'monthly',
+             'charges': [{'charged_on': '2026-01-31', 'amount': '9.90'}]}
+            for source_id, name in (('month-end', '示例月末订阅'), ('add-on', '示例月末加购'))]
+    first = run_import(capsys, write(tmp_path, inbox(rows)), data, '--apply')
+    ids = {entry['source_id']: entry['id'] for entry in first['created']}
+
+    def detail(source_id, as_of):
+        return client.get(f'/api/digital/holdings/{ids[source_id]}', query_string={'as_of': as_of}).json
+
+    # The reported repro (5-03 and 9-30) and a clearly off-cycle add-on (5-15 and 9-30) both keep 1-31.
+    for row, extra in zip(rows, ('2026-05-03', '2026-05-15')):
+        row['charges'] += [{'charged_on': extra, 'amount': '9.90'}, {'charged_on': '2026-09-30', 'amount': '9.90'}]
+    second = run_import(capsys, write(tmp_path, inbox(rows), 'second.json'), data, '--apply')
+    assert second['counts']['charges_added'] == 4
+    for source_id in ids:
+        anchored = detail(source_id, '2026-10-01')
+        assert anchored['cycle_anchor_on'] == '2026-01-31' and anchored['next_charge_inferred_on'] == '2026-10-31'
+    rows[0]['charges'].append({'charged_on': '2026-11-02', 'amount': '9.90'})
+    assert run_import(capsys, write(tmp_path, inbox(rows[:1]), 'third.json'), data, '--apply')['counts']['charges_added'] == 1
+    month_end = detail('month-end', '2026-11-03')
+    assert month_end['cycle_anchor_on'] == '2026-01-31' and month_end['next_charge_inferred_on'] == '2026-11-30'
+
+
+NEW_HISTORIES = [  # (name, charges, anchor, as_of, next charge)
+    ('示例周末晚扣', ['2026-01-02', '2026-01-31', '2026-02-28', '2026-03-31', '2026-08-31', '2026-09-30'],
+     '2026-08-31', '2026-10-01', '2026-10-31'),
+    ('示例开通日', ['2026-01-29', '2026-02-28', '2026-03-31', '2026-09-30'], '2026-03-31', '2026-10-01', '2026-10-31'),
+    ('示例三月开通', ['2026-03-01', '2026-03-31', '2026-09-30'], '2026-03-31', '2026-10-01', '2026-10-31'),
+    ('示例只有两笔', ['2026-05-03', '2026-09-30'], '2026-09-30', '2026-10-01', '2026-10-30'),
+    ('示例夹着加购', ['2026-01-31', '2026-05-15', '2026-09-30'], '2026-01-31', '2026-10-01', '2026-10-31'),
+    # PR #136 round 2: a real 28th opened in February; same-day matches break the tie, so a late month end loses.
+    ('示例四月晚两天', ['2027-02-28', '2027-03-28', '2027-04-30'], '2027-03-28', '2027-06-01', '2027-06-28'),
+    ('示例三月晚三天', ['2027-02-28', '2027-03-31', '2027-04-28'], '2027-04-28', '2027-06-01', '2027-06-28'),
+    ('示例三月晚两天', ['2027-02-28', '2027-03-30', '2027-04-28'], '2027-04-28', '2027-06-01', '2027-06-28'),
+    ('示例真实月末', ['2027-02-28', '2027-03-31', '2027-04-30'], '2027-03-31', '2027-06-01', '2027-06-30'),
+]
+
+
+def test_import_picks_a_new_holdings_anchor_from_its_whole_history(tmp_path, capsys, app, client):
+    """PR #136 review: a first charge a few days off must not become a new holding's anchor."""
+    rows = [{'source_id': f'history-{index}', 'name': name, 'amount': '9.90', 'cycle': 'monthly',
+             'charges': [{'charged_on': day, 'amount': '9.90'} for day in charges]}
+            for index, (name, charges, *_) in enumerate(NEW_HISTORIES)]
+    result = run_import(capsys, write(tmp_path, inbox(rows)), app.config['DATA_DIR'], '--apply')
+    assert result['counts']['created'] == len(rows)
+    for entry, (name, _, anchor, as_of, upcoming) in zip(result['created'], NEW_HISTORIES):
+        detail = client.get(f"/api/digital/holdings/{entry['id']}", query_string={'as_of': as_of}).json
+        assert (name, detail['cycle_anchor_on'], detail['next_charge_inferred_on']) == (name, anchor, upcoming)
 
 
 def test_import_command_creates_through_apply(app):
