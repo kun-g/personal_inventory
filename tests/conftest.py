@@ -97,6 +97,21 @@ def isolated_vision_http(monkeypatch, httpx_allowed_hosts):
     assert not unexpected, 'A test attempted an unmocked HTTP request'
 
 
+@pytest.fixture(autouse=True)
+def cheap_password_hash(monkeypatch):
+    """Hash test passwords with one PBKDF2 round; production keeps werkzeug's default.
+
+    Every create_app hashes its password and every login checks it; the scrypt
+    default was the largest cost in test setup. check_password_hash reads the
+    method from the hash, so login tests still verify real passwords.
+    """
+    import app as app_module
+    from functools import partial
+    from werkzeug.security import generate_password_hash
+    monkeypatch.setattr(app_module, 'generate_password_hash',
+                        partial(generate_password_hash, method='pbkdf2:sha256:1'))
+
+
 @pytest.fixture
 def httpx_allowed_hosts():
     return set()
