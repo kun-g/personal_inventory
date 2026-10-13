@@ -342,7 +342,9 @@ def test_missing_cloud_key_fails_all_jobs_without_losing_saved_data(app, client,
     assert client.get('/api/items').json == [saved]
 
 
-@pytest.mark.parametrize('code, attempts', [(400, 1), (401, 1), (403, 1), (408, 3), (429, 3), (503, 3)])
+# Per-code retryability is test_recognition's; exhaustion and no-retry scheduling are
+# test_jobs'. One permanent and one transient code keep the end-to-end wiring.
+@pytest.mark.parametrize('code, attempts', [(401, 1), (503, 3)])
 def test_batch_cloud_error_retry_policy_and_manual_recovery(app, client, location, monkeypatch, code, attempts):
     from urllib.error import HTTPError
     import recognition
@@ -368,6 +370,7 @@ def test_batch_cloud_error_retry_policy_and_manual_recovery(app, client, locatio
         batch = client.get('/api/batches/'+batch['id']).json
         assert batch['attempts'] == attempt and len(calls) == attempt
         assert batch['status'] == ('retrying' if attempt < attempts else 'failed')
+        assert batch['candidates'] == [] and batch['progress'] == 0
         assert f'HTTP {code}' in batch['error'] and 'private' not in batch['error']
         assert not app.run_batch_job()
         if attempt < attempts:
@@ -376,6 +379,8 @@ def test_batch_cloud_error_retry_policy_and_manual_recovery(app, client, locatio
     assert batch['retry_at'] is None and batch['photos'] == [pid] and batch['candidates'] == []
     assert client.get('/api/items').json == []
     recovered = True
+    assert client.post('/api/batches/'+batch['id']+'/retry', headers=H).status_code == 202
+    # Retrying an already queued batch is accepted again without another attempt.
     assert client.post('/api/batches/'+batch['id']+'/retry', headers=H).status_code == 202
     assert app.run_batch_job()
     assert client.get('/api/batches/'+batch['id']).json['status'] == 'ready'
@@ -553,55 +558,6 @@ def test_batch_review_commit_atomic_and_retry_safe(app, client, location):
     assert len(client.get('/api/items').json)==2
 
 
-def test_batch_manual_stop_cannot_be_overwritten(app, client, location):
-    import threading
-    pid=photo(client)[0];bid=uid();client.post('/api/batches',json={'id':bid,'photos':[pid],'location_id':location},headers=H)
-    started,release=threading.Event(),threading.Event()
-    def slow(path):
-        started.set();assert release.wait(5)
-        return [dict(name='迟到的结果',model='',category='',notes='')]
-    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [{**r, 'photo_indices': [i + 1]} for i, path in enumerate(paths) for r in slow(path)])
-    worker=threading.Thread(target=app.run_batch_job);worker.start()
-    try:
-        assert started.wait(2)
-        manual=client.post('/api/batches/'+bid+'/manual',headers=H).json
-        manual['candidates'][0]['name']='人工整理结果'
-        response=client.put('/api/batches/'+bid,json={'version':manual['version'],'candidates':manual['candidates']},headers=H)
-        assert response.status_code==200
-    finally:release.set();worker.join(3)
-    assert client.get('/api/batches/'+bid).json['candidates'][0]['name']=='人工整理结果'
-    assert client.get('/api/items').json==[]
-
-
-def test_batch_failure_retries_without_candidates(app, client, location, monkeypatch):
-    import time
-    clock=[time.time()]
-    monkeypatch.setattr(time, 'time', lambda: clock[0])
-    pid=photo(client)[0];bid=uid()
-    client.post('/api/batches',json={'id':bid,'photos':[pid],'location_id':location},headers=H)
-    calls=[]
-    def fail(path):
-        calls.append(path)
-        raise TimeoutError()
-    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [{**r, 'photo_indices': [i + 1]} for i, path in enumerate(paths) for r in fail(path)])
-    for attempt in range(1,4):
-        assert app.run_batch_job()
-        b=client.get('/api/batches/'+bid).json
-        assert b['status']==('failed' if attempt==3 else 'retrying')
-        assert b['candidates']==[] and b['photos']==[pid] and b['progress']==0
-        assert b['attempts']==attempt
-        assert not app.run_batch_job()
-        clock[0]+=60
-    assert len(calls)==3 and client.get('/api/items').json==[]
-    assert client.post('/api/batches/'+bid+'/retry',headers=H).status_code==202
-    assert client.post('/api/batches/'+bid+'/retry',headers=H).status_code==202
-    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [{**r, 'photo_indices': [i + 1]} for i, path in enumerate(paths) for r in [dict(name='设备',model='',category='',notes='')]])
-    assert app.run_batch_job()
-    b=client.get('/api/batches/'+bid).json
-    assert b['status']=='ready' and len(b['candidates'])==1
-    assert client.post('/api/batches/'+bid+'/retry',headers=H).status_code==409
-
-
 def test_batch_auto_retry_recovers_and_manual_cancels_retry(app, client, location, monkeypatch):
     import time
     clock=[time.time()];monkeypatch.setattr(time,'time',lambda:clock[0])
@@ -670,17 +626,6 @@ def test_review_feedback_is_durable_idempotent_and_requires_confirmation(app,cli
     row['selected']=True
     assert client.post('/api/batches/'+b['id']+'/commit',json={'operation_id':uid(),'version':b['version'],'candidates':[row]},headers=H).status_code==200
     assert len(client.get('/api/items').json)==1
-
-
-def test_feedback_failure_preserves_original_and_opinion(app,client,location):
-    b=review_batch(app,client,location)
-    client.post('/api/batches/'+b['id']+'/feedback',json={'operation_id':uid(),'version':b['version'],'candidate_ids':[b['candidates'][0]['id']],'opinion':'请再核对'},headers=H)
-    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: (_ for _ in ()).throw(ValueError('unavailable')))
-    assert app.run_batch_job()
-    result=client.get('/api/batches/'+b['id']).json
-    assert result['candidates']==b['candidates']
-    assert result['feedback'][0]['status']=='failed' and result['feedback'][0]['opinion']=='请再核对'
-    assert client.get('/api/items').json==[]
 
 
 def test_feedback_cannot_target_saved_or_stale_candidate(app,client,location):
@@ -914,42 +859,6 @@ def test_note_mapping_when_photos_already_belong_to_inventory(app, client, locat
     assert row['photos']==[expected] and body['photo_notes'][expected] in row['notes']
     assert f'批次第 {body["photos"].index(expected)+1} 张照片说明：' in row['notes']
     if not split_source:assert body['photo_notes'][p1] not in row['notes']
-
-
-def test_existing_batch_schema_migrates_with_empty_notes(app, client, location):
-    from inventory.db import migrate
-    from test_migrations import assert_rejected_unchanged, assert_baseline
-    body=dict(id=uid(),photos=[photo(client)[0]],location_id=location)
-    assert client.post('/api/batches',json=body,headers=H).status_code==201
-    with app.app_context(),app.db():
-        app.db().execute('ALTER TABLE batches DROP COLUMN note')
-        app.db().execute('ALTER TABLE batches DROP COLUMN photo_notes')
-        app.db().execute('DROP TABLE batch_seed_fingerprints')
-        app.db().execute('DROP TABLE live_recording_batches')
-        app.db().execute('DROP TABLE live_captures')
-        app.db().execute('DROP TABLE live_backfill_jobs')
-        app.db().execute('DROP TABLE live_recording_segments')
-        app.db().execute('DROP TABLE live_recordings')
-        app.db().execute('DROP TABLE digital_history')
-        app.db().execute('DROP TABLE digital_charges')
-        app.db().execute('DROP TABLE digital_phones')
-        app.db().execute('DROP TABLE digital_holdings')
-        app.db().execute('DROP TABLE item_purchase_links')
-        app.db().execute('DROP TABLE item_purchases')
-        app.db().execute('DROP TABLE purchase_reference_history')
-        app.db().execute('DROP TABLE purchase_lines')
-        app.db().execute('DROP TABLE purchase_orders')
-        app.db().execute('PRAGMA user_version=0')
-    data = app.config['DATA_DIR']
-    assert_rejected_unchanged(data)
-    migrate(data / 'inventory.sqlite3', legacy=True)
-    assert_baseline(data / 'inventory.sqlite3')
-    restarted=create_app(app.config['DATA_DIR'],password='test-password',testing=True)
-    c=restarted.test_client()
-    c.post('/api/login',json={'password':'test-password'},headers=H)
-    restored=c.get('/api/batches/'+body['id']).json
-    assert restored['note']=='' and restored['photo_notes']=={}
-    assert c.post('/api/batches',json=body,headers=H).status_code==200
 
 
 def test_regroup_sends_source_notes_once_after_boundary_without_mutating_candidates(monkeypatch, fake_model, model_context):

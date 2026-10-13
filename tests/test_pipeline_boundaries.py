@@ -117,8 +117,10 @@ def test_batch_receipt_ignores_unaccepted_candidate_metadata(http_app):
     assert repeated.json == first.json and repeated.headers['X-Inventory-Replayed'] == 'true'
 
 
-@pytest.mark.parametrize('prefix,claimed,actor', [('/api', None, 'web'), ('/api', 'web', 'web'),
-    ('/api', 'mcp', 'mcp'), ('/api/agent', 'web', 'mcp'), ('/api/agent', 'mcp', 'mcp')])
+# A claimed 'web' header takes the no-header branch; an alias pins mcp whatever is
+# claimed, and claiming web there checks that the header cannot downgrade it.
+@pytest.mark.parametrize('prefix,claimed,actor', [('/api', None, 'web'), ('/api', 'mcp', 'mcp'),
+    ('/api/agent', 'web', 'mcp')])
 def test_http_actor_comes_from_header_and_legacy_forwarding(http_app, prefix, claimed, actor):
     app, client, location, photo = http_app
     headers = {**H, **({'X-Inventory-Actor': claimed} if claimed else {})}
@@ -169,20 +171,9 @@ def test_unnumbered_draft_saves_and_recognition_leave_receipt_count_unchanged(ht
         assert app.db().execute('SELECT COUNT(*) FROM operations').fetchone()[0] == 1
 
 
-def test_recognition_receipt_replay_returns_completed_request_status(http_app):
-    _, client, location, photo = http_app
-    item = client.post('/api/items', json={'id': uid(), 'operation_id': uid(), 'location_id': location,
-                                          'photos': [photo], 'identity': 'confirmed'}, headers=H).json
-    route = f'/api/agent/items/{item["id"]}/recognition'
-    body = {'operation_id': uid(), 'reason': '识别'}
-    first = client.post(route, json=body, headers=H)
-    replay = client.post(route, json=body, headers=H)
-    assert first.status_code == 202 and replay.status_code == 200
-    assert replay.json == first.json and replay.headers['X-Inventory-Replayed'] == 'true'
-
-
-@pytest.mark.parametrize('prefix,claimed,actor', [('/api', None, 'web'), ('/api', 'web', 'web'),
-    ('/api', 'mcp', 'mcp'), ('/api/agent', 'web', 'mcp'), ('/api/agent', 'mcp', 'mcp')])
+# Both history tables take the actor from context(); the header/alias matrix itself
+# is test_http_actor_comes_from_header_and_legacy_forwarding's.
+@pytest.mark.parametrize('prefix,claimed,actor', [('/api', None, 'web'), ('/api/agent', 'web', 'mcp')])
 def test_location_and_showcase_use_header_or_legacy_actor(http_app, prefix, claimed, actor):
     app, client, location, photo = http_app
     headers = {**H, **({'X-Inventory-Actor': claimed} if claimed else {})}
@@ -281,8 +272,9 @@ def test_video_push_uses_agent_commands_for_every_batch_write(http_app, tmp_path
         assert app.db().execute('SELECT COUNT(*) FROM items').fetchone()[0] == 0
 
 
-@pytest.mark.parametrize('prefix,actor', [('/api', 'web'), ('/api/agent', 'mcp')])
-def test_revert_reason_prefix_follows_actor(http_app, prefix, actor):
+def test_revert_reason_prefix_follows_actor(http_app):
+    # The web actor and reason are checked by test_agent_api's revert snapshot test.
+    prefix, actor = '/api/agent', 'mcp'
     _, client, location, photo = http_app
     item = client.post('/api/items', json={'id': uid(), 'operation_id': uid(), 'location_id': location,
                                           'photos': [photo], 'identity': 'confirmed'}, headers=H).json

@@ -11,7 +11,7 @@ from inventory.db import connect
 from inventory.errors import DomainError
 from inventory.items.service import MoveStock
 from inventory.operations import apply
-from inventory.quantities import add, subtract
+from inventory.quantities import add, quantity_value, subtract
 from inventory_mcp import InventoryClient, create_server
 from test_app import H, app, client, location, uid
 from stock_helpers import make_item
@@ -115,7 +115,8 @@ def test_tiny_unrepresentable_move_rolls_back(app, client, location, increment, 
     assert client.get(f'/api/agent/operations/{op}').status_code == 404
 
 
-@pytest.mark.parametrize('increment', [1e-20, 1e-30, 5e-324])
+# 1e-20 stands for every tiny normal float; 5e-324 is the subnormal boundary.
+@pytest.mark.parametrize('increment', [1e-20, 5e-324])
 def test_representable_tiny_move_succeeds(client, location, increment):
     item = make_item(client, location, quantity=increment * 2)
     response = move(client, item, destination(client), increment)
@@ -123,14 +124,25 @@ def test_representable_tiny_move_succeeds(client, location, increment):
     assert response.json['source']['quantity'] == response.json['target']['quantity'] == increment
 
 
-@pytest.mark.parametrize('quantity', [None, True, [], {}, 'bad', 'NaN', 'sNaN', 'Infinity',
-                                    '-Infinity', '1e1000', '1e-1000', 10 ** 400, -1, 0])
+# One value per branch of quantity_value plus the move's own `<= 0` check; the
+# remaining boundary values are checked on quantity_value directly below.
+@pytest.mark.parametrize('quantity', [None, True, 'bad', 'NaN', 10 ** 400, -1, 0])
 def test_invalid_move_quantity_changes_nothing(app, client, location, quantity):
     item = make_item(client, location)
     dest, before = destination(client), snapshot(app)
     response = move(client, item, dest, quantity)
     assert response.status_code == 400 and response.json['code'] == 'invalid'
     assert snapshot(app) == before
+
+
+@pytest.mark.parametrize('quantity', [[], {}, 'sNaN', 'Infinity', '-Infinity', '1e1000'])
+def test_quantity_value_rejects_non_physical_boundaries(quantity):
+    with pytest.raises(ValueError):
+        quantity_value(quantity)
+
+
+def test_underflowing_quantity_is_zero_so_moves_reject_it():
+    assert quantity_value('1e-1000') == 0
 
 
 @pytest.mark.parametrize('fault', ['same_location', 'not_found', 'location_archived', 'item_exists', 'version_conflict', 'not_on_hand', 'insufficient_available'])

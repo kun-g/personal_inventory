@@ -264,8 +264,9 @@ def test_location_history_protects_old_parent_and_child_move_can_be_reverted(cli
     assert blocked.json['counts']['location_history'] == count + 2
 
 
-@pytest.mark.parametrize('loc_id', [CARRY, UNLOCATED])
-def test_system_ids_cannot_be_claimed_through_create(app, client, loc_id):
+def test_system_ids_cannot_be_claimed_through_create(app, client):
+    # One membership check covers both ids; the identity test above keeps both.
+    loc_id = CARRY
     existing = next(l for l in client.get('/api/locations').json if l['id'] == loc_id)
     assert client.post('/api/locations', headers=H, json=existing).status_code == 400
     # Even when a legacy database is missing the built-in row, the public API cannot claim it.
@@ -315,8 +316,8 @@ def test_name_code_and_old_history_flags_do_not_create_system_identity(app, clie
     assert change(client, restored, 'delete').status_code == 200
 
 
-@pytest.mark.parametrize('code', ['CARRY', 'UNLOCATED'])
-def test_existing_ordinary_system_code_is_not_merged_or_promoted(tmp_path, caplog, code):
+def test_existing_ordinary_system_code_is_not_merged_or_promoted(tmp_path, caplog):
+    code = 'UNLOCATED'  # Both system rows are created by the same loop.
     from inventory.db import migrate
     from test_migrations import assert_rejected_unchanged, assert_baseline
     data = tmp_path / 'legacy'

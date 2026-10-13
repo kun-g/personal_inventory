@@ -35,19 +35,18 @@ def candidate(client, entry, photo_id, kind):
 
 
 # Origin checks never read the kind value; test_showcase covers kind-specific rules
-# and test_mcp_submits_with_dedicated_origin keeps both kinds end to end.
-@pytest.mark.parametrize('use', ['unlinked', 'failed_preview', 'batch', 'history', 'legacy_preview', 'legacy_history', 'legacy_batch_candidate'])
+# and test_mcp_submits_with_dedicated_origin keeps both kinds end to end. A user
+# photo with a photo_jobs row takes the same stored-origin check whatever its status
+# or references; only legacy photos without a row are judged by their references.
+@pytest.mark.parametrize('use', ['unlinked', 'legacy_preview', 'legacy_history', 'legacy_batch_candidate'])
 def test_all_user_photos_rejected_as_candidates(app, client, entry, location, use):
     kind = 'reference'
     photo_id = upload(client, 'user').json['id']
-    if use == 'failed_preview':
-        with app.app_context(), app.db() as conn:
-            conn.execute("UPDATE photo_jobs SET status='failed' WHERE id=?", (photo_id,))
-    if use in ('batch', 'legacy_batch_candidate'):
+    if use == 'legacy_batch_candidate':
         batch = client.post('/api/batches', headers=H, json=dict(id=uid(), location_id=location, photos=[photo_id])).json
         manual = client.post(f'/api/batches/{batch["id"]}/manual', headers=H)
         assert manual.status_code == 200 and manual.json['candidates'][0]['photos'] == [photo_id]
-    if use in ('history', 'legacy_history'):
+    if use == 'legacy_history':
         # The photo appears only in before_json after this edit; no current item owns it.
         added = client.put('/api/items/' + entry['id'], headers=H,
                            json={**entry, **mutation(), 'photos': [photo_id]}).json
