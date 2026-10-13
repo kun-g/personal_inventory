@@ -37,6 +37,10 @@ def legacy(app, client, location):
             DROP TABLE IF EXISTS live_backfill_jobs;
             DROP TABLE IF EXISTS live_recording_segments;
             DROP TABLE IF EXISTS live_recordings;
+            DROP TABLE IF EXISTS digital_history;
+            DROP TABLE IF EXISTS digital_charges;
+            DROP TABLE IF EXISTS digital_phones;
+            DROP TABLE IF EXISTS digital_holdings;
             DROP TABLE IF EXISTS item_purchase_links;
             DROP TABLE IF EXISTS item_purchases;
             DROP TABLE IF EXISTS purchase_reference_history;

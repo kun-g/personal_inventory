@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from inventory import schema as common
 from inventory.audits import schema as audits
 from inventory.batches import schema as batches
+from inventory.digital import schema as digital
 from inventory.items import schema as items
 from inventory.jobs import schema as jobs
 from inventory.live import schema as live
@@ -181,6 +182,26 @@ OPERATIONS = (
               purchases.DecideLink, EDIT + codes('already_linked')),
     Operation('/api/purchase-lines/<line_id>/items', 'GET', 'purchase_line_items', purchases.LinePurchases,
               errors=codes('not_found')),
+    Operation('/api/digital/holdings', 'GET', 'digital_holdings', digital.HoldingsResult,
+              errors=codes('invalid'), query=digital.HoldingQuery),
+    Operation('/api/digital/holdings', 'POST', 'create_digital_holding', digital.HoldingView,
+              digital.CreateHolding, WRITE + codes('id_taken'), (201,)),
+    Operation('/api/digital/holdings/<holding_id>', 'GET', 'digital_holding', digital.HoldingDetail,
+              errors=codes('invalid not_found'), query=digital.DetailQuery),
+    Operation('/api/digital/holdings/<holding_id>', 'PUT', 'update_digital_holding', digital.HoldingView,
+              digital.UpdateHolding, EDIT + codes('id_taken')),
+    Operation('/api/digital/holdings/<holding_id>/status', 'POST', 'change_digital_status', digital.HoldingView,
+              digital.ChangeStatus, EDIT),
+    Operation('/api/digital/holdings/<holding_id>/charges', 'POST', 'record_digital_charge', digital.ChargeRecorded,
+              digital.RecordCharge, WRITE + codes('id_taken'), (201,)),
+    Operation('/api/digital/summary', 'GET', 'digital_summary', digital.Summary,
+              errors=codes('invalid'), query=digital.AsOfQuery),
+    Operation('/api/digital/upcoming', 'GET', 'digital_upcoming', digital.Upcoming,
+              errors=codes('invalid'), query=digital.WindowQuery),
+    Operation('/api/digital/risks', 'GET', 'digital_risks', digital.Risks,
+              errors=codes('invalid'), query=digital.RiskQuery),
+    Operation('/api/digital/similar', 'GET', 'digital_similar', digital.Similar,
+              errors=codes('invalid'), query=digital.SimilarQuery),
     Operation('/api/consumables', 'GET', 'consumables', items.ConsumablesResult,
               errors=codes('invalid'), query=items.ConsumableQuery),
     Operation('/api/consumables/<item_id>/actions', 'POST', 'consumable_action', items.ConsumableActionResult,

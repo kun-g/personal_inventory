@@ -1,0 +1,16 @@
+{
+  "base_currency": "CNY",
+  "rates_note": "粗算用的固定汇率：1 单位外币折合多少人民币。不联网更新；数据目录的 digital-config.json 可以覆盖。",
+  "rates": {
+    "CNY": "1",
+    "USD": "7.10",
+    "HKD": "0.91",
+    "EUR": "7.70",
+    "GBP": "9.00",
+    "JPY": "0.047",
+    "SGD": "5.50",
+    "TWD": "0.22"
+  },
+  "phone_topup_days": 60,
+  "window_days": 30
+}

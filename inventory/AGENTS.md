@@ -20,7 +20,7 @@ result = apply(ctx, UpdateItem(payload))
 | `Context` | 连接、actor 和应用启动时装配的照片/任务/展示图依赖；HTTP 在 `operation_http.context()` 集中装配，CLI 直接创建 |
 | `Result.value / replayed / status` | 原响应内容、是否重放、兼容状态码；暂时兼容 dict，HTTP 用 `operation_http.response` 输出重放头 |
 
-命令类型定义在 `items/service.py`、`batches/service.py`、`locations/service.py`、`showcase/service.py`、`audits/service.py`。`commands.Command.fields` 是本步的固定字段 schema；完整 Pydantic/OpenAPI 契约属于后续迁移。新哈希只包含 schema 接受的字段，不包含 operation_id；存量未带 `v2:` 的哈希仍按原请求体匹配。回执命中先于当前资源、版本、照片校验，返回历史快照，不重新执行或通知。只有请求显式携带 operation_id 或命令要求 operation_id 时才保存回执；可选且无编号的草稿、识别等写入不会生成随机编号，仍有事务与提交后通知。
+命令类型定义在 `items/service.py`、`batches/service.py`、`locations/service.py`、`showcase/service.py`、`audits/service.py`、`digital/service.py`。`commands.Command.fields` 是本步的固定字段 schema；完整 Pydantic/OpenAPI 契约属于后续迁移。新哈希只包含 schema 接受的字段，不包含 operation_id；存量未带 `v2:` 的哈希仍按原请求体匹配。回执命中先于当前资源、版本、照片校验，返回历史快照，不重新执行或通知。只有请求显式携带 operation_id 或命令要求 operation_id 时才保存回执；可选且无编号的草稿、识别等写入不会生成随机编号，仍有事务与提交后通知。
 
 调用方只调 `apply`；私有实现集中在 `inventory/_operations_impl.py`，inventory 包外禁止导入或访问。`_find_receipt`、`_save_receipt`、`_reason`、`_expect_version`、`_record_history` 是内核实现。同一命令的领域组合通过 service 的公开函数完成，例如批次用 `items.create_candidate` 写物品；事务一直由最外层 apply 持有。
 

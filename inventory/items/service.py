@@ -89,6 +89,12 @@ def require_location(conn, location_id):
         raise DomainError('location_missing', '请选择有效的存放位置')
 
 
+def item_brief(conn, item_id):
+    """Id and name for another domain's optional link, or None when the item does not exist."""
+    row = conn.execute('SELECT id, name FROM items WHERE id=?', (item_id,)).fetchone()
+    return {'id': row['id'], 'name': row['name']} if row else None
+
+
 def _write(ctx, item_id, fields, *, before=None, reason):
     conn = ctx.conn
     if 'location_id' in fields:
