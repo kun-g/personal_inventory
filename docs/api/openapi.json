@@ -358,6 +358,19 @@
         "title": "ArchiveLocation",
         "type": "object"
       },
+      "AsOfQuery": {
+        "additionalProperties": true,
+        "properties": {
+          "as_of": {
+            "default": "",
+            "description": "YYYY-MM-DD; defaults to the server local date.",
+            "title": "As Of",
+            "type": "string"
+          }
+        },
+        "title": "AsOfQuery",
+        "type": "object"
+      },
       "AttributeDocument": {
         "additionalProperties": true,
         "properties": {
@@ -2477,6 +2490,126 @@
         "title": "CategoryAttributeSchema",
         "type": "object"
       },
+      "ChangeStatus": {
+        "additionalProperties": true,
+        "properties": {
+          "ends_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "cancelled",
+              "failed",
+              "stopped",
+              "arrears",
+              "suspended",
+              "reclaimed",
+              "在扣",
+              "已取消",
+              "扣款失败",
+              "已停",
+              "欠费",
+              "停机",
+              "已回收"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation_id",
+          "version",
+          "reason",
+          "status"
+        ],
+        "title": "ChangeStatus",
+        "type": "object"
+      },
+      "ChargeRecorded": {
+        "additionalProperties": true,
+        "properties": {
+          "charge": {
+            "$ref": "#/components/schemas/ChargeView"
+          },
+          "holding": {
+            "$ref": "#/components/schemas/HoldingView"
+          }
+        },
+        "required": [
+          "charge",
+          "holding"
+        ],
+        "title": "ChargeRecorded",
+        "type": "object"
+      },
+      "ChargeView": {
+        "additionalProperties": true,
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "charged_on": {
+            "title": "Charged On",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "charged_on",
+          "amount",
+          "currency",
+          "source",
+          "created_at"
+        ],
+        "title": "ChargeView",
+        "type": "object"
+      },
       "ClientEvent": {
         "additionalProperties": true,
         "properties": {
@@ -3456,6 +3589,367 @@
         "title": "CountedLocation",
         "type": "object"
       },
+      "CreateHolding": {
+        "additionalProperties": true,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Per-cycle total already including quantity; null when unknown.",
+            "title": "Amount"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Card tail, Apple, Alipay, WeChat, platform balance… never a full card number.",
+            "title": "Channel"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Currency"
+          },
+          "cycle": {
+            "enum": [
+              "monthly",
+              "quarterly",
+              "yearly",
+              "multi_year",
+              "usage",
+              "one_time",
+              "月",
+              "季",
+              "年",
+              "N 年",
+              "按量",
+              "一次性"
+            ],
+            "title": "Cycle",
+            "type": "string"
+          },
+          "cycle_years": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cycle Years"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Evidence"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ai",
+                  "design",
+                  "dev_cloud",
+                  "tools_storage",
+                  "media_reading",
+                  "other",
+                  "AI",
+                  "设计",
+                  "开发与云",
+                  "工具与存储",
+                  "影音阅读",
+                  "其他"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Group"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "impact": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rejoin",
+                  "data_loss",
+                  "taken_back",
+                  "irreplaceable",
+                  "随时可重订",
+                  "会丢数据",
+                  "会被收走",
+                  "断了买不回"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Impact"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Item Id"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "subscription",
+                  "domain",
+                  "server",
+                  "phone",
+                  "other",
+                  "订阅",
+                  "域名",
+                  "服务器",
+                  "号码",
+                  "其他"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "last_charged_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Charged On"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "next_charge_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Charge On"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notes"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "paid_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "personal",
+                  "company",
+                  "unknown",
+                  "个人",
+                  "公司",
+                  "未知"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Paid By"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PhoneInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Quantity"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "cancelled",
+                  "failed",
+                  "stopped",
+                  "arrears",
+                  "suspended",
+                  "reclaimed",
+                  "在扣",
+                  "已取消",
+                  "扣款失败",
+                  "已停",
+                  "欠费",
+                  "停机",
+                  "已回收"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "used_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "personal",
+                  "company",
+                  "个人",
+                  "公司"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Used By"
+          }
+        },
+        "required": [
+          "operation_id",
+          "name",
+          "cycle"
+        ],
+        "title": "CreateHolding",
+        "type": "object"
+      },
       "CreateItem": {
         "additionalProperties": true,
         "properties": {
@@ -3848,6 +4342,24 @@
         "title": "DecideLink",
         "type": "object"
       },
+      "DetailQuery": {
+        "additionalProperties": true,
+        "properties": {
+          "as_of": {
+            "default": "",
+            "title": "As Of",
+            "type": "string"
+          },
+          "reveal": {
+            "default": "",
+            "description": "1/true/yes reveals full numbers for browser reads; ignored for MCP.",
+            "title": "Reveal",
+            "type": "string"
+          }
+        },
+        "title": "DetailQuery",
+        "type": "object"
+      },
       "DismissLinked": {
         "additionalProperties": true,
         "properties": {
@@ -4223,6 +4735,80 @@
           "details"
         ],
         "title": "ErrorEnvelope",
+        "type": "object"
+      },
+      "Evidence": {
+        "additionalProperties": true,
+        "properties": {
+          "email_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Email Date"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "File"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sender"
+          }
+        },
+        "title": "Evidence",
+        "type": "object"
+      },
+      "EvidenceView": {
+        "additionalProperties": true,
+        "properties": {
+          "email_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Date"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "sender": {
+            "title": "Sender",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "email_date",
+          "sender"
+        ],
+        "title": "EvidenceView",
         "type": "object"
       },
       "ExpectedItem": {
@@ -4674,6 +5260,912 @@
         "title": "HistoryResult",
         "type": "array"
       },
+      "HoldingChanges": {
+        "additionalProperties": true,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Per-cycle total already including quantity; null when unknown.",
+            "title": "Amount"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Card tail, Apple, Alipay, WeChat, platform balance… never a full card number.",
+            "title": "Channel"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Currency"
+          },
+          "cycle": {
+            "anyOf": [
+              {
+                "enum": [
+                  "monthly",
+                  "quarterly",
+                  "yearly",
+                  "multi_year",
+                  "usage",
+                  "one_time",
+                  "月",
+                  "季",
+                  "年",
+                  "N 年",
+                  "按量",
+                  "一次性"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cycle"
+          },
+          "cycle_years": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cycle Years"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Evidence"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ai",
+                  "design",
+                  "dev_cloud",
+                  "tools_storage",
+                  "media_reading",
+                  "other",
+                  "AI",
+                  "设计",
+                  "开发与云",
+                  "工具与存储",
+                  "影音阅读",
+                  "其他"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Group"
+          },
+          "impact": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rejoin",
+                  "data_loss",
+                  "taken_back",
+                  "irreplaceable",
+                  "随时可重订",
+                  "会丢数据",
+                  "会被收走",
+                  "断了买不回"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Impact"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Item Id"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "subscription",
+                  "domain",
+                  "server",
+                  "phone",
+                  "other",
+                  "订阅",
+                  "域名",
+                  "服务器",
+                  "号码",
+                  "其他"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "last_charged_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Charged On"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "next_charge_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Charge On"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notes"
+          },
+          "paid_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "personal",
+                  "company",
+                  "unknown",
+                  "个人",
+                  "公司",
+                  "未知"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Paid By"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PhoneInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Quantity"
+          },
+          "used_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "personal",
+                  "company",
+                  "个人",
+                  "公司"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Used By"
+          }
+        },
+        "title": "HoldingChanges",
+        "type": "object"
+      },
+      "HoldingDetail": {
+        "additionalProperties": true,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "charges": {
+            "items": {
+              "$ref": "#/components/schemas/ChargeView"
+            },
+            "title": "Charges",
+            "type": "array"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "cycle": {
+            "title": "Cycle",
+            "type": "string"
+          },
+          "cycle_anchor_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Read-only billing anchor: every expected date is this date plus whole cycles, month ends truncated (1-31 → 2-28 → 3-31).",
+            "title": "Cycle Anchor On"
+          },
+          "cycle_years": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycle Years"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceView"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "impact": {
+            "title": "Impact",
+            "type": "string"
+          },
+          "import_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemBrief"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Id"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "object"
+          },
+          "last_charged_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Charged On"
+          },
+          "monthly_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Amount"
+          },
+          "monthly_charges": {
+            "items": {
+              "$ref": "#/components/schemas/MonthlyCharges"
+            },
+            "title": "Monthly Charges",
+            "type": "array"
+          },
+          "monthly_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Note"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "next_charge_inferred_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inferred from the cycle anchor when the holding is active with a fixed cycle and no saved date today or later; read-only, never write it back.",
+            "title": "Next Charge Inferred On"
+          },
+          "next_charge_is_inferred": {
+            "title": "Next Charge Is Inferred",
+            "type": "boolean"
+          },
+          "next_charge_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The saved next charge date only; never an inferred value.",
+            "title": "Next Charge On"
+          },
+          "notes": {
+            "title": "Notes",
+            "type": "string"
+          },
+          "paid_by": {
+            "title": "Paid By",
+            "type": "string"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PhoneView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "integer"
+          },
+          "reimbursable": {
+            "title": "Reimbursable",
+            "type": "boolean"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "used_by": {
+            "title": "Used By",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "group",
+          "amount",
+          "currency",
+          "cycle",
+          "cycle_years",
+          "quantity",
+          "last_charged_on",
+          "next_charge_on",
+          "next_charge_inferred_on",
+          "next_charge_is_inferred",
+          "cycle_anchor_on",
+          "channel",
+          "used_by",
+          "paid_by",
+          "reimbursable",
+          "status",
+          "ends_on",
+          "impact",
+          "notes",
+          "evidence",
+          "item_id",
+          "phone",
+          "labels",
+          "monthly_amount",
+          "monthly_note",
+          "import_source",
+          "version",
+          "created_at",
+          "updated_at",
+          "item",
+          "charges",
+          "monthly_charges"
+        ],
+        "title": "HoldingDetail",
+        "type": "object"
+      },
+      "HoldingQuery": {
+        "additionalProperties": true,
+        "properties": {
+          "as_of": {
+            "default": "",
+            "title": "As Of",
+            "type": "string"
+          },
+          "group": {
+            "default": "",
+            "title": "Group",
+            "type": "string"
+          },
+          "kind": {
+            "default": "",
+            "title": "Kind",
+            "type": "string"
+          },
+          "reveal": {
+            "default": "",
+            "description": "1/true/yes reveals full numbers for browser reads; ignored for MCP.",
+            "title": "Reveal",
+            "type": "string"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "HoldingQuery",
+        "type": "object"
+      },
+      "HoldingView": {
+        "additionalProperties": true,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "cycle": {
+            "title": "Cycle",
+            "type": "string"
+          },
+          "cycle_anchor_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Read-only billing anchor: every expected date is this date plus whole cycles, month ends truncated (1-31 → 2-28 → 3-31).",
+            "title": "Cycle Anchor On"
+          },
+          "cycle_years": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycle Years"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceView"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "impact": {
+            "title": "Impact",
+            "type": "string"
+          },
+          "import_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Id"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "object"
+          },
+          "last_charged_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Charged On"
+          },
+          "monthly_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Amount"
+          },
+          "monthly_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Note"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "next_charge_inferred_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inferred from the cycle anchor when the holding is active with a fixed cycle and no saved date today or later; read-only, never write it back.",
+            "title": "Next Charge Inferred On"
+          },
+          "next_charge_is_inferred": {
+            "title": "Next Charge Is Inferred",
+            "type": "boolean"
+          },
+          "next_charge_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The saved next charge date only; never an inferred value.",
+            "title": "Next Charge On"
+          },
+          "notes": {
+            "title": "Notes",
+            "type": "string"
+          },
+          "paid_by": {
+            "title": "Paid By",
+            "type": "string"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PhoneView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "integer"
+          },
+          "reimbursable": {
+            "title": "Reimbursable",
+            "type": "boolean"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "used_by": {
+            "title": "Used By",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "group",
+          "amount",
+          "currency",
+          "cycle",
+          "cycle_years",
+          "quantity",
+          "last_charged_on",
+          "next_charge_on",
+          "next_charge_inferred_on",
+          "next_charge_is_inferred",
+          "cycle_anchor_on",
+          "channel",
+          "used_by",
+          "paid_by",
+          "reimbursable",
+          "status",
+          "ends_on",
+          "impact",
+          "notes",
+          "evidence",
+          "item_id",
+          "phone",
+          "labels",
+          "monthly_amount",
+          "monthly_note",
+          "import_source",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "HoldingView",
+        "type": "object"
+      },
+      "HoldingsResult": {
+        "additionalProperties": true,
+        "properties": {
+          "holdings": {
+            "items": {
+              "$ref": "#/components/schemas/HoldingView"
+            },
+            "title": "Holdings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "holdings"
+        ],
+        "title": "HoldingsResult",
+        "type": "object"
+      },
       "IdleAction": {
         "additionalProperties": true,
         "properties": {
@@ -4832,6 +6324,25 @@
         "description": "No body is required or inspected; any supplied JSON value is ignored.",
         "title": "IgnoredBody"
       },
+      "ImportSource": {
+        "additionalProperties": true,
+        "properties": {
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "source_id"
+        ],
+        "title": "ImportSource",
+        "type": "object"
+      },
       "Item": {
         "additionalProperties": true,
         "properties": {
@@ -4958,6 +6469,25 @@
           "version"
         ],
         "title": "Item",
+        "type": "object"
+      },
+      "ItemBrief": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ItemBrief",
         "type": "object"
       },
       "ItemQuery": {
@@ -6381,6 +7911,33 @@
         "title": "ModelInfo",
         "type": "object"
       },
+      "MonthlyCharges": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "month": {
+            "title": "Month",
+            "type": "string"
+          },
+          "totals": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Totals",
+            "type": "object"
+          }
+        },
+        "required": [
+          "month",
+          "count",
+          "totals"
+        ],
+        "title": "MonthlyCharges",
+        "type": "object"
+      },
       "MoveStock": {
         "additionalProperties": true,
         "properties": {
@@ -6668,6 +8225,155 @@
           "audit_id"
         ],
         "title": "PendingFinding",
+        "type": "object"
+      },
+      "PhoneInput": {
+        "additionalProperties": true,
+        "properties": {
+          "bound_accounts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bound Accounts"
+          },
+          "carrier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Carrier"
+          },
+          "last_topup_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Topup On"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "International format such as +852…; 11-digit mainland numbers gain +86.",
+            "title": "Number"
+          },
+          "payment": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "manual",
+                  "自动扣费",
+                  "手动充值"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Payment"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Purpose"
+          }
+        },
+        "title": "PhoneInput",
+        "type": "object"
+      },
+      "PhoneView": {
+        "additionalProperties": true,
+        "properties": {
+          "bound_accounts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Bound Accounts",
+            "type": "array"
+          },
+          "carrier": {
+            "title": "Carrier",
+            "type": "string"
+          },
+          "last_topup_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Topup On"
+          },
+          "number": {
+            "description": "Masked to the last four digits unless a browser list/detail read passes reveal=1.",
+            "title": "Number",
+            "type": "string"
+          },
+          "number_masked": {
+            "title": "Number Masked",
+            "type": "boolean"
+          },
+          "number_tail": {
+            "title": "Number Tail",
+            "type": "string"
+          },
+          "payment": {
+            "title": "Payment",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "number_masked",
+          "number_tail",
+          "carrier",
+          "purpose",
+          "payment",
+          "last_topup_on",
+          "bound_accounts"
+        ],
+        "title": "PhoneView",
         "type": "object"
       },
       "PhotoAssessment": {
@@ -7034,6 +8740,95 @@
         ],
         "title": "RecognitionStatus"
       },
+      "RecordCharge": {
+        "additionalProperties": true,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Amount"
+          },
+          "charge_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Charge Id"
+          },
+          "charged_on": {
+            "title": "Charged On",
+            "type": "string"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Currency"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          }
+        },
+        "required": [
+          "operation_id",
+          "charged_on",
+          "amount"
+        ],
+        "title": "RecordCharge",
+        "type": "object"
+      },
       "RecordLocationAudit": {
         "additionalProperties": false,
         "properties": {
@@ -7300,6 +9095,28 @@
           "candidate_ids"
         ],
         "title": "RegroupCandidates",
+        "type": "object"
+      },
+      "Reimbursable": {
+        "additionalProperties": true,
+        "properties": {
+          "holdings": {
+            "items": {
+              "$ref": "#/components/schemas/SummaryRow"
+            },
+            "title": "Holdings",
+            "type": "array"
+          },
+          "monthly_total": {
+            "title": "Monthly Total",
+            "type": "string"
+          }
+        },
+        "required": [
+          "monthly_total",
+          "holdings"
+        ],
+        "title": "Reimbursable",
         "type": "object"
       },
       "RenameLocation": {
@@ -7571,6 +9388,145 @@
           "history_id"
         ],
         "title": "RevertRequest",
+        "type": "object"
+      },
+      "RiskItem": {
+        "additionalProperties": true,
+        "properties": {
+          "bound_accounts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bound Accounts"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "days_left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Days Left"
+          },
+          "holding": {
+            "$ref": "#/components/schemas/HoldingView"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "lapse_soon",
+              "cancelled_ending",
+              "charge_failed",
+              "phone_status",
+              "phone_topup",
+              "phone_rebind"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "label",
+          "reason",
+          "date",
+          "days_left",
+          "holding"
+        ],
+        "title": "RiskItem",
+        "type": "object"
+      },
+      "RiskQuery": {
+        "additionalProperties": true,
+        "properties": {
+          "as_of": {
+            "default": "",
+            "description": "YYYY-MM-DD; defaults to the server local date.",
+            "title": "As Of",
+            "type": "string"
+          },
+          "days": {
+            "default": "30",
+            "title": "Days",
+            "type": "string"
+          },
+          "topup_days": {
+            "default": "60",
+            "description": "Manual top-up phones older than this many days are listed.",
+            "title": "Topup Days",
+            "type": "string"
+          }
+        },
+        "title": "RiskQuery",
+        "type": "object"
+      },
+      "Risks": {
+        "additionalProperties": true,
+        "properties": {
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RiskItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "topup_days": {
+            "title": "Topup Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "as_of",
+          "days",
+          "topup_days",
+          "items",
+          "counts"
+        ],
+        "title": "Risks",
         "type": "object"
       },
       "SaveDraft": {
@@ -8119,6 +10075,84 @@
         "title": "ShowcasesResult",
         "type": "array"
       },
+      "Similar": {
+        "additionalProperties": true,
+        "properties": {
+          "has_similar": {
+            "title": "Has Similar",
+            "type": "boolean"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarMatch"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "query": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Query",
+            "type": "object"
+          }
+        },
+        "required": [
+          "query",
+          "has_similar",
+          "matches"
+        ],
+        "title": "Similar",
+        "type": "object"
+      },
+      "SimilarMatch": {
+        "additionalProperties": true,
+        "properties": {
+          "holding": {
+            "$ref": "#/components/schemas/HoldingView"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "score": {
+            "title": "Score",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "holding",
+          "reasons",
+          "score"
+        ],
+        "title": "SimilarMatch",
+        "type": "object"
+      },
+      "SimilarQuery": {
+        "additionalProperties": true,
+        "properties": {
+          "group": {
+            "default": "",
+            "title": "Group",
+            "type": "string"
+          },
+          "keyword": {
+            "default": "",
+            "title": "Keyword",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "title": "SimilarQuery",
+        "type": "object"
+      },
       "StartLiveRecording": {
         "additionalProperties": true,
         "properties": {
@@ -8167,6 +10201,494 @@
           "target"
         ],
         "title": "StockMoved",
+        "type": "object"
+      },
+      "Summary": {
+        "additionalProperties": true,
+        "properties": {
+          "ai_subtotal": {
+            "title": "Ai Subtotal",
+            "type": "string"
+          },
+          "approximate": {
+            "title": "Approximate",
+            "type": "boolean"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "base_currency": {
+            "title": "Base Currency",
+            "type": "string"
+          },
+          "by_group": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "By Group",
+            "type": "object"
+          },
+          "by_paid_by": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "By Paid By",
+            "type": "object"
+          },
+          "by_status": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "By Status",
+            "type": "object"
+          },
+          "by_used_by": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "By Used By",
+            "type": "object"
+          },
+          "counted_status": {
+            "title": "Counted Status",
+            "type": "string"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "holdings": {
+            "items": {
+              "$ref": "#/components/schemas/SummaryRow"
+            },
+            "title": "Holdings",
+            "type": "array"
+          },
+          "monthly_total": {
+            "title": "Monthly Total",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "rates": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Rates",
+            "type": "object"
+          },
+          "reimbursable": {
+            "$ref": "#/components/schemas/Reimbursable"
+          },
+          "unpriced": {
+            "items": {
+              "$ref": "#/components/schemas/UnpricedRow"
+            },
+            "title": "Unpriced",
+            "type": "array"
+          }
+        },
+        "required": [
+          "as_of",
+          "base_currency",
+          "approximate",
+          "note",
+          "rates",
+          "counted_status",
+          "monthly_total",
+          "ai_subtotal",
+          "by_used_by",
+          "by_paid_by",
+          "by_group",
+          "by_status",
+          "reimbursable",
+          "holdings",
+          "unpriced",
+          "counts"
+        ],
+        "title": "Summary",
+        "type": "object"
+      },
+      "SummaryRow": {
+        "additionalProperties": true,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "cycle": {
+            "title": "Cycle",
+            "type": "string"
+          },
+          "cycle_years": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycle Years"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "monthly_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Amount"
+          },
+          "monthly_base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Base"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "paid_by": {
+            "title": "Paid By",
+            "type": "string"
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "used_by": {
+            "title": "Used By",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "group",
+          "status",
+          "used_by",
+          "paid_by",
+          "amount",
+          "currency",
+          "cycle",
+          "cycle_years",
+          "quantity",
+          "monthly_amount",
+          "monthly_base"
+        ],
+        "title": "SummaryRow",
+        "type": "object"
+      },
+      "UnpricedRow": {
+        "additionalProperties": true,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "cycle": {
+            "title": "Cycle",
+            "type": "string"
+          },
+          "cycle_years": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycle Years"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "monthly_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Amount"
+          },
+          "monthly_base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Base"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "paid_by": {
+            "title": "Paid By",
+            "type": "string"
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "used_by": {
+            "title": "Used By",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "group",
+          "status",
+          "used_by",
+          "paid_by",
+          "amount",
+          "currency",
+          "cycle",
+          "cycle_years",
+          "quantity",
+          "monthly_amount",
+          "monthly_base",
+          "reason"
+        ],
+        "title": "UnpricedRow",
+        "type": "object"
+      },
+      "Upcoming": {
+        "additionalProperties": true,
+        "properties": {
+          "approximate": {
+            "title": "Approximate",
+            "type": "boolean"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "base_currency": {
+            "title": "Base Currency",
+            "type": "string"
+          },
+          "base_total": {
+            "title": "Base Total",
+            "type": "string"
+          },
+          "charges": {
+            "items": {
+              "$ref": "#/components/schemas/UpcomingCharge"
+            },
+            "title": "Charges",
+            "type": "array"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "totals": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Totals",
+            "type": "object"
+          },
+          "unpriced": {
+            "title": "Unpriced",
+            "type": "integer"
+          },
+          "until": {
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "as_of",
+          "days",
+          "until",
+          "base_currency",
+          "approximate",
+          "note",
+          "charges",
+          "totals",
+          "base_total",
+          "unpriced"
+        ],
+        "title": "Upcoming",
+        "type": "object"
+      },
+      "UpcomingCharge": {
+        "additionalProperties": true,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "base_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Amount"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "holding": {
+            "$ref": "#/components/schemas/SummaryRow"
+          },
+          "inferred": {
+            "title": "Inferred",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "date",
+          "inferred",
+          "holding",
+          "amount",
+          "currency",
+          "base_amount",
+          "channel"
+        ],
+        "title": "UpcomingCharge",
+        "type": "object"
+      },
+      "UpdateHolding": {
+        "additionalProperties": true,
+        "properties": {
+          "changes": {
+            "$ref": "#/components/schemas/HoldingChanges"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation_id",
+          "version",
+          "reason",
+          "changes"
+        ],
+        "title": "UpdateHolding",
         "type": "object"
       },
       "UpdateItem": {
@@ -8519,6 +11041,24 @@
           "version"
         ],
         "title": "VersionRequest",
+        "type": "object"
+      },
+      "WindowQuery": {
+        "additionalProperties": true,
+        "properties": {
+          "as_of": {
+            "default": "",
+            "description": "YYYY-MM-DD; defaults to the server local date.",
+            "title": "As Of",
+            "type": "string"
+          },
+          "days": {
+            "default": "30",
+            "title": "Days",
+            "type": "string"
+          }
+        },
+        "title": "WindowQuery",
         "type": "object"
       }
     },
@@ -13545,6 +16085,1351 @@
         "x-inventory-alias-of": {
           "method": "post",
           "path": "/api/consumables/{item_id}/actions"
+        }
+      }
+    },
+    "/api/agent/digital/holdings": {
+      "post": {
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
+        "operationId": "agent_create_digital_holding",
+        "parameters": [
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHolding"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldingView"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "id_taken",
+                            "integrity_conflict",
+                            "operation_reused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "id_taken, integrity_conflict, operation_reused",
+            "x-error-codes": {
+              "id_taken": {
+                "retry": "never"
+              },
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "operation_reused": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "agent create digital holding",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "id_taken",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found",
+          "operation_reused",
+          "payload_too_large",
+          "unsupported_media_type"
+        ],
+        "x-inventory-alias-of": {
+          "method": "post",
+          "path": "/api/digital/holdings"
+        }
+      }
+    },
+    "/api/agent/digital/holdings/{holding_id}": {
+      "put": {
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
+        "operationId": "agent_update_digital_holding",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "holding_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateHolding"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldingView"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "id_taken",
+                            "integrity_conflict",
+                            "operation_reused",
+                            "version_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "id_taken, integrity_conflict, operation_reused, version_conflict",
+            "x-error-codes": {
+              "id_taken": {
+                "retry": "never"
+              },
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "operation_reused": {
+                "retry": "never"
+              },
+              "version_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "agent update digital holding",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "id_taken",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found",
+          "operation_reused",
+          "payload_too_large",
+          "unsupported_media_type",
+          "version_conflict"
+        ],
+        "x-inventory-alias-of": {
+          "method": "put",
+          "path": "/api/digital/holdings/{holding_id}"
+        }
+      }
+    },
+    "/api/agent/digital/holdings/{holding_id}/charges": {
+      "post": {
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
+        "operationId": "agent_record_digital_charge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "holding_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordCharge"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChargeRecorded"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "id_taken",
+                            "integrity_conflict",
+                            "operation_reused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "id_taken, integrity_conflict, operation_reused",
+            "x-error-codes": {
+              "id_taken": {
+                "retry": "never"
+              },
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "operation_reused": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "agent record digital charge",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "id_taken",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found",
+          "operation_reused",
+          "payload_too_large",
+          "unsupported_media_type"
+        ],
+        "x-inventory-alias-of": {
+          "method": "post",
+          "path": "/api/digital/holdings/{holding_id}/charges"
+        }
+      }
+    },
+    "/api/agent/digital/holdings/{holding_id}/status": {
+      "post": {
+        "deprecated": true,
+        "description": "Compatibility forwarding alias retained for one version after migration step 11. Uses the canonical handler with mcp actor, even if the actor header claims web.",
+        "operationId": "agent_change_digital_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "holding_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeStatus"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldingView"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict",
+                            "operation_reused",
+                            "version_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict, operation_reused, version_conflict",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "operation_reused": {
+                "retry": "never"
+              },
+              "version_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "agent change digital status",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found",
+          "operation_reused",
+          "payload_too_large",
+          "unsupported_media_type",
+          "version_conflict"
+        ],
+        "x-inventory-alias-of": {
+          "method": "post",
+          "path": "/api/digital/holdings/{holding_id}/status"
         }
       }
     },
@@ -31700,6 +35585,2588 @@
           "payload_too_large",
           "unsupported_media_type",
           "version_conflict"
+        ]
+      }
+    },
+    "/api/digital/holdings": {
+      "get": {
+        "operationId": "digital_holdings",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Group",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "reveal",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "1/true/yes reveals full numbers for browser reads; ignored for MCP.",
+              "title": "Reveal",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as_of",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "As Of",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldingsResult"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "digital holdings",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "integrity_conflict",
+          "internal",
+          "invalid"
+        ]
+      },
+      "post": {
+        "operationId": "create_digital_holding",
+        "parameters": [
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHolding"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldingView"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "id_taken",
+                            "integrity_conflict",
+                            "operation_reused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "id_taken, integrity_conflict, operation_reused",
+            "x-error-codes": {
+              "id_taken": {
+                "retry": "never"
+              },
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "operation_reused": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "create digital holding",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "id_taken",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found",
+          "operation_reused",
+          "payload_too_large",
+          "unsupported_media_type"
+        ]
+      }
+    },
+    "/api/digital/holdings/{holding_id}": {
+      "get": {
+        "operationId": "digital_holding",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "holding_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "reveal",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "1/true/yes reveals full numbers for browser reads; ignored for MCP.",
+              "title": "Reveal",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as_of",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "As Of",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldingDetail"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "digital holding",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found"
+        ]
+      },
+      "put": {
+        "operationId": "update_digital_holding",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "holding_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateHolding"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldingView"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "id_taken",
+                            "integrity_conflict",
+                            "operation_reused",
+                            "version_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "id_taken, integrity_conflict, operation_reused, version_conflict",
+            "x-error-codes": {
+              "id_taken": {
+                "retry": "never"
+              },
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "operation_reused": {
+                "retry": "never"
+              },
+              "version_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "update digital holding",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "id_taken",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found",
+          "operation_reused",
+          "payload_too_large",
+          "unsupported_media_type",
+          "version_conflict"
+        ]
+      }
+    },
+    "/api/digital/holdings/{holding_id}/charges": {
+      "post": {
+        "operationId": "record_digital_charge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "holding_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordCharge"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChargeRecorded"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "id_taken",
+                            "integrity_conflict",
+                            "operation_reused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "id_taken, integrity_conflict, operation_reused",
+            "x-error-codes": {
+              "id_taken": {
+                "retry": "never"
+              },
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "operation_reused": {
+                "retry": "never"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "record digital charge",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "id_taken",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found",
+          "operation_reused",
+          "payload_too_large",
+          "unsupported_media_type"
+        ]
+      }
+    },
+    "/api/digital/holdings/{holding_id}/status": {
+      "post": {
+        "operationId": "change_digital_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "holding_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Existing same-origin mutation guard (also sent by MCP).",
+            "in": "header",
+            "name": "X-Inventory-Client",
+            "required": true,
+            "schema": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeStatus"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldingView"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "forbidden"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "forbidden",
+            "x-error-codes": {
+              "forbidden": {
+                "retry": "never"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not_found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "not_found",
+            "x-error-codes": {
+              "not_found": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict",
+                            "operation_reused",
+                            "version_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict, operation_reused, version_conflict",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              },
+              "operation_reused": {
+                "retry": "never"
+              },
+              "version_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "payload_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "payload_too_large",
+            "x-error-codes": {
+              "payload_too_large": {
+                "retry": "never"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "unsupported_media_type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "unsupported_media_type",
+            "x-error-codes": {
+              "unsupported_media_type": {
+                "retry": "never"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "change digital status",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "forbidden",
+          "integrity_conflict",
+          "internal",
+          "invalid",
+          "not_found",
+          "operation_reused",
+          "payload_too_large",
+          "unsupported_media_type",
+          "version_conflict"
+        ]
+      }
+    },
+    "/api/digital/risks": {
+      "get": {
+        "operationId": "digital_risks",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as_of",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "YYYY-MM-DD; defaults to the server local date.",
+              "title": "As Of",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": "30",
+              "title": "Days",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "topup_days",
+            "required": false,
+            "schema": {
+              "default": "60",
+              "description": "Manual top-up phones older than this many days are listed.",
+              "title": "Topup Days",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Risks"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "digital risks",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "integrity_conflict",
+          "internal",
+          "invalid"
+        ]
+      }
+    },
+    "/api/digital/similar": {
+      "get": {
+        "operationId": "digital_similar",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Group",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "keyword",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Keyword",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Similar"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "digital similar",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "integrity_conflict",
+          "internal",
+          "invalid"
+        ]
+      }
+    },
+    "/api/digital/summary": {
+      "get": {
+        "operationId": "digital_summary",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as_of",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "YYYY-MM-DD; defaults to the server local date.",
+              "title": "As Of",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Summary"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "digital summary",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "integrity_conflict",
+          "internal",
+          "invalid"
+        ]
+      }
+    },
+    "/api/digital/upcoming": {
+      "get": {
+        "operationId": "digital_upcoming",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as_of",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "YYYY-MM-DD; defaults to the server local date.",
+              "title": "As Of",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": "30",
+              "title": "Days",
+              "type": "string"
+            }
+          },
+          {
+            "description": "After trimming whitespace and lowercasing, mcp selects MCP audit and command semantics; absent or other values select web. Deprecated agent aliases always select mcp. This is not authentication.",
+            "in": "header",
+            "name": "X-Inventory-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Upcoming"
+                }
+              }
+            },
+            "description": "Success; a replay returns the original stored snapshot.",
+            "headers": {
+              "X-Inventory-Replayed": {
+                "description": "Present with value true on an operation receipt replay.",
+                "schema": {
+                  "const": "true",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "invalid",
+            "x-error-codes": {
+              "invalid": {
+                "retry": "never"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "auth_required",
+            "x-error-codes": {
+              "auth_required": {
+                "retry": "never"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "integrity_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "integrity_conflict",
+            "x-error-codes": {
+              "integrity_conflict": {
+                "retry": "refresh"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorEnvelope"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "internal",
+            "x-error-codes": {
+              "internal": {
+                "retry": "same"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Framework/protocol errors (including method_not_allowed and uncommon http_<status> codes)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "cloudflareAccess": []
+          }
+        ],
+        "summary": "digital upcoming",
+        "tags": [
+          "digital"
+        ],
+        "x-error-codes": [
+          "auth_required",
+          "integrity_conflict",
+          "internal",
+          "invalid"
         ]
       }
     },

@@ -225,6 +225,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     import purchase_references
     purchase_references.configure(sub)
+    import digital_holdings
+    digital_holdings.configure(sub)
     imp = sub.add_parser('import-obsidian')
     imp.add_argument('source')
     imp.add_argument('--apply', action='store_true')
@@ -261,6 +263,12 @@ def main(argv=None):
     if args.command.startswith('purchase-'):
         try:
             result = purchase_references.run(args)
+        except (OSError, ValueError, sqlite3.Error, DomainError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == 'digital-import':
+        try:
+            result = digital_holdings.run(args)
         except (OSError, ValueError, sqlite3.Error, DomainError) as exc:
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=False, indent=2))

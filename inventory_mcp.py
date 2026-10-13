@@ -1202,6 +1202,30 @@ def create_server(client, *, host='127.0.0.1', port=MCP_PORT):
             raise InventoryError('订单商品编号无效')
         return client.json('GET', f'/api/purchase-lines/{line_id}/items')
 
+    def digital_params(**values):
+        return {key: str(value) for key, value in values.items() if value not in (None, '')}
+
+    @tool(annotations=READ)
+    def get_digital_summary(as_of: str = '') -> dict:
+        """数字家当（订阅、域名、服务器、号码）每月折合：总额，按谁在用、谁付钱、分组、状态，AI 小计和待报销（公司在用、个人付钱）。年付和多年付按月摊，固定汇率粗算，只算在扣。as_of 为 YYYY-MM-DD，默认今天。号码只显示尾号。"""
+        return client.json('GET', '/api/digital/summary', params=digital_params(as_of=as_of))
+
+    @tool(annotations=READ)
+    def list_digital_upcoming(days: int = 30, as_of: str = '') -> dict:
+        """未来 days 天要扣的钱，按日期排列，不含已经过去的日期；inferred=true 表示由周期和锚定日推算。只列在扣的条目。"""
+        return client.json('GET', '/api/digital/upcoming', params=digital_params(days=days, as_of=as_of))
+
+    @tool(annotations=READ)
+    def list_digital_risks(days: int = 30, topup_days: int | None = None, as_of: str = '') -> dict:
+        """数字家当风险清单：会被收走或买不回且 days 天内要续或到期的（月付只看到期日）、已取消快到截止日的、扣款失败的、手动充值超过 topup_days 天（默认 60）或欠费停机的号码、已回收号码的换绑清单。号码只显示尾号。"""
+        return client.json('GET', '/api/digital/risks',
+                           params=digital_params(days=days, topup_days=topup_days, as_of=as_of))
+
+    @tool(annotations=READ)
+    def find_similar_digital_holdings(name: str = '', group: str = '', keyword: str = '') -> dict:
+        """买前查重：想订 X 之前，按名称、分组（ai、design、dev_cloud、tools_storage、media_reading、other 或中文名）和关键词找已有的同类订阅，已取消的也列出。"""
+        return client.json('GET', '/api/digital/similar', params=digital_params(name=name, group=group, keyword=keyword))
+
     @tool(annotations=WRITE, description='人工补录或修改一件物品的购买信息。changes 只含要写的字段；金额留空表示未知，不要用 0 表示未知。'
           '显式 0 才会记为实付 0。purchase_id 为空时新建，否则更新该记录。不修改数量、位置或状态。'
           '必须提供 request_key，同一次重试复用，新的补录换新值。' + RETRY)

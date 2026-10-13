@@ -308,6 +308,8 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     install_completion(app)
     from item_purchases import install as install_item_purchases
     install_item_purchases(app)
+    from digital_holdings import install as install_digital_holdings
+    install_digital_holdings(app)
     from operation_http import install_agent_routes
     install_agent_routes(app)
     app.jobs.start(enabled=app.config['START_WORKERS'], threads=not app.testing)

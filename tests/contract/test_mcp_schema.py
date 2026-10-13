@@ -62,6 +62,10 @@ BINDINGS = {
     'record_item_purchase': ('record_purchase', {}, {'purchase_id'}),
     'decide_purchase_link': ('decide_purchase_link', {}, set()),
     'revert_item_purchase': ('revert_purchase', {}, set()),
+    'get_digital_summary': ('digital_summary', {}, set()),
+    'list_digital_upcoming': ('digital_upcoming', {}, {'days'}),
+    'list_digital_risks': ('digital_risks', {}, {'days', 'topup_days'}),
+    'find_similar_digital_holdings': ('digital_similar', {}, set()),
 }
 # Alternate branches of multi-operation tools are compared as well.
 ALTERNATES = [
@@ -146,7 +150,7 @@ def inputs(contract, name):
 
 
 def test_every_tool_is_bound_to_a_canonical_http_contract(catalog):
-    assert len(catalog) == 44
+    assert len(catalog) == 48
     assert catalog.keys() == BINDINGS.keys()
 
 
@@ -187,6 +191,10 @@ def test_transformed_inputs_have_explicit_http_destinations(catalog, contract):
         assert inputs(contract, op)['reveal']['type'] == 'string'
     assert catalog['list_consumables'].inputSchema['properties']['days']['type'] == 'integer'
     assert inputs(contract, 'consumables')['days']['type'] == 'string'
+    for tool, op in [('list_digital_upcoming', 'digital_upcoming'), ('list_digital_risks', 'digital_risks')]:
+        assert catalog[tool].inputSchema['properties']['days']['type'] == 'integer'
+        assert inputs(contract, op)['days']['type'] == 'string'
+    assert inputs(contract, 'digital_risks')['topup_days']['type'] == 'string'
     # Open dict patches expand into this established HTTP field set; versions and
     # unchanged item values are filled from reads by InventoryClient.
     from inventory_mcp import ITEM_FIELDS

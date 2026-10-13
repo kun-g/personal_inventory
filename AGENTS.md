@@ -11,4 +11,5 @@
 - **真实库存**：主 checkout 的 `data/` 是真实库存。worktree 里的 agent 只连自己的端口（`.inventory.env`）或临时数据目录，不得连接 `127.0.0.1:8765`。写入真实库存前先备份。
 - **隐私**：`data/`、`artifacts/` 和原始视频都不进 Git。用户已同意照片和视频发送给云端模型处理。
 
+- **数字家当**：订阅、域名、服务器和号码在 `inventory/digital/`，不复用物品、份额和位置表；字段、汇总规则和收件箱格式见 [数字家当](docs/features/digital-holdings.md)。
 - **库存份额移动**：`inventory.items.service.MoveStock` 经 `inventory.operations.apply`，规则与迁移见 [库存份额移动](docs/features/stock-moves.md)。物品快照撤销保留移动和候选合并的原子性守卫。

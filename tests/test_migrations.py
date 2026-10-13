@@ -23,6 +23,7 @@ CURRENT_MIGRATIONS = [
     '0004_purchase_references.sql', '0005_live_recording_batches.sql',
     '0006_batch_seed_fingerprints.sql',
     '0007_item_purchase_links.sql',
+    '0008_digital_holdings.sql',
 ]
 LATER_OBJECTS = {
     'purchase_orders', 'purchase_lines', 'purchase_lines_order', 'purchase_reference_history',
@@ -32,6 +33,8 @@ LATER_OBJECTS = {
     'live_recordings', 'live_recording_segments', 'live_recordings_batch', 'live_recordings_purge',
     'live_backfill_jobs', 'live_captures', 'live_recording_batches',
     'batch_seed_fingerprints',
+    'digital_holdings', 'digital_holdings_status', 'digital_phones', 'digital_charges',
+    'digital_charges_holding', 'digital_history', 'digital_history_holding',
 }
 
 # Captured from origin/main 1961c7e's unmodified create_app, before this refactor.
@@ -213,6 +216,32 @@ def test_main_version_six_store_upgrades_to_purchase_links(tmp_path, monkeypatch
     assert_previous_rows(before, after)
     assert after[1]['batch_seed_fingerprints'] == [('batch', 'fp-1')]
     assert after[1]['item_purchases'] == [] and after[1]['item_purchase_links'] == []
+
+
+def test_main_version_seven_store_upgrades_to_digital_holdings(tmp_path, monkeypatch):
+    """A store built from main's seven migrations gains the digital holding tables at version 8."""
+    source = Path(__file__).resolve().parents[1] / 'inventory' / 'migrations'
+    directory = tmp_path / 'migrations'
+    directory.mkdir()
+    for name in CURRENT_MIGRATIONS[:7]:
+        shutil.copyfile(source / name, directory / name)
+    monkeypatch.setattr(runner, 'DIRECTORY', directory)
+    database = tmp_path / 'data' / 'inventory.sqlite3'
+    database.parent.mkdir()
+    assert migrate(database)['applied'] == CURRENT_MIGRATIONS[:7]
+    with sqlite3.connect(database) as conn:
+        assert conn.execute('PRAGMA user_version').fetchone()[0] == 7
+        conn.execute("""INSERT INTO batches(id,photos,location_id,status,created_at,updated_at)
+                        VALUES('batch','[]','loc','saved','t','t')""")
+        conn.execute("INSERT INTO batch_seed_fingerprints(batch_id,fingerprint) VALUES('batch','fp-1')")
+    before = state(database)
+    shutil.copyfile(source / CURRENT_MIGRATIONS[7], directory / CURRENT_MIGRATIONS[7])
+    result = migrate(database)
+    after = state(database)
+    assert result['applied'] == [CURRENT_MIGRATIONS[7]] and after[2] == 8
+    assert_previous_rows(before, after)
+    assert all(after[1][table] == [] for table in
+               ('digital_holdings', 'digital_phones', 'digital_charges', 'digital_history'))
 
 
 def migration_directory(tmp_path, monkeypatch, additions):
