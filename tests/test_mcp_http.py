@@ -165,26 +165,25 @@ def test_streamable_http_end_to_end(inventory, tmp_path, host):
                         assert rejected.headers['WWW-Authenticate'] == 'Bearer'
                 locations = await session.call_tool('list_locations', {})
                 assert len(locations.content) == 3  # Rejected POSTs did not write.
-                if host == '::1':
-                    # IPv6 differs only in the listener, Host allowlist, token name and
-                    # Origin; the writes, replays and restart below are family independent.
-                    return
-                temporary = await call(session, 'create_location', name='HTTP 空位置', code='EMPTY')
-                loc_id = temporary['result']['id']
-                for tool_name, fields in [('update_location', {'changes': {'name': '拒绝修改'}}),
-                                         ('archive_location', {}), ('delete_location', {})]:
-                    invalid_write['params'] = {'name': tool_name, 'arguments': {
-                        'location_id': loc_id, 'reason': '未授权请求', **fields}}
-                    denied = await http.post(endpoint, headers={**headers, 'Authorization': ''}, json=invalid_write)
-                    assert denied.status_code == 401
-                edited_location = await call(session, 'update_location', location_id=loc_id,
-                                             changes={'name': 'HTTP 改名'}, reason='测试编辑', request_key='edit-1')
-                archived_location = await call(session, 'archive_location', location_id=loc_id, reason='测试归档', request_key='archive-1')
-                assert archived_location['result']['archived'] == 1
-                deleted_location = await call(session, 'delete_location', location_id=loc_id, reason='测试删除', request_key='delete-1')
-                restored_location = await call(session, 'revert_change', **deleted_location['undo']['arguments'], reason='测试恢复', request_key='undo-delete-1')
-                assert restored_location['result']['id'] == loc_id
-                assert restored_location['result']['name'] == edited_location['result']['name']
+                # IPv6 differs only in the listener, Host allowlist, token name and Origin;
+                # the location state cycle is family independent, so ::1 skips it.
+                if host == '127.0.0.1':
+                    temporary = await call(session, 'create_location', name='HTTP 空位置', code='EMPTY')
+                    loc_id = temporary['result']['id']
+                    for tool_name, fields in [('update_location', {'changes': {'name': '拒绝修改'}}),
+                                             ('archive_location', {}), ('delete_location', {})]:
+                        invalid_write['params'] = {'name': tool_name, 'arguments': {
+                            'location_id': loc_id, 'reason': '未授权请求', **fields}}
+                        denied = await http.post(endpoint, headers={**headers, 'Authorization': ''}, json=invalid_write)
+                        assert denied.status_code == 401
+                    edited_location = await call(session, 'update_location', location_id=loc_id,
+                                                 changes={'name': 'HTTP 改名'}, reason='测试编辑', request_key='edit-1')
+                    archived_location = await call(session, 'archive_location', location_id=loc_id, reason='测试归档', request_key='archive-1')
+                    assert archived_location['result']['archived'] == 1
+                    deleted_location = await call(session, 'delete_location', location_id=loc_id, reason='测试删除', request_key='delete-1')
+                    restored_location = await call(session, 'revert_change', **deleted_location['undo']['arguments'], reason='测试恢复', request_key='undo-delete-1')
+                    assert restored_location['result']['id'] == loc_id
+                    assert restored_location['result']['name'] == edited_location['result']['name']
                 created = await call(session, 'create_item',
                     photos=[{'base64': base64.b64encode(photo.getvalue()).decode()}],
                     location_id=location['result']['id'], reason='HTTP 测试入库')

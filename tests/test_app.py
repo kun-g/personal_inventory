@@ -66,8 +66,8 @@ def test_production_password_hash_keeps_a_strong_method(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, 'generate_password_hash', PRODUCTION_PASSWORD_HASH)
     production = create_app(tmp_path / 'data', password='test-password', testing=True)
     method = production.config['PASSWORD_HASH'].split('$', 1)[0].split(':')
-    # werkzeug's defaults: scrypt n=2**15, or 1,000,000 PBKDF2 rounds (OWASP: at least 600,000).
-    assert (method[0] == 'scrypt' and int(method[1]) >= 2 ** 15
+    # werkzeug's defaults: scrypt n=2**15, r=8, p=1, or 1,000,000 PBKDF2 rounds (OWASP: at least 600,000).
+    assert (method[0] == 'scrypt' and int(method[1]) >= 2 ** 15 and int(method[2]) >= 8 and int(method[3]) >= 1
             or method[:2] == ['pbkdf2', 'sha256'] and int(method[2]) >= 600_000), method
     anonymous = production.test_client()
     assert anonymous.post('/api/login', json={'password': 'wrong'}, headers=H).status_code == 401

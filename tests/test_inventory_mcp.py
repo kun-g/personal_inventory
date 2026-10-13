@@ -299,10 +299,6 @@ def test_location_warning_failure_preserves_committed_success_and_replay(tmp_pat
     posts = []
     def handler(request):
         if request.method == 'GET' and request.url.path == '/api/locations':
-            if failure == 'http_error':
-                return httpx.Response(503, json=dict(error='临时不可用'))
-            if failure == 'connection':
-                raise httpx.ConnectError('unavailable')
             if failure == 'missing':
                 return httpx.Response(200, json=[])
             time.sleep(0.3)

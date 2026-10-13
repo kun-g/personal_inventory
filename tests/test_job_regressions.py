@@ -62,7 +62,6 @@ def test_single_is_claimed_within_two_rounds_despite_batch_backlog(app, client, 
 def test_feedback_publication_storage_failure_rolls_back_and_allows_retry(app, client, location, monkeypatch):
     # Failing on the ready status, after the candidates are written, also checks that
     # the candidate write rolls back.
-    failure_point = 'ready'
     queued, request = feedback_job(client, location)
     app.model_context.model = FakeVisionModel({'items': [
         {'name': 'new candidate', 'model': '', 'category': '', 'notes': '', 'photo_indices': [1]}]})
@@ -79,8 +78,7 @@ def test_feedback_publication_storage_failure_rolls_back_and_allows_retry(app, c
         def __getattr__(self, name):
             return getattr(self.conn, name)
         def execute(self, sql, *args):
-            publishing = (sql.startswith('UPDATE batches SET candidates=') if failure_point == 'candidates'
-                          else sql.startswith('UPDATE batch_feedback SET status=?') and args[0][0] == 'ready')
+            publishing = sql.startswith('UPDATE batch_feedback SET status=?') and args[0][0] == 'ready'
             if publishing and not failed:
                 failed.append(self.conn.in_transaction)
                 raise sqlite3.OperationalError('PRIVATE storage path')
