@@ -5,6 +5,13 @@ const DL = DigitalLogic;
 let digitalData = null, digitalRequest = 0, digitalDetail = null, digitalRevealed = null, digitalBusy = false;
 // Bumped when a detail opens or closes, so a late answer cannot land on another holding.
 let digitalSession = 0;
+// Each reveal request gets a number; hiding, reopening or re-rendering after a write voids it.
+let digitalRevealRequest = 0, digitalRevealing = false;
+function resetDigitalReveal() {
+ digitalRevealRequest++;
+ digitalRevealing = false;
+ digitalRevealed = null;
+}
 const digitalOperations = new Map();
 
 // The same request retried after a dropped connection reuses its operation id, so it is applied once.
@@ -97,7 +104,7 @@ async function openDigital(id) {
  try {
   const holding = await digitalHolding(id);
   if (session !== digitalSession) return;
-  digitalDetail = holding; digitalRevealed = null;
+  digitalDetail = holding; resetDigitalReveal();
   $('digital-detail-status').textContent = '';
   renderDigitalDetail();
   if (!$('digital-dialog').open) $('digital-dialog').showModal();
@@ -111,7 +118,7 @@ function renderDigitalDetail() {
  const fact = (label, value) => `<div><dt>${escapeHTML(label)}</dt><dd>${value}</dd></div>`;
  const amount = h.amount !== null ? `${DL.money(h.amount, h.currency, base)} · ${DL.cycleText(h)}` : `金额未知 · ${DL.cycleText(h)}`;
  const monthly = h.monthly_amount !== null ? `${DL.money(h.monthly_amount, h.currency, base)} / 月` : (h.monthly_note || '—');
- const phone = h.phone ? `<div class="digital-phone"><span id="digital-number" class="serial-display">${escapeHTML(digitalRevealed || h.phone.number)}</span><button id="digital-reveal" class="secondary" type="button">${digitalRevealed ? '隐藏号码' : '显示号码'}</button></div>` : '';
+ const phone = h.phone ? `<div class="digital-phone"><span id="digital-number" class="serial-display">${escapeHTML(digitalRevealed || h.phone.number)}</span><button id="digital-reveal" class="secondary" type="button">${digitalRevealed || digitalRevealing ? '隐藏号码' : '显示号码'}</button></div>` : '';
  const canCancel = ['active', 'failed'].includes(h.status);
  $('digital-detail-top').innerHTML = `<div class="digital-detail-head"><p class="digital-detail-money"><b>${escapeHTML(monthly)}</b><span class="digital-status" data-status="${escapeHTML(h.status)}">${escapeHTML(h.labels.status)}</span></p><dl class="digital-facts">` +
   fact('每期', escapeHTML(amount)) +
@@ -252,7 +259,7 @@ function digitalBlocked() {
 }
 async function afterDigitalWrite(message) {
  toast(message);
- digitalRevealed = null;
+ resetDigitalReveal();
  const fresh = await digitalHolding(digitalDetail.id);
  digitalDetail = fresh;
  renderDigitalDetail();
@@ -322,25 +329,40 @@ function clearDigitalNumberInput() {
  input.removeAttribute('value');
  return typed;
 }
-async function toggleDigitalNumber() {
- if (digitalRevealed) {
-  // Hiding also empties the number box, an unsaved new number included, so no full number stays.
-  const typed = clearDigitalNumberInput();
-  $('digital-detail-status').textContent = typed && typed !== digitalRevealed ? '号码已隐藏，号码框里还没保存的新号码也清空了。' : '';
-  digitalRevealed = null;
- } else {
-  const session = digitalSession, id = digitalDetail.id;
-  let full;
-  try { full = await api(`/api/digital/holdings/${encodeURIComponent(id)}?reveal=1`); }
-  catch (error) { if (session === digitalSession) $('digital-detail-status').textContent = error.message; return; }
-  if (session !== digitalSession || !$('digital-dialog').open || digitalDetail?.id !== id) return;
-  digitalRevealed = full.phone && !full.phone.number_masked ? full.phone.number : null;
-  const input = $('digital-edit-form')?.elements.number;
-  if (input && !input.value.trim() && digitalRevealed) input.value = digitalRevealed;
- }
+function showDigitalNumber() {
  $('digital-number').textContent = digitalRevealed || digitalDetail.phone.number;
- $('digital-reveal').textContent = digitalRevealed ? '隐藏号码' : '显示号码';
+ $('digital-reveal').textContent = digitalRevealed || digitalRevealing ? '隐藏号码' : '显示号码';
  refreshDigitalEditStatus();
+}
+// The button toggles what the user wants: a click while a reveal is on its way hides and cancels it.
+async function toggleDigitalNumber() {
+ if (digitalRevealed || digitalRevealing) {
+  // Hiding also empties the number box, an unsaved new number included, so no full number stays.
+  const shown = digitalRevealed, typed = clearDigitalNumberInput();
+  resetDigitalReveal();
+  $('digital-detail-status').textContent = typed && typed !== shown ? '号码已隐藏，号码框里还没保存的新号码也清空了。' : '';
+  showDigitalNumber();
+  return;
+ }
+ const request = ++digitalRevealRequest, id = digitalDetail.id;
+ digitalRevealing = true;
+ showDigitalNumber();
+ let full;
+ try { full = await api(`/api/digital/holdings/${encodeURIComponent(id)}?reveal=1`); }
+ catch (error) {
+  if (request !== digitalRevealRequest) return;
+  digitalRevealing = false;
+  $('digital-detail-status').textContent = error.message;
+  showDigitalNumber();
+  return;
+ }
+ // A later hide, reveal, close or reopen has voided this answer.
+ if (request !== digitalRevealRequest || !$('digital-dialog').open || digitalDetail?.id !== id) return;
+ digitalRevealing = false;
+ digitalRevealed = full.phone && !full.phone.number_masked ? full.phone.number : null;
+ const input = $('digital-edit-form')?.elements.number;
+ if (input && !input.value.trim() && digitalRevealed) input.value = digitalRevealed;
+ showDigitalNumber();
 }
 
 async function saveDigitalEdit(event) {
@@ -445,7 +467,7 @@ $('digital-new-form').onsubmit = createDigital;
 // Nothing from a closed holding stays in the DOM, the full number included.
 function clearDigitalDetail() {
  digitalSession++;
- digitalRevealed = null;
+ resetDigitalReveal();
  for (const id of ['digital-detail-top', 'digital-edit-wrap', 'digital-detail-bottom']) $(id).innerHTML = '';
  $('digital-detail-status').textContent = '';
 }

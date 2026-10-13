@@ -254,6 +254,53 @@ with tempfile.TemporaryDirectory() as temp:
             expect(charges).to_contain_text('¥59.00')
             page.locator('#digital-detail-close').click()
 
+            # Repeated taps on the same holding: a tap while a reveal is on its way hides and cancels it,
+            # and no answer may bring the full number back after the last hide, whatever order they arrive in.
+            reveals = lambda url: url.endswith(f'/api/digital/holdings/{phone_id}?reveal=1')
+            held = []
+            page.route(reveals, lambda route: held.append(route))
+
+            def wait_held(count):
+                for _ in range(50):
+                    if len(held) >= count:
+                        return
+                    page.wait_for_timeout(100)
+                raise AssertionError(f'expected {count} held reveal requests, got {len(held)}')
+
+            def release(route):
+                with page.expect_response(lambda response: reveals(response.url)):
+                    route.continue_()
+                page.wait_for_timeout(300)
+
+            phone_row.click()
+            reveal = page.locator('#digital-reveal')
+            reveal.click()                      # first reveal, held
+            wait_held(1)
+            expect(reveal).to_have_text('隐藏号码')
+            expect(number).to_have_text('••••••••••0001')
+            reveal.click()                      # hide before it returns
+            expect(reveal).to_have_text('显示号码')
+            release(held[0])
+            expect(number).to_have_text('••••••••••0001')
+            expect(number_input).to_have_value('')
+            assert not full_number_in_dom(page)
+            reveal.click()                      # second reveal, held
+            wait_held(2)
+            reveal.click()                      # hide
+            reveal.click()                      # third reveal, held
+            wait_held(3)
+            release(held[2])                    # the newest answer shows the number
+            expect(number).to_have_text(FULL)
+            reveal.click()                      # hide again
+            expect(number).to_have_text('••••••••••0001')
+            release(held[1])                    # an older answer arriving last is dropped
+            expect(number).to_have_text('••••••••••0001')
+            expect(reveal).to_have_text('显示号码')
+            expect(number_input).to_have_value('')
+            assert not full_number_in_dom(page)
+            page.unroute(reveals)
+            page.locator('#digital-detail-close').click()
+
             # A reveal answer that arrives after switching to another holding is dropped.
             held = []
             late = lambda url: url.endswith(f'/api/digital/holdings/{phone_id}?reveal=1')
