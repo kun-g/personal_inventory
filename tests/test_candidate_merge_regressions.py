@@ -255,8 +255,9 @@ def test_old_snapshot_without_version_does_not_invent_undo_ancestry(app, client,
         assert app.db().execute('SELECT COUNT(*) FROM item_version_restorations').fetchone()[0] == 0
 
 
-@pytest.mark.parametrize('quantity,increment,total', [(1e-30, 1e-30, 2e-30), (5e-324, 5e-324, 1e-323),
-                                                      (0.1, 0.2, 0.3), (100.1, 0.2, 100.3), (0, 0, 0)])
+# The subnormal boundary, a sum that float addition or caller precision would round,
+# and zero. Other tiny values are test_stock_moves' (same quantities.add).
+@pytest.mark.parametrize('quantity,increment,total', [(5e-324, 5e-324, 1e-323), (100.1, 0.2, 100.3), (0, 0, 0)])
 def test_direct_apply_representable_addition_keeps_tiny_quantities(app, client, location, quantity, increment, total):
     from decimal import localcontext
     item, batch = setup(client, location, quantity=quantity)

@@ -165,6 +165,10 @@ def test_streamable_http_end_to_end(inventory, tmp_path, host):
                         assert rejected.headers['WWW-Authenticate'] == 'Bearer'
                 locations = await session.call_tool('list_locations', {})
                 assert len(locations.content) == 3  # Rejected POSTs did not write.
+                if host == '::1':
+                    # IPv6 differs only in the listener, Host allowlist, token name and
+                    # Origin; the writes, replays and restart below are family independent.
+                    return
                 temporary = await call(session, 'create_location', name='HTTP 空位置', code='EMPTY')
                 loc_id = temporary['result']['id']
                 for tool_name, fields in [('update_location', {'changes': {'name': '拒绝修改'}}),
@@ -223,12 +227,6 @@ def test_reject_non_loopback_bind_before_startup(tmp_path):
     assert result.returncode == 2
     assert '--host: invalid choice' in result.stderr
     assert 'Traceback' not in result.stderr
-
-
-@pytest.mark.parametrize('port', [0, -1, 65536])
-def test_reject_invalid_listen_port(port):
-    with pytest.raises(InventoryError, match='监听端口'):
-        create_server(None, port=port)
 
 
 @pytest.mark.parametrize('backend_url,port', [

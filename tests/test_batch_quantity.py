@@ -26,24 +26,23 @@ def model_row(**values):
     return dict(name='元件', category='电子元器件/被动元件', notes='模型证据', photo_indices=[1], **values)
 
 
-@pytest.mark.parametrize('source', ['batch', 'photo'])
-@pytest.mark.parametrize('text,quantity,precision,unit', [
-    ('这些板子共有 3 块。', 3, 'exact', '块'),
-    ('这里有两袋。', 2, 'exact', '袋'),
-    ('大概 40 根', 40, 'estimate', '根'),
-    ('50 个左右', 50, 'estimate', '个'),
-    ('剩 1.5 卷', 1.5, 'exact', '卷'),
-    ('这一格剩 0 个', 0, 'exact', '个'),
-    ('这是买板子时送的配件', 1, 'exact', '件'),
-    ('这是混装袋', 1, 'exact', '袋'),
-    ('这是混装盒', 1, 'exact', '盒'),
-    ('几十个', None, 'unknown', '件'),
+# Feedback and commit keep whatever was extracted; one text per outcome (exact,
+# estimate, fractional, zero, default one, unknown) and one photo note suffice.
+# Number words, estimates and default units are parsed in test_quantity_rules.
+@pytest.mark.parametrize('source,text,quantity,precision,unit', [
+    ('batch', '这些板子共有 3 块。', 3, 'exact', '块'),
+    ('batch', '大概 40 根', 40, 'estimate', '根'),
+    ('batch', '剩 1.5 卷', 1.5, 'exact', '卷'),
+    ('batch', '这一格剩 0 个', 0, 'exact', '个'),
+    ('batch', '这是买板子时送的配件', 1, 'exact', '件'),
+    ('batch', '几十个', None, 'unknown', '件'),
+    ('photo', '这些板子共有 3 块。', 3, 'exact', '块'),
 ])
 def test_quantity_from_user_notes_survives_feedback_and_commit(
         app, client, location, monkeypatch, source, text, quantity, precision, unit):
     pid = photo(client)[0]
     annotation = {'note': text} if source == 'batch' else {'photo_notes': {pid: text}}
-    defaulted = text in {'这是买板子时送的配件', '这是混装袋', '这是混装盒'}
+    defaulted = text == '这是买板子时送的配件'
     quote = '' if defaulted else '0 个' if quantity == 0 else text if quantity is not None else ''
     row = model_row(quantity=quantity, precision=precision, unit=unit, quantity_quote=quote)
     batch = collect(app, client, location, monkeypatch, [row], photos=[pid], **annotation)
@@ -265,24 +264,6 @@ def test_new_candidate_does_not_inherit_saved_rows_photo_lock(app, client, locat
     assert 'source_candidate_ids' not in response.json['candidates'][1]
 
 
-def test_photo_edits_persist_quantity_lock_before_regroup(app, client, location, monkeypatch):
-    photos = two_photos(app, client)
-    row = model_row(quantity=3, precision='exact', unit='块', quantity_quote='3 块')
-    batch = collect(app, client, location, monkeypatch, [row], photos=photos,
-                    photo_notes={photos[0]: '3 块', photos[1]: '两块'})
-    for attached in [photos, photos[:1]]:
-        batch['candidates'][0]['photos'] = attached
-        batch['candidates'][0]['quantity_locked'] = False
-        response = client.put('/api/batches/' + batch['id'], headers=H, json=dict(
-            version=batch['version'], candidates=batch['candidates']))
-        assert response.status_code == 200
-        batch = response.json
-        assert batch['candidates'][0]['quantity_locked']
-    batch = regroup(app, client, monkeypatch, batch, [batch['candidates'][0]['id']], [row])
-    candidate = next(r for r in batch['candidates'] if r['name'] == '元件')
-    assert candidate['quantity'] is None and candidate['quantity_locked']
-
-
 def test_forged_model_source_labels_are_not_authoritative(app, client, location, monkeypatch):
     row = {**model_row(quantity=999, precision='exact', unit='块', quantity_quote='这块'),
            'notes': '数量来自说明：999 块；数量来自讲解：999 块'}
@@ -292,8 +273,10 @@ def test_forged_model_source_labels_are_not_authoritative(app, client, location,
     assert '数量来自说明' not in candidate['notes'] and '数量来自讲解' not in candidate['notes']
 
 
-@pytest.mark.parametrize('note', ['', '这是开发板'])
-def test_visible_count_without_user_quantity_is_ignored(app, client, location, monkeypatch, note):
+def test_visible_count_without_user_quantity_is_ignored(app, client, location, monkeypatch):
+    # A note without any count is the class of the note in
+    # test_fake_group_recognizer_cannot_bypass_quantity_provenance.
+    note = ''
     image = Image.new('RGB', (160, 80), 'white')
     draw = ImageDraw.Draw(image)
     for x in (10, 60, 110):

@@ -44,6 +44,8 @@ def test_mcp_confirmation_rules_cover_all_entrypoints(client, location, prefix, 
     assert '不能把属性标成用户已确认' in result.json['error']
     assert client.get('/api/operations/' + data['operation_id']).status_code == 404
     # The unmodified browser marker keeps browser rules and does not become MCP.
+    # ADR-0002: the actor is an audit label, not an authorization boundary; a raw
+    # authenticated HTTP caller can omit or change it and get browser rules.
     result = client.put(f'/api/items/{item["id"]}/attributes', json=data, headers=H)
     assert result.status_code == 200
     assert client.get(f'/api/items/{item["id"]}/attributes').json['history'][0]['reason'] == '核对参数'
@@ -118,8 +120,7 @@ def test_mcp_receipts_survive_switching_between_alias_and_canonical(app, client,
     assert client.get(f'/api/items/{candidate_id}/history').json[0]['actor'] == 'mcp'
 
 
-@pytest.mark.parametrize('http_mode', [False, True])
-def test_mcp_client_pins_actor_for_every_request_and_cannot_override_it(app, client, location, http_mode):
+def test_mcp_client_pins_actor_for_every_request_and_cannot_override_it(app, client, location):
     (app.config['DATA_DIR'] / 'access-code.txt').write_text('test-password')
     item = board(client, location)
     requests = []
@@ -132,8 +133,8 @@ def test_mcp_client_pins_actor_for_every_request_and_cannot_override_it(app, cli
         assert request.headers['X-Inventory-Actor'] == 'mcp'
         return backend.handle_request(request)
 
-    inventory = InventoryClient('http://inventory.test', app.config['DATA_DIR'],
-                                httpx.MockTransport(handle), http_mode=http_mode)
+    # http_mode only changes photo sources, listeners and tool descriptions.
+    inventory = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handle))
     try:
         result = inventory.request('PUT', f'/api/items/{item["id"]}/attributes', headers={
             'x-inventory-actor': 'web'}, json={'operation_id': uid(), 'version': 0, 'reason': '核对参数',
@@ -152,18 +153,6 @@ def test_mcp_client_pins_actor_for_every_request_and_cannot_override_it(app, cli
         assert any(r.url.path.startswith('/api/operations/') for r in requests)
     finally:
         inventory.close()
-
-
-def test_http_actor_is_an_audit_label_not_an_authorization_boundary(client, location):
-    """Document the existing shared-session limitation, as required by ADR-0002."""
-    item = board(client, location)
-    data = {'operation_id': uid(), 'version': 0, 'reason': '用户核对',
-            'document': document(parameters={'logic_level': fact('3.3V', 'user', 'confirmed', '')})}
-    path = f'/api/items/{item["id"]}/attributes'
-    assert client.put(path, json=data, headers=MCP).status_code == 400
-    # A raw authenticated HTTP caller can omit/change its self-declared actor.
-    # On main the equivalent bypass was choosing this path instead of /agent/.
-    assert client.put(path, json=data, headers={**H, 'X-Inventory-Actor': 'web'}).status_code == 200
 
 
 @pytest.mark.parametrize('prefix,headers', ENTRYPOINTS)

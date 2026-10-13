@@ -316,8 +316,9 @@ def test_truncated_batch_reports_actionable_error_without_repeating_same_request
     assert not app.run_batch_job()
 
 
-@pytest.mark.parametrize('phase', ['queued', 'running'])
-@pytest.mark.parametrize('outcome', ['ready', 'failed'])
+# Either way the job publishes after the deletion, so phase and outcome are
+# independent; each value appears once.
+@pytest.mark.parametrize('phase,outcome', [('queued', 'ready'), ('running', 'failed')])
 def test_deleting_old_photo_keeps_covering_job_status_and_result(app, client, location, monkeypatch, phase, outcome, fake_model):
     record = item(client, location)
     added = new_photo(client)
