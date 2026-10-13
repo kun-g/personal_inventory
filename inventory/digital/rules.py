@@ -283,15 +283,18 @@ def _first_anchor(dates, months):
     """A new holding's anchor: the date that most of its other dates fall exactly on.
 
     Exactly means anchor + k cycles with month ends truncated, so 3-31 explains
-    2-28 but 2-28 does not explain 3-31. Ties go to the larger day, then the later
-    date, so a first charge a few days off cannot become the anchor.
+    2-28 but 2-28 does not explain 3-31. On a tie, matches on the same day (not
+    by truncation) count first, so 2-28 and 3-28 beat a late 4-30; then the
+    larger day, then the later date. A first charge a few days off cannot
+    become the anchor.
     """
     days = sorted({date.fromisoformat(day) for day in dates})
 
-    def support(candidate):
-        return sum(other != candidate and cycle_step(candidate, other, months, 0) is not None for other in days)
+    def rank(candidate):
+        hits = [other for other in days if other != candidate and cycle_step(candidate, other, months, 0) is not None]
+        return len(hits), sum(other.day == candidate.day for other in hits), candidate.day, candidate
 
-    return max(days, key=lambda candidate: (support(candidate), candidate.day, candidate))
+    return max(days, key=rank)
 
 
 def cycle_anchor(holding, previous=None, charges=()):

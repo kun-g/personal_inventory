@@ -317,6 +317,49 @@ def test_only_the_latest_date_decides_whether_the_anchor_moves():
                         charges=['2026-01-31', '2026-05-15', '2026-09-20']) == '2026-09-20'
 
 
+def first_anchor(cycle, charges, years=None):
+    """The anchor a new holding gets from its charge history, as the import computes it."""
+    holding = {'cycle': cycle, 'cycle_years': years, 'last_charged_on': max(charges), 'next_charge_on': None}
+    return cycle_anchor(holding, charges=charges)
+
+
+def test_a_new_holdings_anchor_comes_from_exact_matches_then_same_day_then_larger_day():
+    """Direct calls on the rule the import uses: order and repeats do not matter, ties prefer same-day matches."""
+    assert first_anchor('monthly', ['2026-09-30', '2026-03-31', '2026-03-01', '2026-03-31', '2026-09-30']) == '2026-03-31'
+    # A real 28th opened in February: 2-28 and 3-28 match on the same day, the late 4-30 only by truncation.
+    assert first_anchor('monthly', ['2027-02-28', '2027-03-28', '2027-04-30']) == '2027-03-28'
+    assert first_anchor('monthly', ['2027-02-28', '2027-03-31', '2027-04-30']) == '2027-03-31'
+    # Two charges cannot tell a 28th charged 3 days late from a 31st clipped by February: the larger month end wins.
+    assert first_anchor('monthly', ['2027-02-28', '2027-03-31']) == '2027-03-31'
+    assert first_anchor('monthly', ['2027-02-28', '2027-04-30']) == '2027-04-30'
+    # Nothing matches: the larger day wins, and 9-02 stays with it because it is within 3 days of 8-30.
+    assert first_anchor('monthly', ['2026-03-30', '2026-09-02']) == '2026-03-30'
+    assert next_charge(cycle_holding(last='2026-09-02', anchor='2026-03-30'), date(2026, 9, 3)) == (date(2026, 9, 30), True)
+    # Quarterly month ends, and the same history with a first charge two days late.
+    assert first_anchor('quarterly', ['2026-11-30', '2027-02-28', '2027-05-31']) == '2027-05-31'
+    late_first = first_anchor('quarterly', ['2026-12-02', '2027-02-28', '2027-05-31', '2027-08-31'])
+    assert late_first == '2027-08-31'
+    assert next_charge(cycle_holding('quarterly', last='2027-08-31', anchor=late_first),
+                       date(2027, 9, 1)) == (date(2027, 11, 30), True)
+    # Two-year renewals around a leap day: 2-29 matches 2-29 on the same day and beats the clipped 2-28.
+    assert first_anchor('multi_year', ['2024-02-29', '2026-02-28', '2028-02-29'], years=2) == '2028-02-29'
+
+
+@pytest.mark.parametrize('cycle, years, anchor, kept, moved', [
+    ('quarterly', None, '2023-11-30', ('2024-02-26', '2024-03-03'), ('2024-02-25', '2024-03-04')),
+    ('yearly', None, '2024-02-29', ('2025-02-25', '2025-03-01', '2025-03-03'), ('2025-02-24', '2025-03-04')),
+    ('multi_year', 2, '2024-02-29', ('2026-02-25', '2026-03-03'), ('2026-02-24', '2026-03-04')),
+    ('multi_year', 4, '2024-02-29', ('2028-02-26', '2028-03-03'), ('2028-02-25', '2028-03-04')),
+])
+def test_leap_day_tolerance_boundaries_for_longer_cycles(cycle, years, anchor, kept, moved):
+    """Quarterly 11-30 lands on 2024-02-29; yearly and N-year 2-29 lands on 2-28 or 2-29; ±3 days keeps it."""
+    holding = cycle_holding(cycle, last=anchor, years=years)
+    for day in kept:
+        assert cycle_anchor(dict(holding, last_charged_on=day), anchor) == anchor
+    for day in moved:
+        assert cycle_anchor(dict(holding, last_charged_on=day), anchor) == day
+
+
 def test_charges_within_the_tolerance_keep_the_anchor():
     """±3 days from config: a late or early charge is still that cycle's charge; 4 days means the day changed."""
     month_end = cycle_holding(last='2026-01-31')
@@ -702,13 +745,18 @@ def test_import_keeps_an_existing_anchor_for_off_cycle_and_late_charges(tmp_path
     assert month_end['cycle_anchor_on'] == '2026-01-31' and month_end['next_charge_inferred_on'] == '2026-11-30'
 
 
-NEW_HISTORIES = [  # (name, charges, anchor, next charge as of 2026-10-01)
+NEW_HISTORIES = [  # (name, charges, anchor, as_of, next charge)
     ('示例周末晚扣', ['2026-01-02', '2026-01-31', '2026-02-28', '2026-03-31', '2026-08-31', '2026-09-30'],
-     '2026-08-31', '2026-10-31'),
-    ('示例开通日', ['2026-01-29', '2026-02-28', '2026-03-31', '2026-09-30'], '2026-03-31', '2026-10-31'),
-    ('示例三月开通', ['2026-03-01', '2026-03-31', '2026-09-30'], '2026-03-31', '2026-10-31'),
-    ('示例只有两笔', ['2026-05-03', '2026-09-30'], '2026-09-30', '2026-10-30'),
-    ('示例夹着加购', ['2026-01-31', '2026-05-15', '2026-09-30'], '2026-01-31', '2026-10-31'),
+     '2026-08-31', '2026-10-01', '2026-10-31'),
+    ('示例开通日', ['2026-01-29', '2026-02-28', '2026-03-31', '2026-09-30'], '2026-03-31', '2026-10-01', '2026-10-31'),
+    ('示例三月开通', ['2026-03-01', '2026-03-31', '2026-09-30'], '2026-03-31', '2026-10-01', '2026-10-31'),
+    ('示例只有两笔', ['2026-05-03', '2026-09-30'], '2026-09-30', '2026-10-01', '2026-10-30'),
+    ('示例夹着加购', ['2026-01-31', '2026-05-15', '2026-09-30'], '2026-01-31', '2026-10-01', '2026-10-31'),
+    # PR #136 round 2: a real 28th opened in February; same-day matches break the tie, so a late month end loses.
+    ('示例四月晚两天', ['2027-02-28', '2027-03-28', '2027-04-30'], '2027-03-28', '2027-06-01', '2027-06-28'),
+    ('示例三月晚三天', ['2027-02-28', '2027-03-31', '2027-04-28'], '2027-04-28', '2027-06-01', '2027-06-28'),
+    ('示例三月晚两天', ['2027-02-28', '2027-03-30', '2027-04-28'], '2027-04-28', '2027-06-01', '2027-06-28'),
+    ('示例真实月末', ['2027-02-28', '2027-03-31', '2027-04-30'], '2027-03-31', '2027-06-01', '2027-06-30'),
 ]
 
 
@@ -716,11 +764,11 @@ def test_import_picks_a_new_holdings_anchor_from_its_whole_history(tmp_path, cap
     """PR #136 review: a first charge a few days off must not become a new holding's anchor."""
     rows = [{'source_id': f'history-{index}', 'name': name, 'amount': '9.90', 'cycle': 'monthly',
              'charges': [{'charged_on': day, 'amount': '9.90'} for day in charges]}
-            for index, (name, charges, _, _) in enumerate(NEW_HISTORIES)]
+            for index, (name, charges, *_) in enumerate(NEW_HISTORIES)]
     result = run_import(capsys, write(tmp_path, inbox(rows)), app.config['DATA_DIR'], '--apply')
     assert result['counts']['created'] == len(rows)
-    for entry, (name, _, anchor, upcoming) in zip(result['created'], NEW_HISTORIES):
-        detail = client.get(f"/api/digital/holdings/{entry['id']}", query_string={'as_of': '2026-10-01'}).json
+    for entry, (name, _, anchor, as_of, upcoming) in zip(result['created'], NEW_HISTORIES):
+        detail = client.get(f"/api/digital/holdings/{entry['id']}", query_string={'as_of': as_of}).json
         assert (name, detail['cycle_anchor_on'], detail['next_charge_inferred_on']) == (name, anchor, upcoming)
 
 
