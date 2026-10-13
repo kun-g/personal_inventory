@@ -82,7 +82,8 @@ dd .digital-tag{margin:0 0 0 6px}
 .digital-form h3{margin:8px 0 12px;font-size:15px;border-top:1px solid var(--line);padding-top:16px}
 .digital-form label{margin-bottom:14px;min-width:0}
 .digital-form .form-grid>label{min-width:0}
-.digital-form input[type=date]{min-width:0}
+.digital-form input[type=date],.digital-inline input[type=date]{min-width:0}
+.digital-inline label,.digital-charge-grid>label{min-width:0}
 .digital-hint{margin:-6px 0 14px;line-height:1.5}
 .digital-fieldset{border:1px solid var(--line);border-radius:12px;padding:10px 14px 4px;margin:0 0 16px;min-width:0}
 .digital-fieldset legend{font-size:13px;font-weight:600;padding:0 4px}

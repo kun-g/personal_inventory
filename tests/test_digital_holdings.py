@@ -157,6 +157,31 @@ def test_status_changes_drive_phone_and_expiry_risks(client, seeded):
     assert '已过期 12 天' in rows[('lapse_soon', 'example-domain.test')]['reason']
 
 
+def test_rebinding_every_account_ends_the_rebind_reminder(app, client, seeded):
+    phone = seeded['已回收号码']
+    version = phone['version']
+    for remaining in (['示例银行 App', '示例游戏账号'], []):
+        changed = client.put(f"/api/digital/holdings/{phone['id']}", headers=H, json=dict(
+            operation_id=uid(), version=version, reason='已换绑',
+            changes={'phone': {'bound_accounts': remaining}}))
+        assert changed.status_code == 200, changed.json
+        version = changed.json['version']
+        rows = [row for row in report(client, 'risks')['items'] if row['type'] == 'phone_rebind']
+        assert [row['bound_accounts'] for row in rows] == ([remaining] if remaining else [])
+    # The number stays reclaimed and keeps its carrier; only the reminder ends, for MCP as well.
+    stored = client.get(f"/api/digital/holdings/{phone['id']}").json
+    assert (stored['status'], stored['phone']['carrier'], stored['phone']['bound_accounts']) == ('reclaimed', '电信', [])
+    (app.config['DATA_DIR'] / 'access-code.txt').write_text('test-password')
+    inventory = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
+
+    async def check():
+        result = await create_server(inventory).call_tool('list_digital_risks', {'as_of': AS_OF})
+        content = result[0] if not hasattr(result, 'content') else result.content[0]
+        assert json.loads(content.text)['counts']['phone_rebind'] == 0
+
+    anyio.run(check)
+
+
 def test_lists_and_mcp_reads_mask_numbers_unless_browser_reveals(client, seeded):
     listed = client.get('/api/digital/holdings', query_string={'kind': 'phone'}).json['holdings']
     assert [h['phone']['number'] for h in listed] == [f'••••••••••000{n}' for n in range(1, 6)]

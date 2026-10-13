@@ -3,6 +3,8 @@
 // Rules live on the server (inventory/digital); this file only shows them and sends writes.
 const DL = DigitalLogic;
 let digitalData = null, digitalRequest = 0, digitalDetail = null, digitalRevealed = null, digitalBusy = false;
+// Bumped when a detail opens or closes, so a late answer cannot land on another holding.
+let digitalSession = 0;
 const digitalOperations = new Map();
 
 // The same request retried after a dropped connection reuses its operation id, so it is applied once.
@@ -91,8 +93,10 @@ function digitalRow(h, base, today, monthlyBase) {
 }
 
 async function openDigital(id) {
+ const session = ++digitalSession;
  try {
   const holding = await digitalHolding(id);
+  if (session !== digitalSession) return;
   digitalDetail = holding; digitalRevealed = null;
   $('digital-detail-status').textContent = '';
   renderDigitalDetail();
@@ -123,6 +127,8 @@ function renderDigitalDetail() {
   `<form id="digital-charge-form" class="digital-inline hidden"><div class="form-grid digital-charge-grid"><label>扣费日<input id="digital-charge-date" type="date" required value="${escapeHTML(today || '')}"></label><label>金额<input id="digital-charge-amount" inputmode="decimal" required value="${escapeHTML(h.amount ?? '')}"></label><label>币种<input id="digital-charge-currency" maxlength="3" list="digital-currencies" value="${escapeHTML(h.currency)}"></label></div><label>来源 <span class="optional">可选</span><input id="digital-charge-source" maxlength="200" placeholder="例如：收据文件名"></label><div class="digital-inline-actions"><button class="text-button" type="button" data-close-inline>收起</button><button class="primary" type="submit">记下这笔</button></div></form>` +
   digitalRebind(h);
  $('digital-edit-wrap').innerHTML = digitalEditForm(h, next);
+ // The full number only ever goes into the live value, never into an HTML attribute.
+ if (digitalRevealed) $('digital-edit-form').elements.number.value = digitalRevealed;
  $('digital-detail-bottom').innerHTML = digitalCharges(h);
  bindDigitalDetail();
 }
@@ -130,7 +136,7 @@ function renderDigitalDetail() {
 function digitalRebind(h) {
  if (!h.phone || h.status !== 'reclaimed') return '';
  const accounts = h.phone.bound_accounts;
- if (!accounts.length) return '<section class="digital-rebind"><h3>换绑待办</h3><p class="small muted">绑定账号都已换绑。把状态改成「已停」后，它就不再出现在风险清单里。</p></section>';
+ if (!accounts.length) return '<section class="digital-rebind"><h3>换绑待办</h3><p class="small muted">绑定账号都已换绑，风险清单不再提醒。</p></section>';
  return `<section class="digital-rebind"><h3>换绑待办 <span class="optional">勾掉已经换绑的账号</span></h3>${accounts.map((account, index) =>
   `<label class="digital-check"><input type="checkbox" data-rebind="${index}"><span>${escapeHTML(account)}</span></label>`).join('')}<button id="digital-rebind-save" class="primary full" type="button" disabled>保存已换绑</button></section>`;
 }
@@ -155,7 +161,7 @@ function digitalEditForm(h, next) {
 <div class="form-grid two"><label>断了会怎样<select name="impact">${digitalOptions(C.impact, h.impact)}</select></label><label>扣费渠道<input name="channel" maxlength="60" placeholder="卡尾号、Apple、支付宝…" value="${value(h.channel)}"></label></div>
 <label>关联实物<select name="item_id">${itemOptions.join('')}</select></label>
 <fieldset data-digital-phone class="digital-fieldset${h.kind === 'phone' ? '' : ' hidden'}"><legend>号码</legend>
-<label>完整号码<input name="number" inputmode="tel" autocomplete="off" placeholder="${escapeHTML(phone ? phone.number + '（不改就留空）' : '+86 开头的国际格式')}" value="${value(digitalRevealed)}"></label>
+<label>完整号码<input name="number" inputmode="tel" autocomplete="off" placeholder="${escapeHTML(phone ? phone.number + '（不改就留空）' : '+86 开头的国际格式')}"></label>
 <div class="form-grid two"><label>运营商<input name="carrier" maxlength="40" value="${value(phone?.carrier)}"></label><label>用途<input name="purpose" maxlength="120" value="${value(phone?.purpose)}"></label></div>
 <div class="form-grid two"><label>充值方式<select name="payment">${digitalOptions(C.payment, phone?.payment || 'auto')}</select></label><label>最近充值日<input name="last_topup_on" type="date" value="${value(phone?.last_topup_on)}"></label></div>
 <label>绑定账号 <span class="optional">一行一个</span><textarea name="bound_accounts" maxlength="3100">${value((phone?.bound_accounts || []).join('\n'))}</textarea></label></fieldset>
@@ -308,17 +314,29 @@ function saveDigitalRebind(event) {
  });
 }
 
-async function toggleDigitalNumber() {
+function clearDigitalNumberInput() {
  const input = $('digital-edit-form')?.elements.number;
+ if (!input) return '';
+ const typed = input.value.trim();
+ input.value = '';
+ input.removeAttribute('value');
+ return typed;
+}
+async function toggleDigitalNumber() {
  if (digitalRevealed) {
-  if (input && input.value.trim() === digitalRevealed) input.value = '';
+  // Hiding also empties the number box, an unsaved new number included, so no full number stays.
+  const typed = clearDigitalNumberInput();
+  $('digital-detail-status').textContent = typed && typed !== digitalRevealed ? '号码已隐藏，号码框里还没保存的新号码也清空了。' : '';
   digitalRevealed = null;
  } else {
-  try {
-   const full = await api(`/api/digital/holdings/${encodeURIComponent(digitalDetail.id)}?reveal=1`);
-   digitalRevealed = full.phone && !full.phone.number_masked ? full.phone.number : null;
-   if (input && !input.value.trim() && digitalRevealed) input.value = digitalRevealed;
-  } catch (error) { $('digital-detail-status').textContent = error.message; return; }
+  const session = digitalSession, id = digitalDetail.id;
+  let full;
+  try { full = await api(`/api/digital/holdings/${encodeURIComponent(id)}?reveal=1`); }
+  catch (error) { if (session === digitalSession) $('digital-detail-status').textContent = error.message; return; }
+  if (session !== digitalSession || !$('digital-dialog').open || digitalDetail?.id !== id) return;
+  digitalRevealed = full.phone && !full.phone.number_masked ? full.phone.number : null;
+  const input = $('digital-edit-form')?.elements.number;
+  if (input && !input.value.trim() && digitalRevealed) input.value = digitalRevealed;
  }
  $('digital-number').textContent = digitalRevealed || digitalDetail.phone.number;
  $('digital-reveal').textContent = digitalRevealed ? '隐藏号码' : '显示号码';
@@ -366,12 +384,18 @@ async function saveDigitalEdit(event) {
 // Reload the stored record and carry over only the inputs the user changed, so a save
 // after a conflict does not revert fields someone else changed in the meantime.
 async function rebaseDigital() {
+ const session = digitalSession;
  try {
   const typed = readDigitalForm(), keys = DL.touched(DL.planSave(digitalDetail, typed, {revealedNumber:digitalRevealed}));
-  digitalDetail = await digitalHolding(digitalDetail.id);
+  const fresh = await digitalHolding(digitalDetail.id);
+  if (session !== digitalSession) return;
+  digitalDetail = fresh;
   renderDigitalDetail();
   const form = $('digital-edit-form');
+  // The kind decides which statuses the select offers, so restore it and refresh the options first.
+  if (keys.includes('kind')) { form.elements.kind.value = typed.kind; refreshDigitalEditStatus(); }
   for (const key of keys) {
+   if (key === 'kind') continue;
    if (key === 'evidence') $('digital-evidence').innerHTML = typed.evidence.map(digitalEvidenceRow).join('');
    else if (form.elements[key]) form.elements[key].value = typed[key];
   }
@@ -418,6 +442,18 @@ $('digital-refresh').onclick = loadDigital;
 $('digital-new').onclick = openDigitalNew;
 $('digital-new-close').onclick = () => $('digital-new-dialog').close();
 $('digital-new-form').onsubmit = createDigital;
-$('digital-detail-close').onclick = () => { if (!digitalBusy) $('digital-dialog').close(); };
+// Nothing from a closed holding stays in the DOM, the full number included.
+function clearDigitalDetail() {
+ digitalSession++;
+ digitalRevealed = null;
+ for (const id of ['digital-detail-top', 'digital-edit-wrap', 'digital-detail-bottom']) $(id).innerHTML = '';
+ $('digital-detail-status').textContent = '';
+}
+$('digital-detail-close').onclick = () => {
+ if (digitalBusy) return;
+ clearDigitalDetail();
+ $('digital-dialog').close();
+};
 $('digital-dialog').addEventListener('cancel', event => { if (digitalBusy) event.preventDefault(); });
-$('digital-dialog').addEventListener('close', () => { digitalRevealed = null; $('digital-edit-wrap').innerHTML = ''; });
+// Esc and other closes: the close event arrives as a later task.
+$('digital-dialog').addEventListener('close', () => { if ($('digital-detail-top').innerHTML) clearDigitalDetail(); });

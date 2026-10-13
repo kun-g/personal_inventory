@@ -54,6 +54,14 @@ TAP_TARGETS = '''root => [...root.querySelectorAll('button, select, input:not([t
  .filter(box => box.w < 44 || box.h < 44)'''
 
 
+FULL = '+8610000000001'
+
+
+def full_number_in_dom(page):
+    # Attributes and text, not live input values: what stays in the page after hiding or closing.
+    return FULL in page.evaluate('document.documentElement.innerHTML')
+
+
 def no_horizontal_scroll(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), page.evaluate(
         'document.documentElement.scrollWidth')
@@ -154,6 +162,7 @@ with tempfile.TemporaryDirectory() as temp:
             expect(dialog.locator('.digital-facts')).to_contain_text('推算')
             form = page.locator('#digital-edit-form')
             expect(form.locator('[name=next_charge_on]')).to_have_value('')
+            expect(page.locator('#toast')).to_be_hidden(timeout=10000)
             page.screenshot(path=str(SHOTS / 'digital-detail-390.png'))
             form.locator('[name=notes]').fill('网页测试备注')
             expect(page.locator('#digital-edit-status')).to_have_text('改了 1 项，未保存')
@@ -166,27 +175,78 @@ with tempfile.TemporaryDirectory() as temp:
             assert stored['notes'] == '网页测试备注', stored
             page.locator('#digital-detail-close').click()
 
-            # Masked by default; one tap reveals the number, another hides it again.
-            groups.locator('[data-digital="%s"]' % ids['电信主力号']).click()
-            number = page.locator('#digital-number')
+            # Masked by default; one tap reveals the number, another hides it and empties the number box.
+            phone_id = ids['电信主力号']
+            phone_row = groups.locator('[data-digital="%s"]' % phone_id)
+            phone_row.click()
+            number, number_input = page.locator('#digital-number'), form.locator('[name=number]')
             expect(number).to_have_text('••••••••••0001')
+            assert not full_number_in_dom(page)
             page.locator('#digital-reveal').click()
-            expect(number).to_have_text('+8610000000001')
-            expect(form.locator('[name=number]')).to_have_value('+8610000000001')
+            expect(number).to_have_text(FULL)
+            expect(number_input).to_have_value(FULL)
+            assert number_input.get_attribute('value') is None
             expect(page.locator('#digital-edit-status')).to_have_text('没有改动')
             page.locator('#digital-reveal').click()
             expect(number).to_have_text('••••••••••0001')
-            expect(form.locator('[name=number]')).to_have_value('')
+            expect(number_input).to_have_value('')
+            assert not full_number_in_dom(page)
+            # A new number typed while revealed is emptied too when hiding, with a notice.
+            page.locator('#digital-reveal').click()
+            expect(number).to_have_text(FULL)
+            number_input.fill('+86 100 0000 0004')
+            page.locator('#digital-reveal').click()
+            expect(number_input).to_have_value('')
+            expect(page.locator('#digital-detail-status')).to_contain_text('没保存的新号码也清空了')
             # Phone-only statuses follow the kind select.
             assert form.locator('[name=status] option[value=reclaimed]').count() == 1
             form.locator('[name=kind]').select_option('subscription')
             assert form.locator('[name=status] option[value=reclaimed]').count() == 0
             form.locator('[name=kind]').select_option('phone')
             expect(page.locator('#digital-edit-status')).to_have_text('没有改动')
+            # Reveal, then close with the button or Esc: the full number does not stay in the closed sheet.
+            page.locator('#digital-reveal').click()
+            expect(number).to_have_text(FULL)
+            page.locator('#digital-detail-close').click()
+            expect(dialog).to_be_hidden()
+            assert not full_number_in_dom(page)
+            phone_row.click()
+            page.locator('#digital-reveal').click()
+            expect(number).to_have_text(FULL)
+            page.keyboard.press('Escape')
+            expect(dialog).to_be_hidden()
+            expect(page.locator('#digital-detail-top')).to_be_empty()
+            assert not full_number_in_dom(page)
 
-            # Record a charge.
+            # Reveal, reload after a conflict, then hide: the re-rendered form keeps no full number either.
+            phone_row.click()
+            page.locator('#digital-reveal').click()
+            expect(number).to_have_text(FULL)
+            form.locator('[name=carrier]').fill('联通')
+            current = client.get(f'/api/digital/holdings/{phone_id}').json
+            response = client.put(f'/api/digital/holdings/{phone_id}', headers=H, json=dict(
+                operation_id=uid(), version=current['version'], reason='另一处修改', changes={'notes': '别处改的号码备注'}))
+            assert response.status_code == 200, response.json
+            form.locator('#digital-save').click()
+            expect(page.locator('#digital-conflict')).to_be_visible()
+            page.locator('#digital-rebase').click()
+            expect(page.locator('#digital-conflict')).to_be_hidden()  # the reload has re-rendered the form
+            expect(form.locator('[name=carrier]')).to_have_value('联通')
+            expect(number_input).to_have_value(FULL)
+            expect(page.locator('#digital-edit-status')).to_have_text('改了 1 项，未保存')
+            page.locator('#digital-reveal').click()
+            expect(number).to_have_text('••••••••••0001')
+            assert not full_number_in_dom(page)
+            form.locator('#digital-save').click()
+            expect(page.locator('#digital-edit-status')).to_have_text('没有改动')
+            stored = client.get(f'/api/digital/holdings/{phone_id}').json
+            assert (stored['phone']['carrier'], stored['notes']) == ('联通', '别处改的号码备注'), stored
+
+            # Record a charge; the date field fits in the sheet at 390px.
             page.locator('#digital-charge-open').click()
             expect(page.locator('#digital-charge-amount')).to_have_value('59.00')
+            assert dialog.evaluate('d => d.scrollWidth <= d.clientWidth'), dialog.evaluate('d => [d.scrollWidth, d.clientWidth]')
+            no_horizontal_scroll(page)
             page.locator('#digital-charge-form button[type=submit]').click()
             charges = dialog.locator('.digital-charges')
             expect(charges).to_contain_text('扣费记录（1）')
@@ -194,8 +254,28 @@ with tempfile.TemporaryDirectory() as temp:
             expect(charges).to_contain_text('¥59.00')
             page.locator('#digital-detail-close').click()
 
-            # Tick off one rebound account on the reclaimed number.
+            # A reveal answer that arrives after switching to another holding is dropped.
+            held = []
+            late = lambda url: url.endswith(f'/api/digital/holdings/{phone_id}?reveal=1')
+            page.route(late, lambda route: held.append(route))
+            phone_row.click()
+            page.locator('#digital-reveal').click()
+            for _ in range(50):
+                if held:
+                    break
+                page.wait_for_timeout(100)
+            assert held, 'reveal request was not intercepted'
+            page.locator('#digital-detail-close').click()
             risks.locator('[data-digital="%s"]' % ids['已回收号码']).click()
+            expect(page.locator('#digital-detail-title')).to_have_text('已回收号码')
+            with page.expect_response(lambda response: late(response.url)):
+                held[0].continue_()
+            page.wait_for_timeout(300)
+            expect(number).to_have_text('••••••••••0005')
+            assert not full_number_in_dom(page)
+            page.unroute(late)
+
+            # Tick off rebound accounts on the reclaimed number; once all are done the reminder ends.
             expect(page.locator('.digital-rebind')).to_contain_text('支付宝')
             assert not small_targets(page, '#digital-dialog'), small_targets(page, '#digital-dialog')
             page.locator('.digital-check', has_text='支付宝').click()
@@ -203,8 +283,15 @@ with tempfile.TemporaryDirectory() as temp:
             expect(page.locator('.digital-rebind')).not_to_contain_text('支付宝')
             stored = client.get(f"/api/digital/holdings/{ids['已回收号码']}").json
             assert stored['phone']['bound_accounts'] == ['示例银行 App', '示例游戏账号'], stored['phone']
-            page.locator('#digital-detail-close').click()
             expect(risks).to_contain_text('待换绑：示例银行 App、示例游戏账号')
+            page.locator('.digital-check', has_text='示例银行 App').click()
+            page.locator('.digital-check', has_text='示例游戏账号').click()
+            page.locator('#digital-rebind-save').click()
+            expect(page.locator('.digital-rebind')).to_contain_text('都已换绑')
+            assert client.get(f"/api/digital/holdings/{ids['已回收号码']}").json['phone']['bound_accounts'] == []
+            page.locator('#digital-detail-close').click()
+            expect(risks.locator('[data-risk=phone_rebind]')).to_have_count(0)
+            expect(risks).not_to_contain_text('已回收号码')
 
             # A version conflict keeps the typed change; reloading the latest version then saves it.
             design = ids['示例设计工具团队版']
@@ -218,6 +305,7 @@ with tempfile.TemporaryDirectory() as temp:
             expect(page.locator('#digital-conflict')).to_be_visible()
             expect(form.locator('[name=channel]')).to_have_value('卡尾号 1111')
             page.locator('#digital-rebase').click()
+            expect(page.locator('#digital-conflict')).to_be_hidden()  # the reload has re-rendered the form
             # Only the typed change is carried over; the other writer's note is not reverted.
             expect(form.locator('[name=notes]')).to_have_value('别处改的备注')
             expect(form.locator('[name=channel]')).to_have_value('卡尾号 1111')
@@ -227,6 +315,34 @@ with tempfile.TemporaryDirectory() as temp:
             stored = client.get(f'/api/digital/holdings/{design}').json
             assert (stored['channel'], stored['notes']) == ('卡尾号 1111', '别处改的备注'), stored
             page.locator('#digital-detail-close').click()
+
+            # After a conflict, a kind changed to phone keeps its phone-only status.
+            server_id = ids['示例云服务器']
+            groups.locator('[data-digital="%s"]' % server_id).click()
+            form.locator('[name=kind]').select_option('phone')
+            form.locator('[name=number]').fill('+86 100 0000 0003')
+            form.locator('[name=status]').select_option('reclaimed')
+            current = client.get(f'/api/digital/holdings/{server_id}').json
+            response = client.put(f'/api/digital/holdings/{server_id}', headers=H, json=dict(
+                operation_id=uid(), version=current['version'], reason='另一处修改', changes={'notes': '别处改的服务器备注'}))
+            assert response.status_code == 200, response.json
+            form.locator('#digital-save').click()
+            expect(page.locator('#digital-conflict')).to_be_visible()
+            page.locator('#digital-rebase').click()
+            expect(page.locator('#digital-conflict')).to_be_hidden()  # the reload has re-rendered the form
+            expect(form.locator('[name=kind]')).to_have_value('phone')
+            expect(form.locator('[name=status]')).to_have_value('reclaimed')
+            expect(form.locator('[name=number]')).to_have_value('+86 100 0000 0003')
+            expect(form.locator('[name=notes]')).to_have_value('别处改的服务器备注')
+            form.locator('#digital-save').click()
+            expect(page.locator('#digital-edit-status')).to_have_text('没有改动')
+            stored = client.get(f'/api/digital/holdings/{server_id}').json
+            assert (stored['kind'], stored['status'], stored['notes'], stored['phone']['number_tail']) == (
+                'phone', 'reclaimed', '别处改的服务器备注', '0003'), stored
+            page.locator('#digital-detail-close').click()
+            # Reclaimed with no bound accounts: no rebinding reminder.
+            expect(risks.locator('[data-risk=charge_failed]')).to_have_count(0)
+            expect(risks.locator('[data-risk=phone_rebind]')).to_have_count(0)
 
             # Quick create needs only name, amount, currency, cycle and next charge date.
             page.locator('#digital-new').click()
