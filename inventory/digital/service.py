@@ -3,7 +3,7 @@
 Command results and receipts carry masked phone numbers; only an explicit web
 read of a list or detail reveals them.
 """
-from datetime import date
+from datetime import date, timedelta
 import uuid
 
 from inventory.commands import Command
@@ -13,7 +13,8 @@ from inventory._operations_impl import Result, _expect_version, _reason
 from . import store
 from .inbox import plan
 from .reports import get_holding, list_holdings, risks, similar, summary, today, upcoming, view
-from .rules import FIELDS, currency, day, invalid, load_config, money, positive_int, record, text
+from .rules import (FIELDS, anchor_tolerance, currency, day, invalid, load_config, money, positive_int, record,
+                    text)
 
 __all__ = ['CreateHolding', 'UpdateHolding', 'ChangeStatus', 'RecordCharge', 'ImportInbox',
            'list_holdings', 'get_holding', 'summary', 'upcoming', 'risks', 'similar', 'preview_import',
@@ -39,14 +40,16 @@ def _fields(holding):
 def _after_charges(ctx, holding, added, reason):
     """Record charges on a holding; a newer charge date becomes the last charge.
 
-    A stored next charge date on or before that charge is cleared, so the next
-    date is inferred from the cycle anchor again.
+    A stored next charge date on or before that charge, or within the anchor
+    tolerance after it (paid a few days early), is cleared, so the next date is
+    inferred from the cycle anchor again.
     """
     fields = _fields(holding)
     latest = max(charge['charged_on'] for charge in added)
     if latest > (fields['last_charged_on'] or ''):
         fields['last_charged_on'] = latest
-        if fields['next_charge_on'] and fields['next_charge_on'] <= latest:
+        paid = (date.fromisoformat(latest) + timedelta(days=anchor_tolerance())).isoformat()
+        if fields['next_charge_on'] and fields['next_charge_on'] <= paid:
             fields['next_charge_on'] = None
         store.update(ctx, holding, fields, charges=[charge['charged_on'] for charge in added])
     after = store.load(ctx.conn, holding['id'])

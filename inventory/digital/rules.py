@@ -4,8 +4,9 @@ One validator serves HTTP, MCP reads and inbox import. Choices accept the code o
 its Chinese label and always store the code. Amounts stay in their own currency.
 """
 import calendar
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
+import functools
 import json
 from pathlib import Path
 import re
@@ -252,34 +253,63 @@ def cycle_months(holding):
     return CYCLE_MONTHS.get(holding['cycle'])
 
 
+def _month_end(day):
+    return day.day == calendar.monthrange(day.year, day.month)[1]
+
+
 def _month_gap(start, end):
     return (end.year - start.year) * 12 + end.month - start.month
 
 
-def on_cycle(anchor, day, months):
-    """Whether day is anchor plus whole cycles, counting month-end truncation (1-31 → 2-28)."""
-    gap = _month_gap(anchor, day)
-    return gap % months == 0 and add_months(anchor, gap) == day
+@functools.cache
+def _committed_tolerance(path):
+    value = json.loads(path.read_text(encoding='utf-8')).get('anchor_tolerance_days')
+    return positive_int(value, 'anchor_tolerance_days', minimum=0, maximum=7)
+
+
+def anchor_tolerance():
+    """Days a charge may land before or after its cycle date and still be that cycle's charge.
+
+    Only the committed config sets it: stored anchors depend on it, so every
+    write and read uses the same value.
+    """
+    return _committed_tolerance(CONFIG_PATH)
+
+
+def cycle_step(anchor, day, months, tolerance):
+    """k when day is within tolerance days of anchor + k cycles (month ends truncated), else None."""
+    base = _month_gap(anchor, day) // months
+    distance, step = min((abs((add_months(anchor, k * months) - day).days), k) for k in (base - 1, base, base + 1))
+    return step if distance <= tolerance else None
 
 
 def cycle_anchor(holding, previous=None, charges=()):
     """The stored date that fixes the billing day; every expected date is anchor + k cycles.
 
-    The first saved date or charge becomes the anchor. A later saved date or
-    charge that lies on the anchor's cycle keeps it, so 1-31 → 2-28 → 3-31 does
-    not drift; one that does not means the billing day changed and replaces it.
-    Charges backfilled before the anchor leave it alone.
+    Without an anchor, the earliest saved date or charge becomes it. Then only the
+    latest date decides: the later saved date (last or next charge) or a newer
+    charge. Within the tolerance of anchor + k cycles keeps the anchor, so an
+    off-cycle charge earlier in a batch or a charge a few days late does not move
+    it; further off means the billing day changed and the latest date replaces it.
+    One exception: a month-end anchor may have been clipped by a short month
+    (2-28 for the 31st), so a later month end with a larger day replaces it.
+    Charges backfilled before the anchor are ignored.
     """
+    saved = [day for day in (holding['last_charged_on'], holding['next_charge_on']) if day]
+    if previous:
+        dates = saved + [day for day in charges if day >= previous]
+        anchor = date.fromisoformat(previous)
+    else:
+        dates = saved + list(charges)
+        anchor = date.fromisoformat(min(dates)) if dates else None
+    if not dates:
+        return previous
+    latest = date.fromisoformat(max(dates))
     months = cycle_months(holding)
-    anchor = date.fromisoformat(previous) if previous else None
-    saved = [(day, False) for day in (holding['last_charged_on'], holding['next_charge_on']) if day]
-    for day, backfill in sorted([(day, True) for day in charges] + saved):
-        day = date.fromisoformat(day)
-        if anchor is not None and backfill and day < anchor:
-            continue
-        if anchor is None or months is None or not on_cycle(anchor, day, months):
-            anchor = day
-    return anchor.isoformat() if anchor else None
+    clipped = _month_end(anchor) and _month_end(latest) and latest.day > anchor.day
+    if months is None or clipped or cycle_step(anchor, latest, months, anchor_tolerance()) is None:
+        anchor = latest
+    return anchor.isoformat()
 
 
 def _anchor(holding):
@@ -291,8 +321,9 @@ def next_charge(holding, today):
     """(date or None, inferred). Only active holdings with a fixed cycle are inferred.
 
     A stored date today or later wins. Otherwise the first anchor + k cycles that
-    is not before today and after the last charge, computed from the anchor
-    every time so month ends do not drift.
+    is not before today and not already paid by the last charge, computed from the
+    anchor every time so month ends do not drift. A charge up to the tolerance
+    early pays the cycle date just after it.
     """
     stored = date.fromisoformat(holding['next_charge_on']) if holding['next_charge_on'] else None
     months = cycle_months(holding)
@@ -301,15 +332,20 @@ def next_charge(holding, today):
     anchor = _anchor(holding)
     if anchor is None:
         return None, False
-    last = holding['last_charged_on'] and date.fromisoformat(holding['last_charged_on'])
+    last = holding['last_charged_on']
+    paid = last and date.fromisoformat(last) + timedelta(days=anchor_tolerance())
     step = _month_gap(anchor, today) // months - 1
-    while (due := add_months(anchor, step * months)) < today or (last and due <= last):
+    while (due := add_months(anchor, step * months)) < today or (paid and due <= paid):
         step += 1
     return due, True
 
 
 def charges_between(holding, start, end):
-    """Every expected charge date in [start, end], with whether each one is inferred."""
+    """Every expected charge date in [start, end], with whether each one is inferred.
+
+    A saved date within the tolerance of a cycle date stands for that cycle; the
+    dates after it still come from the anchor.
+    """
     first, inferred = next_charge(holding, start)
     if first is None or first < start or first > end:
         return []
@@ -318,8 +354,8 @@ def charges_between(holding, start, end):
     if holding['status'] != 'active' or months is None:
         return found
     anchor = _anchor(holding)
-    base = anchor if anchor and on_cycle(anchor, first, months) else first
-    step = _month_gap(base, first) // months + 1
+    step = cycle_step(anchor, first, months, anchor_tolerance()) if anchor else None
+    base, step = (first, 1) if step is None else (anchor, step + 1)
     while (following := add_months(base, step * months)) <= end:
         found.append((following, True))
         step += 1
@@ -346,6 +382,8 @@ def load_config(data_dir=None):
         local = json.loads(override.read_text(encoding='utf-8'))
         if not isinstance(local, dict):
             raise DomainError('invalid', 'digital-config.json 需要 JSON 对象')
+        if 'anchor_tolerance_days' in local:
+            raise DomainError('invalid', 'anchor_tolerance_days 决定存下的锚定日，只能在 inventory/digital/config.json 修改')
         rates = {**config['rates'], **(local.get('rates') or {})}
         config = {**config, **local, 'rates': rates}
     try:
