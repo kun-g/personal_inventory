@@ -41,7 +41,7 @@
 
 `images` 也接受 `{path: "...", photo_id: "...", boxes: [...]}`；同图各项必须使用相同 ID。旧原型的路径字符串数组、`timestamps_seconds`、`possible_existing` 名称列表及 `already_updated` 状态都可读取；不再根据物品名称猜图片。旧库存对比图请放入 `inventory[].images`。已有照片的路径字符串可与顶层 `photos` 自动对上；无显式 ID 时按本机规范路径生成不含明文路径的散列 ID。可选 `comparison_notes` 为说明文本数组。响应仅发布白名单字段，`video`、原图片路径等本机字段不发布。
 
-候选可以带可选 `parent_review_id`，值必须是本 seed 里另一个候选的 `review_id`。公开 seed 会原样带上这个字段，页面在列表和展开说明里显示「从该编号拆出」。手动补充项的来源仍只写在 answers 的 `parent_review_id`，启动不把补充项迁进 seed，也不改 answers。空值和缺省都不是来源。来源缺失、不是字符串或指向自己时拒绝启动，原文件不写。
+候选可以带可选 `parent_review_id`，合法值是本 seed 里另一个候选的 `review_id`。公开 seed 会带上合法字段，页面在列表和展开说明里显示「从该编号拆出」。空值、null 和缺省都不是来源，不显示这句。不是字符串、不在本 seed 或指向自己时不阻止启动，公开结果里也不显示来源；stderr 只打一行警告，内容是候选编号和原因，不打印来源原值。手动补充项的来源仍只写在 answers 的 `parent_review_id`，启动不把补充项迁进 seed，也不改 answers 或 processing。
 
 某一张照片文件不存在、格式不受支持或不在媒体白名单时，公开结果里该张 `url` 为 null，并带 `unavailable` 说明。同一候选的其他可用照片仍照常发布。页面按张显示失效占位和说明，不因为还有可用照片就把失效的那张省掉。
 

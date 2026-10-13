@@ -268,16 +268,35 @@ def test_partial_unavailable_photos_and_split_source_do_not_rewrite_files(tmp_pa
     assert {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()} == before
 
 
-@pytest.mark.parametrize('parent', ['no-such', 'A01'])
-def test_invalid_split_source_is_refused_without_rewriting_seed(tmp_path, parent):
-    seed = make_review(tmp_path)
+@pytest.mark.parametrize('parent,reason,hidden', [
+    ({'path': '/secret/photo.png'}, '不是字符串', '/secret/photo.png'),
+    ('', None, None),
+    (None, None, None),
+    ('no-such', '不在这份 seed 中', 'no-such'),
+    ('A01', '不能指向自己', None),
+])
+def test_invalid_split_source_still_starts_without_rewriting_annotations(tmp_path, parent, reason, hidden, capsys):
+    directory = tmp_path / 'review'
+    seed = make_review(directory)
     seed['candidates'][0]['parent_review_id'] = parent
-    write_json(tmp_path / 'seed.json', seed)
-    before = (tmp_path / 'seed.json').read_bytes()
-    with pytest.raises(ValueError, match='拆分来源'):
-        ReviewStore(tmp_path)
-    assert (tmp_path / 'seed.json').read_bytes() == before
-    assert not (tmp_path / 'answers.json').exists()
+    write_json(directory / 'seed.json', seed)
+    answers = {'schema_version': 2, 'review_id': seed['review_id'], 'revision': 3,
+               'answers': {'A02': annotation()}, 'manual': []}
+    write_json(directory / 'answers.json', answers)
+    processing = directory / 'processing.json'
+    processing.write_bytes(b'{"keep":"processing-bytes"}\n')
+    before = (directory / 'answers.json').read_bytes(), processing.read_bytes(), (directory / 'seed.json').read_bytes()
+    store = ReviewStore(directory)
+    assert 'parent_review_id' not in store.by_id['A01']
+    assert store.by_id['A02']['review_id'] == 'A02'
+    err = capsys.readouterr().err
+    if reason:
+        assert f'警告：A01 的拆分来源{reason}' in err
+    else:
+        assert '警告' not in err
+    if hidden:
+        assert hidden not in err
+    assert ((directory / 'answers.json').read_bytes(), processing.read_bytes(), (directory / 'seed.json').read_bytes()) == before
 
 
 def test_seed_removal_cannot_silently_erase_existing_answer(review):

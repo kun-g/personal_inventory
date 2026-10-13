@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -230,12 +231,22 @@ class ReviewStore:
         for index, item in enumerate(source_rows, 1):
             row = pick(item, ('review_id', 'name', 'model', 'category', 'region', 'next_check', 'inventory_state',
                               'target_item_id', 'possible_existing', 'location_id', 'quantity', 'precision', 'unit', 'notes'))
-            parent = item.get('parent_review_id') or ''
-            if parent:
-                review_id = item.get('review_id', '')
-                if type(parent) is not str or parent not in candidate_ids or parent == review_id:
-                    raise ValueError(f'{review_id} 的拆分来源不在这份 seed 中：{parent}')
-                row['parent_review_id'] = parent
+            parent = item.get('parent_review_id', None)
+            review_id = item.get('review_id', '')
+            if parent not in (None, ''):
+                if type(parent) is not str:
+                    reason = '拆分来源不是字符串'
+                elif parent == review_id:
+                    reason = '拆分来源不能指向自己'
+                elif parent not in candidate_ids:
+                    reason = '拆分来源不在这份 seed 中'
+                else:
+                    reason = ''
+                if reason:
+                    # Candidate id and reason only; the raw value can be a path or a large object.
+                    print(f'警告：{review_id} 的{reason}', file=sys.stderr)
+                else:
+                    row['parent_review_id'] = parent
             row['number'] = str(item.get('number') or index)
             row['images'] = self.public_images(item)
             candidates.append(row)
