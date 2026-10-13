@@ -59,6 +59,14 @@ def test_private_data_and_csrf(app, client):
     assert 'HttpOnly' in client.post('/api/login',json={'password':'test-password'},headers=H).headers['Set-Cookie']
 
 
+def test_test_apps_use_cheap_password_hash(app):
+    # tests/conftest.py swaps in one PBKDF2 round; login still checks the password.
+    assert app.config['PASSWORD_HASH'].startswith('pbkdf2:sha256:1$')
+    anonymous = app.test_client()
+    assert anonymous.post('/api/login', json={'password': 'wrong'}, headers=H).status_code == 401
+    assert anonymous.post('/api/login', json={'password': 'test-password'}, headers=H).status_code == 200
+
+
 def test_categories_read_only_and_free_text_preserved(app, client, location):
     from categories import category_table
     assert app.test_client().get('/api/categories').status_code == 401
