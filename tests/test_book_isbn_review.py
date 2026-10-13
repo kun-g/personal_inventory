@@ -42,8 +42,9 @@ def set_facts(client, item, parameters):
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize('actor', ['web', 'mcp'])
-def test_same_confirmed_facts_survive_lookup_acceptance(app, client, location, monkeypatch, actor):
+def test_same_confirmed_facts_survive_lookup_acceptance(app, client, location, monkeypatch):
+    # Equal values continue before the actor check, so a missing skip would refuse mcp too.
+    actor = 'mcp'
     item = book(client, location)
     old = {'isbn': fact('ISBN 978-7-111-63615-1', 'user', 'confirmed'),
            'author': fact('张在旺', 'user', 'confirmed')}
@@ -185,15 +186,15 @@ def mock_http(monkeypatch, handler):
         transport=httpx.MockTransport(handler), trust_env=False, follow_redirects=False))
 
 
-@pytest.mark.parametrize('google_succeeds', [True, False])
-def test_deep_json_is_invalid_response_then_continues(app, client, location, monkeypatch, google_succeeds):
+def test_deep_json_is_invalid_response_then_continues(app, client, location, monkeypatch):
+    # Falling through to the photo after a failed provider is the deadline test's.
     monkeypatch.setenv('INVENTORY_GOOGLE_BOOKS_API_KEY', 'mock-only')
     calls = []
     def handler(request):
         calls.append(request.url.host)
         if request.url.host == 'openlibrary.org':
             return httpx.Response(200, content=b'{"nested":' + b'[' * 2000 + b'0' + b']' * 2000 + b'}')
-        return httpx.Response(200, json=gb_data() if google_succeeds else {})
+        return httpx.Response(200, json=gb_data())
     mock_http(monkeypatch, handler)
     original_loads = json.loads
     def bounded_parser(raw, *args, **kwargs):
@@ -207,10 +208,7 @@ def test_deep_json_is_invalid_response_then_continues(app, client, location, mon
     found = lookup(client, item).json
     assert calls == ['openlibrary.org', 'www.googleapis.com']
     assert found['attempts'][0]['status'] == 'invalid_response'
-    if google_succeeds:
-        assert found['status'] == 'ready'
-    else:
-        assert_no_apply(client, item, found)
+    assert found['status'] == 'ready'
 
 
 def test_request_total_deadline_closes_trickling_response_and_falls_back(app, client, location, monkeypatch):
