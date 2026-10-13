@@ -13,11 +13,11 @@ from test_attributes import board, document, fact
 
 MCP = {**H, 'X-Inventory-Actor': 'mcp'}
 MCP_VARIANTS = ['MCP', ' mcp', ' \tMcP\t ']
+# Header and alias are the two ways to become mcp. Every alias spelling pins the
+# same actor and header spellings normalize (first test), so one of each suffices.
 ENTRYPOINTS = [
     ('/api', MCP),
     ('/api/agent', H),
-    ('/api/agent', {**H, 'X-Inventory-Actor': 'web'}),
-    ('/api/agent', MCP),
 ]
 
 
@@ -33,8 +33,7 @@ def test_actor_is_header_or_forwarding_context_not_path(app):
                 assert actor() == expected
 
 
-@pytest.mark.parametrize('prefix,headers', ENTRYPOINTS + [
-    ('/api', {**H, 'X-Inventory-Actor': value}) for value in MCP_VARIANTS])
+@pytest.mark.parametrize('prefix,headers', ENTRYPOINTS)
 @pytest.mark.parametrize('source,confidence', [('user', 'confirmed'), ('datasheet', 'confirmed')])
 def test_mcp_confirmation_rules_cover_all_entrypoints(client, location, prefix, headers, source, confidence):
     item = board(client, location)
@@ -45,6 +44,8 @@ def test_mcp_confirmation_rules_cover_all_entrypoints(client, location, prefix, 
     assert '不能把属性标成用户已确认' in result.json['error']
     assert client.get('/api/operations/' + data['operation_id']).status_code == 404
     # The unmodified browser marker keeps browser rules and does not become MCP.
+    # ADR-0002: the actor is an audit label, not an authorization boundary; a raw
+    # authenticated HTTP caller can omit or change it and get browser rules.
     result = client.put(f'/api/items/{item["id"]}/attributes', json=data, headers=H)
     assert result.status_code == 200
     assert client.get(f'/api/items/{item["id"]}/attributes').json['history'][0]['reason'] == '核对参数'
@@ -57,9 +58,9 @@ def test_mcp_confirmation_rules_cover_all_entrypoints(client, location, prefix, 
     assert client.put(f'{prefix}/items/{item["id"]}/attributes', json=changed, headers=headers).status_code == 400
 
 
-@pytest.mark.parametrize('value', MCP_VARIANTS)
-def test_normalized_actor_keeps_mcp_command_history_and_receipt(client, location, value):
-    headers = {**H, 'X-Inventory-Actor': value}
+def test_normalized_actor_keeps_mcp_command_history_and_receipt(client, location):
+    # Normalization is checked per spelling above; history and receipts follow the actor.
+    headers = {**H, 'X-Inventory-Actor': MCP_VARIANTS[-1]}
     data = payload(client, location)
     assert client.post('/api/items', json=data, headers=headers).status_code == 400
     data['reason'] = '核对新建'
@@ -119,8 +120,7 @@ def test_mcp_receipts_survive_switching_between_alias_and_canonical(app, client,
     assert client.get(f'/api/items/{candidate_id}/history').json[0]['actor'] == 'mcp'
 
 
-@pytest.mark.parametrize('http_mode', [False, True])
-def test_mcp_client_pins_actor_for_every_request_and_cannot_override_it(app, client, location, http_mode):
+def test_mcp_client_pins_actor_for_every_request_and_cannot_override_it(app, client, location):
     (app.config['DATA_DIR'] / 'access-code.txt').write_text('test-password')
     item = board(client, location)
     requests = []
@@ -133,8 +133,8 @@ def test_mcp_client_pins_actor_for_every_request_and_cannot_override_it(app, cli
         assert request.headers['X-Inventory-Actor'] == 'mcp'
         return backend.handle_request(request)
 
-    inventory = InventoryClient('http://inventory.test', app.config['DATA_DIR'],
-                                httpx.MockTransport(handle), http_mode=http_mode)
+    # http_mode only changes photo sources, listeners and tool descriptions.
+    inventory = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handle))
     try:
         result = inventory.request('PUT', f'/api/items/{item["id"]}/attributes', headers={
             'x-inventory-actor': 'web'}, json={'operation_id': uid(), 'version': 0, 'reason': '核对参数',
@@ -155,18 +155,6 @@ def test_mcp_client_pins_actor_for_every_request_and_cannot_override_it(app, cli
         inventory.close()
 
 
-def test_http_actor_is_an_audit_label_not_an_authorization_boundary(client, location):
-    """Document the existing shared-session limitation, as required by ADR-0002."""
-    item = board(client, location)
-    data = {'operation_id': uid(), 'version': 0, 'reason': '用户核对',
-            'document': document(parameters={'logic_level': fact('3.3V', 'user', 'confirmed', '')})}
-    path = f'/api/items/{item["id"]}/attributes'
-    assert client.put(path, json=data, headers=MCP).status_code == 400
-    # A raw authenticated HTTP caller can omit/change its self-declared actor.
-    # On main the equivalent bypass was choosing this path instead of /agent/.
-    assert client.put(path, json=data, headers={**H, 'X-Inventory-Actor': 'web'}).status_code == 200
-
-
 @pytest.mark.parametrize('prefix,headers', ENTRYPOINTS)
 def test_alias_and_actor_do_not_bypass_session_or_origin(app, prefix, headers):
     anonymous = app.test_client()
@@ -178,8 +166,9 @@ def test_alias_and_actor_do_not_bypass_session_or_origin(app, prefix, headers):
 
 @pytest.mark.parametrize('prefix,headers', ENTRYPOINTS)
 @pytest.mark.parametrize('suffix', ['/items', '/batches', '/batches/{id}/commit', '/items/{id}/recognition'])
-@pytest.mark.parametrize('data,content_type', [('[]', 'application/json'), ('null', 'application/json'),
-                                               ('broken', 'application/json'), ('', 'text/plain')])
+# get_json gives None for null, broken JSON and non-JSON bodies alike; [] is the
+# parsed non-object case.
+@pytest.mark.parametrize('data,content_type', [('[]', 'application/json'), ('broken', 'application/json')])
 def test_mcp_commands_preserve_strict_json_object_errors(client, prefix, headers, suffix, data, content_type):
     response = client.post(prefix + suffix.format(id=uid()), data=data, content_type=content_type, headers=headers)
     assert response.status_code == 400

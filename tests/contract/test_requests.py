@@ -58,8 +58,10 @@ def test_partial_location_edits_do_not_advertise_replacement_defaults():
         validate(schema, value, 'partial location edit')
 
 
-@pytest.mark.parametrize('case,status', [('invalid', 400), ('login', 401), ('origin', 403),
-                                        ('missing', 404), ('duplicate', 409)])
+# Error-request validation depends only on the operation, so the origin case goes;
+# duplicate stays because it is the only test of reusing an id for other content.
+@pytest.mark.parametrize('case,status', [('invalid', 400), ('login', 401), ('missing', 404),
+                                        ('duplicate', 409)])
 def test_contract_hook_validates_structurally_valid_error_requests(client, location, api_contract, case, status):
     api_contract['validate_error_requests'] = True
     data = {'id': uid(), 'name': '另一位置', 'code': 'NEW'}
@@ -73,8 +75,7 @@ def test_contract_hook_validates_structurally_valid_error_requests(client, locat
             data['name'] = ''
         elif case == 'duplicate':
             data['id'] = location
-        headers = {**H, 'Origin': 'https://foreign.example'} if case == 'origin' else H
-        response = client.post('/api/locations', headers=headers, json=data)
+        response = client.post('/api/locations', headers=H, json=data)
     assert response.status_code == status, response.json
 
 

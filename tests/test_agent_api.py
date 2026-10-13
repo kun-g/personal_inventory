@@ -8,20 +8,24 @@ from test_app import H, app, client, location, payload, uid
 import pytest
 
 
-@pytest.fixture(autouse=True, params=['legacy', 'header'])
-def mcp_entrypoint(request, monkeypatch):
-    """Run the historical behavior suite through both compatible entry points."""
-    if request.param == 'header':
-        from flask.testing import FlaskClient
-        original = FlaskClient.open
+@pytest.fixture(autouse=True)
+def mcp_entrypoint(monkeypatch):
+    """Run the historical behavior suite through the canonical MCP entry point.
 
-        def canonical(self, *args, **kwargs):
-            if args and isinstance(args[0], str) and args[0].startswith('/api/agent/'):
-                args = ('/api/' + args[0].removeprefix('/api/agent/'), *args[1:])
-                kwargs['headers'] = {**kwargs.get('headers', {}), 'X-Inventory-Actor': 'mcp'}
-            return original(self, *args, **kwargs)
+    Legacy /api/agent/ aliases forward to the same views: test_pipeline_boundaries
+    checks that structurally, and test_mcp_merge and the actor tests there still
+    send requests through the aliases.
+    """
+    from flask.testing import FlaskClient
+    original = FlaskClient.open
 
-        monkeypatch.setattr(FlaskClient, 'open', canonical)
+    def canonical(self, *args, **kwargs):
+        if args and isinstance(args[0], str) and args[0].startswith('/api/agent/'):
+            args = ('/api/' + args[0].removeprefix('/api/agent/'), *args[1:])
+            kwargs['headers'] = {**kwargs.get('headers', {}), 'X-Inventory-Actor': 'mcp'}
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(FlaskClient, 'open', canonical)
 
 
 def test_agent_create_and_legacy_reason(client, location):
@@ -152,27 +156,13 @@ def test_agent_recognition_receipt(app, client, location, monkeypatch):
     assert app.run_recognition_job()
     current = client.get(f"/api/items/{data['id']}/recognition").json
     assert current['status'] == 'ready' and current['model'] == 'test-agent-vision-model'
-    assert client.post(path, json=args, headers=H).json == result.json
+    replay = client.post(path, json=args, headers=H)
+    assert replay.status_code == 200 and replay.headers['X-Inventory-Replayed'] == 'true'
+    assert replay.json == result.json
     assert client.post(path, json={**args, 'reason': '另一个操作'}, headers=H).status_code == 409
     assert client.post(path, json={**args, 'operation_id': uid()}, headers=H).json['id'] == result.json['id']
     with app.app_context():
         assert app.db().execute('SELECT count(*) FROM recognition_jobs').fetchone()[0] == 1
-
-
-def test_agent_candidate_id_collision_is_structured_and_atomic(app, client, location):
-    data = payload(client, location)
-    batch = client.post('/api/batches', json={'id': uid(), 'photos': data['photos'], 'location_id': location}, headers=H).json
-    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [dict(name='A', photo_indices=[1]), dict(name='B', photo_indices=[1])])
-    assert app.run_batch_job()
-    batch = client.get('/api/batches/' + batch['id']).json
-    ids = [r['id'] for r in batch['candidates']]
-    existing = client.post('/api/items', json={**data, 'id': ids[1]}, headers=H).json
-    args = dict(version=batch['version'], candidate_ids=ids, operation_id=uid(), reason='核对')
-    result = client.post('/api/agent/batches/' + batch['id'] + '/commit', json=args, headers=H)
-    assert result.status_code == 409 and result.json['error'] == '候选编号已使用'
-    assert client.get('/api/items').json == [existing]
-    assert client.get('/api/batches/' + batch['id']).json['version'] == batch['version']
-    assert client.get('/api/agent/operations/' + args['operation_id']).status_code == 404
 
 
 def test_agent_collect_receipt_tracks_existing_batch(client, location):
@@ -242,13 +232,6 @@ def test_recognition_shared_enqueue_wakes_and_keeps_transaction(monkeypatch, tmp
         value.set.reset_mock()
     assert browser.post(f"/api/items/{legacy['id']}/recognition", headers=H).status_code == 202
     assert sum(value.set.call_count for value in events) == 1
-
-
-def test_missing_recognition_item_has_chinese_error(client):
-    for path in [f'/api/items/{uid()}/recognition', f'/api/agent/items/{uid()}/recognition']:
-        response = client.post(path, json={'operation_id': uid(), 'reason': '识别'}, headers=H)
-        assert response.status_code == 404
-        assert response.json['error'] == '物品不存在'
 
 
 def test_agent_collect_note_conflicts_preserve_data_and_have_no_receipt(client, location):

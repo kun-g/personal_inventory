@@ -548,29 +548,18 @@ def test_revert_follows_the_link_and_reimport_does_not_revive_a_revoked_record(a
         operation_id=uid(), version=other_record['version'], history_id=create_history, reason='撤销创建'))
     assert undone.status_code == 200, undone.json
     assert not next(row for row in undone.json['records'] if row['id'] == other_record['id'])['active']
+    assert undone.json['links'][0]['status'] == 'confirmed'
+    # Confirming the same line for another item does not reactivate the revoked record.
+    second = make_item(client, location, name='后来确认', model='XY-100')
+    again = link(client, second, 'jd:100:main')
+    assert again.status_code == 200, again.json
+    assert any(row['line_id'] == 'jd:100:main' and row['active'] for row in again.json['records'])
+    stayed = next(row for row in purchases(client, other)['records'] if row['id'] == other_record['id'])
+    assert not stayed['active']
+    assert purchases(client, other)['links'][0]['status'] == 'confirmed'
     ingest(app, paid())
     revived = next(row for row in purchases(client, other)['records'] if row['id'] == other_record['id'])
     assert not revived['active']
     assert purchases(client, other)['links'][0]['status'] == 'confirmed'
 
 
-def test_confirming_another_item_does_not_reactivate_a_revoked_record(app, client, location):
-    ingest(app, paid())
-    first = make_item(client, location, name='已撤销', model='XY-100')
-    confirmed = link(client, first, 'jd:100:main')
-    record = next(row for row in confirmed.json['records'] if row['line_id'] == 'jd:100:main')
-    create_history = next(row['id'] for row in confirmed.json['history']
-                          if row['entity_id'] == record['id'] and row['before'] is None)
-    undone = client.post(f"/api/items/{first['id']}/purchases/{record['id']}/revert", headers=H, json=dict(
-        operation_id=uid(), version=record['version'], history_id=create_history, reason='撤销创建'))
-    assert undone.status_code == 200, undone.json
-    assert not next(row for row in undone.json['records'] if row['id'] == record['id'])['active']
-    assert undone.json['links'][0]['status'] == 'confirmed'
-
-    second = make_item(client, location, name='后来确认', model='XY-100')
-    again = link(client, second, 'jd:100:main')
-    assert again.status_code == 200, again.json
-    assert any(row['line_id'] == 'jd:100:main' and row['active'] for row in again.json['records'])
-    stayed = next(row for row in purchases(client, first)['records'] if row['id'] == record['id'])
-    assert not stayed['active']
-    assert purchases(client, first)['links'][0]['status'] == 'confirmed'

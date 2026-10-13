@@ -188,7 +188,7 @@ def test_listener_reuse_is_disabled_on_macos(startup, tmp_path, monkeypatch, pla
 
 
 @pytest.mark.parametrize('host,port', [('0.0.0.0', 8760), ('localhost', 8760),
-                                       ('127.0.0.1', 0), ('::1', 65536),
+                                       ('127.0.0.1', 0), ('127.0.0.1', -1), ('::1', 65536),
                                        ('127.0.0.1', True), ('::1', False)])
 def test_both_server_entrypoints_reject_invalid_listener_before_socket(tmp_path, monkeypatch, host, port):
     open_socket = Mock(side_effect=AssertionError('must validate before opening socket'))

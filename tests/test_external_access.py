@@ -169,7 +169,8 @@ def test_no_auth_external_configuration_refused(monkeypatch, tmp_path, key, valu
     assert not (tmp_path / 'not-created').exists()
 
 
-@pytest.mark.parametrize('public', ['', 'http://localhost:8766', 'http://127.0.0.1:8766',
+# An empty public URL equals an unset one: test_app's no-auth test covers it.
+@pytest.mark.parametrize('public', ['http://localhost:8766', 'http://127.0.0.1:8766',
                                     'http://192.168.1.5:8766', 'http://[::1]:8766'])
 def test_local_no_auth_still_allowed(monkeypatch, app_factory, public):
     monkeypatch.setenv('INVENTORY_NO_AUTH', '1')

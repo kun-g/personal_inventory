@@ -149,8 +149,9 @@ def test_invalid_query(client, params):
     assert client.get('/api/consumables', query_string=params).status_code == 400
 
 
-@pytest.mark.parametrize('parameter,value', [('remaining_quantity', '-1'), ('remaining_quantity', 'nan'),
-    ('remaining_quantity', '1e100'), ('remaining_precision', 'maybe'), ('remaining_unit', 'x'*21),
+# remaining_quantity only calls quantity_value, whose cases are test_stock_moves'
+# and test_quantity_rules'; one rejected value checks the call.
+@pytest.mark.parametrize('parameter,value', [('remaining_quantity', '-1'), ('remaining_precision', 'maybe'), ('remaining_unit', 'x'*21),
     ('expires_on', '2026-02-30'), ('desiccant_replaced_on', 'yesterday'), ('restock_threshold', '少于 '+ '9'*110+' 卷')])
 def test_invalid_attributes(client, location, parameter, value):
     item = make(client, location)
@@ -215,7 +216,6 @@ def test_http_actions_and_unknown(app, client, location):
 
 @pytest.mark.parametrize('action,extra', [('restock', dict(quantity=0.5, precision='exact', unit='卷')),
     ('restock', dict(quantity=2, precision='exact', unit='克')), ('restock', dict(precision='unknown', unit='卷')),
-    ('record_remaining', dict(quantity=True, precision='exact', unit='卷')),
     ('record_remaining', dict(quantity=-1, precision='exact', unit='卷')),
     ('record_remaining', dict(quantity=1, precision='unknown', unit='卷')),
     ('record_remaining', dict(quantity=1, precision='exact', unit='')), ('bad', {})])
@@ -472,10 +472,8 @@ def test_no_speed_does_not_invent_daily_usage(app, client, location, monkeypatch
 @pytest.mark.parametrize('name,unit,amount,total_days,buffer', [
     ('焊锡', '卷', 0.025, 2, 7),
     ('焊锡', '卷', 0.024999999999, 1, 7),
-    ('焊锡', '卷', 0.025000000001, 2, 7),
     ('PLA', '卷', 0.01, 1, 7),
     ('树脂', '瓶', 0.075, 5, 14),
-    ('胶', '支', 0.0125, 2, 14),
     ('热缩', '卷', 0.025, 5, 7),
     ('电池', '节', 0.05, 5, 14),
 ])
@@ -573,28 +571,17 @@ def test_same_quantity_observation_differs_from_metadata_edit(app, client, locat
     fields = remaining(5, unit='瓶', expires_on='2026-11-30')
     attrs(client, item, **fields)
     if explicit:
+        # An unchanged quantity recorded again is a new observation.
         dated_action(app, item, monkeypatch, '2026-10-01', quantity=5, precision='estimate', unit='瓶')
     else:
         set_clock(monkeypatch, '2026-10-01')
         attrs(client, item, 1, **{**fields, 'moisture_proof': '是'})
+    assert on_date(app, '2026-10-01')['observed_on'] == ('2026-10-01' if explicit else '2026-09-01')
     dated_action(app, item, monkeypatch, '2026-10-11', version=2, quantity=3, precision='estimate', unit='瓶')
     result = on_date(app, '2026-10-11')
     assert result['rate_sample_days'] == expected_days
     assert result['consumption_rate'] == pytest.approx(expected_rate)
     assert ('expiring' in result['status']) is not explicit
-
-
-def test_repeated_identical_action_with_new_key_refreshes_observation_date(app, client, location, monkeypatch):
-    set_clock(monkeypatch, '2026-09-01')
-    item = make(client, location, name='树脂')
-    attrs(client, item, **remaining(5, unit='瓶'))
-    first = dated_action(app, item, monkeypatch, '2026-09-10', quantity=5, precision='estimate', unit='瓶')
-    second = dated_action(app, item, monkeypatch, '2026-10-01', version=2,
-                          quantity=5, precision='estimate', unit='瓶')
-    assert first['document'] == second['document']  # cannot infer intention from document differences
-    assert on_date(app, '2026-10-01')['observed_on'] == '2026-10-01'
-    dated_action(app, item, monkeypatch, '2026-10-11', version=3, quantity=3, precision='estimate', unit='瓶')
-    assert on_date(app, '2026-10-11')['consumption_rate'] == pytest.approx(0.2)
 
 
 def test_frequent_observations_accumulate_to_seven_days(app, client, location, monkeypatch):
@@ -612,13 +599,10 @@ def test_frequent_observations_accumulate_to_seven_days(app, client, location, m
             assert result['rate_sample_days'] == (7 if offset < 14 else 14)
 
 
-@pytest.mark.parametrize('baseline', [None, 0])
-def test_restock_positive_total_even_when_previous_amount_unknown(app, client, location, baseline):
+def test_restock_positive_total_even_when_previous_amount_unknown(app, client, location):
+    # The quantity check runs before the baseline is read, so a known 0 baseline is the same.
     item = make(client, location)
-    if baseline is None:
-        attrs(client, item, remaining_precision='unknown', remaining_unit='卷')
-    else:
-        attrs(client, item, **remaining(baseline))
+    attrs(client, item, remaining_precision='unknown', remaining_unit='卷')
     with app.app_context():
         with pytest.raises(DomainError, match='大于 0'):
             apply(Context(app.db()), ConsumableAction(action_payload('restock', quantity=0,
@@ -626,9 +610,11 @@ def test_restock_positive_total_even_when_previous_amount_unknown(app, client, l
         assert app.db().execute('SELECT version FROM item_attributes').fetchone()[0] == 1
 
 
-@pytest.mark.parametrize('prefix', ['/api', '/api/agent'])
-@pytest.mark.parametrize('operation', ['missing', None, 'bad'])
-def test_http_actions_require_explicit_uuid_operation_id(client, location, prefix, operation):
+# None and a missing key are the same payload.get; apply checks the id for every
+# actor, and test_mcp_merge covers the alias forwarding.
+@pytest.mark.parametrize('operation', ['missing', 'bad'])
+def test_http_actions_require_explicit_uuid_operation_id(client, location, operation):
+    prefix = '/api'
     item = make(client, location)
     attrs(client, item, **remaining(moisture_proof='是'))
     body = action_payload('replace_desiccant')

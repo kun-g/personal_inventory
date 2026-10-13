@@ -123,15 +123,15 @@ def test_integrity_conflict_is_structured_and_private(app, client, monkeypatch, 
     assert PRIVATE_PATH not in caplog.text and PRIVATE_SECRET not in caplog.text
 
 
-@pytest.mark.parametrize('testing', [False, True])
+# Handlers run inside handle_user_exception, so TESTING never changes the result;
+# check the production setting. OperationalError takes RuntimeError's handler.
 @pytest.mark.parametrize('error', [
     RuntimeError(PRIVATE_MESSAGE),
-    sqlite3.OperationalError(PRIVATE_MESSAGE),
     InternalServerError(PRIVATE_MESSAGE),
     DomainError('internal', PRIVATE_MESSAGE, details={'secret': PRIVATE_SECRET}),
 ])
-def test_500_is_json_and_does_not_disclose_exception(app, client, monkeypatch, caplog, testing, error):
-    app.config['TESTING'] = testing
+def test_500_is_json_and_does_not_disclose_exception(app, client, monkeypatch, caplog, error):
+    app.config['TESTING'] = False
     def fail():
         raise error
     monkeypatch.setitem(app.view_functions, 'categories', fail)
@@ -142,21 +142,22 @@ def test_500_is_json_and_does_not_disclose_exception(app, client, monkeypatch, c
     assert response.headers['X-Content-Type-Options'] == 'nosniff'
 
 
-@pytest.mark.parametrize('status', sorted(default_exceptions))
-def test_all_framework_exceptions_have_json_envelopes(app, client, monkeypatch, status, api_contract):
+def test_all_framework_exceptions_have_json_envelopes(app, client, monkeypatch, api_contract):
     # Replacing the route exercises the shared error boundary, not categories'
     # possible domain errors. The contract hook still checks every envelope.
+    # One app serves every status: the boundary keeps no per-request state.
     api_contract['injected_errors'] = True
-    def fail():
-        raise default_exceptions[status]()
-    monkeypatch.setitem(app.view_functions, 'categories', fail)
-    response = client.get('/api/categories')
-    assert response.status_code == status
-    assert response.is_json
-    assert set(response.json) == {'error', 'code', 'retry', 'details'}
-    assert response.json['details'] == {}
-    assert response.json['error'] == (
-        '服务暂时出错，请重试' if status >= 500 else default_exceptions[status].description)
+    for status in sorted(default_exceptions):
+        def fail():
+            raise default_exceptions[status]()
+        monkeypatch.setitem(app.view_functions, 'categories', fail)
+        response = client.get('/api/categories')
+        assert response.status_code == status
+        assert response.is_json, status
+        assert set(response.json) == {'error', 'code', 'retry', 'details'}, status
+        assert response.json['details'] == {}, status
+        assert response.json['error'] == (
+            '服务暂时出错，请重试' if status >= 500 else default_exceptions[status].description), status
 
 
 @pytest.mark.parametrize('code,message,details,legacy', [
@@ -232,7 +233,8 @@ def test_mcp_preserves_real_backend_500_without_private_data(app, tmp_path, monk
         client.close()
 
 
-@pytest.mark.parametrize('error_type', [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError])
+# One timeout and one other transport error: there is a single except httpx.HTTPError.
+@pytest.mark.parametrize('error_type', [httpx.ConnectError, httpx.ReadTimeout])
 @pytest.mark.parametrize('authenticated', [False, True])
 def test_mcp_network_failure_has_code_through_protocol(tmp_path, error_type, authenticated):
     def backend(request):

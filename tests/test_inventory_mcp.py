@@ -1,7 +1,7 @@
 """No model or real inventory: HTTP mocks plus real stdio against a temporary Flask server."""
 from inventory.models.fake import FakeVisionModel
 import base64
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 import io
 import json
 import os
@@ -139,8 +139,7 @@ def test_tool_catalog_rules_and_defaults(tmp_path):
     client.close()
 
 
-@pytest.mark.parametrize('http_mode', [False, True])
-def test_location_tools_lost_response_and_undo(tmp_path, http_mode):
+def test_location_tools_lost_response_and_undo(tmp_path):
     app = create_app(tmp_path / 'data', testing=True)
     backend = httpx.WSGITransport(app)
     lost = False
@@ -152,7 +151,8 @@ def test_location_tools_lost_response_and_undo(tmp_path, http_mode):
             response.read()
             raise httpx.ReadTimeout('lost deletion response', request=request)
         return response
-    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler), http_mode=http_mode)
+    # Location tools never touch photos, the only thing http_mode changes.
+    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler))
     async def workflow():
         server = create_server(client)
         async def invoke(tool, **arguments):
@@ -288,8 +288,9 @@ def test_item_repeated_undo_requires_new_key_and_retry_replays(tmp_path):
         client.close()
 
 
-@pytest.mark.parametrize('tool_name', ['create_item', 'collect_photos'])
-@pytest.mark.parametrize('failure', ['http_error', 'connection', 'missing', 'timeout'])
+# http_error, connection and missing land in the same except; timeout also spends the
+# remaining budget. Both tools share write_photos and replay in the receipt test below.
+@pytest.mark.parametrize('tool_name,failure', [('create_item', 'timeout'), ('collect_photos', 'missing')])
 def test_location_warning_failure_preserves_committed_success_and_replay(tmp_path, monkeypatch, tool_name, failure):
     import time
     app = create_app(tmp_path / 'data', testing=True)
@@ -298,10 +299,6 @@ def test_location_warning_failure_preserves_committed_success_and_replay(tmp_pat
     posts = []
     def handler(request):
         if request.method == 'GET' and request.url.path == '/api/locations':
-            if failure == 'http_error':
-                return httpx.Response(503, json=dict(error='临时不可用'))
-            if failure == 'connection':
-                raise httpx.ConnectError('unavailable')
             if failure == 'missing':
                 return httpx.Response(200, json=[])
             time.sleep(0.3)
@@ -446,9 +443,9 @@ async def call(session, tool_name, **arguments):
     return json.loads(next(c.text for c in result.content if c.type == 'text'))
 
 
-@pytest.mark.parametrize('no_auth', [False, True])
-def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
-    monkeypatch.setenv('INVENTORY_NO_AUTH', '1' if no_auth else '0')
+def test_stdio_end_to_end(tmp_path, monkeypatch):
+    # The no-auth login path is test_login_http_only_and_image_upload[True]'s.
+    monkeypatch.setenv('INVENTORY_NO_AUTH', '0')
     app = create_app(tmp_path / 'data', testing=True)
     def respond(paths, prompt, tokens):
         if tokens == 2600:
@@ -565,8 +562,10 @@ def test_stdio_end_to_end(tmp_path, monkeypatch, no_auth):
         thread.join(timeout=5)
 
 
-@pytest.mark.parametrize('tool_name', ['create_item', 'collect_photos'])
-@pytest.mark.parametrize('source_type', ['path', 'url', 'base64'])
+# Each source type has its own fingerprint; both tools share write_photos, so
+# collect_photos keeps one source for its server-side batch deduplication.
+@pytest.mark.parametrize('tool_name,source_type', [
+    ('create_item', 'path'), ('create_item', 'url'), ('create_item', 'base64'), ('collect_photos', 'base64')])
 def test_photo_receipt_precedes_upload_and_remote_download(tmp_path, monkeypatch, tool_name, source_type):
     app = create_app(tmp_path / 'data', testing=True)
     backend = httpx.WSGITransport(app)
@@ -618,8 +617,9 @@ def test_photo_receipt_precedes_upload_and_remote_download(tmp_path, monkeypatch
     anyio.run(run)
 
 
-@pytest.mark.parametrize('tool_name', ['create_item', 'collect_photos'])
-def test_same_path_new_contents_are_a_new_operation(tmp_path, tool_name):
+def test_same_path_new_contents_are_a_new_operation(tmp_path):
+    # prepare_photos and fingerprints are shared; the next test uses the other tool.
+    tool_name = 'create_item'
     app = create_app(tmp_path / 'data', testing=True)
     client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
     loc = str(uuid.uuid4())
@@ -646,8 +646,8 @@ def test_same_path_new_contents_are_a_new_operation(tmp_path, tool_name):
         client.close()
 
 
-@pytest.mark.parametrize('tool_name', ['create_item', 'collect_photos'])
-def test_base64_wrapping_keeps_same_operation(tmp_path, tool_name):
+def test_base64_wrapping_keeps_same_operation(tmp_path):
+    tool_name = 'collect_photos'
     app = create_app(tmp_path / 'data', testing=True)
     client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app))
     loc = str(uuid.uuid4())
@@ -740,21 +740,6 @@ def session_values(exchanges):
     return values
 
 
-@contextmanager
-def serve_inventory(app):
-    recorded = RecordingWSGI(app)
-    server = make_server('127.0.0.1', 0, recorded, threaded=True)
-    assert server.server_port != 8765
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f'http://127.0.0.1:{server.server_port}', recorded
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
 async def tool_result(server, tool, **arguments):
     result = await server.call_tool(tool, arguments)
     assert not getattr(result, 'isError', False), result
@@ -765,8 +750,11 @@ async def tool_result(server, tool, **arguments):
     return json.loads(result[0].text)
 
 
-@pytest.mark.parametrize('secure', [True, False])
-def test_loopback_http_mcp_reads_and_writes(tmp_path, monkeypatch, secure, capsys, caplog):
+def test_loopback_http_mcp_reads_and_writes(tmp_path, monkeypatch, capsys, caplog):
+    # A plain cookie is the default for every other in-process MCP test; the Secure
+    # flag itself is test_external_access' cookie test. Also covers the stdio process
+    # with a Secure cookie: the client code is the same for both transports.
+    secure = True
     isolated_access(monkeypatch, secure)
     app = create_app(tmp_path / 'data', testing=True)
     recorded = RecordingWSGI(app)
@@ -804,7 +792,8 @@ def test_loopback_http_mcp_reads_and_writes(tmp_path, monkeypatch, secure, capsy
         client.close()
 
 
-@pytest.mark.parametrize('base', ['http://127.0.0.1:8899', 'http://localhost:8899', 'http://[::1]:8899'])
+# 127.0.0.1 with a Secure cookie is test_loopback_http_mcp_reads_and_writes[True].
+@pytest.mark.parametrize('base', ['http://localhost:8899', 'http://[::1]:8899'])
 def test_secure_cookie_loopback_hosts_can_read_and_write(tmp_path, monkeypatch, base):
     isolated_access(monkeypatch, True)
     app = create_app(tmp_path / 'data', testing=True)
@@ -921,27 +910,6 @@ def test_secure_cookie_stays_out_of_tool_errors(tmp_path, capsys, caplog):
         assert SECURE_TOKEN not in caplog.text
     finally:
         client.close()
-
-
-def test_stdio_mcp_reads_and_writes_with_secure_cookie(tmp_path, monkeypatch, capsys, caplog):
-    isolated_access(monkeypatch, True)
-    app = create_app(tmp_path / 'data', testing=True)
-    with serve_inventory(app) as (url, recorded):
-        async def workflow():
-            async with mcp_session(url, app.config['DATA_DIR']) as session:
-                assert len(await call(session, 'list_locations')) >= 2
-                created = await call(session, 'create_location', name='进程盒', code='STDIO')
-                assert created['result']['code'] == 'STDIO'
-                assert any(item['id'] == created['result']['id'] for item in await call(session, 'list_locations'))
-
-        anyio.run(workflow)
-        values = session_values(recorded.exchanges)
-        assert values
-        assert all('Secure' in header and 'HttpOnly' in header for exchange in recorded.exchanges
-                   if exchange['path'] == '/api/login' for header in exchange['set_cookies'])
-        captured = capsys.readouterr()
-        for value in values:
-            assert value not in captured.out and value not in captured.err and value not in caplog.text
 
 
 def test_photo_note_indices_use_input_order_before_deduplication():

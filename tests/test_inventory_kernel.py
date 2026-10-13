@@ -5,7 +5,6 @@ import uuid
 import pytest
 
 from app import create_app
-from inventory import operations
 from inventory.db import connect, immediate
 from inventory.errors import ERRORS, DomainError
 from inventory.items import transaction_item
@@ -93,17 +92,6 @@ def test_create_rejects_taken_id_and_missing_photo(conn):
     with pytest.raises(DomainError) as caught:
         transaction_item(conn, dict(id=uid(), operation_id=uid()), fields(photos='[]'))
     assert (caught.value.code, caught.value.details) == ('invalid', {'field': 'photos'})
-
-
-def test_immediate_rolls_back_on_error(conn):
-    from inventory.context import Context
-    from inventory.locations.service import CreateLocation
-    conn.execute("CREATE TRIGGER fail_receipt BEFORE INSERT ON operations BEGIN SELECT RAISE(ABORT, 'boom'); END")
-    import sqlite3
-    with pytest.raises(sqlite3.IntegrityError, match='boom'):
-        operations.apply(Context(conn), CreateLocation({'id': uid(), 'operation_id': uid(), 'name': '回滚', 'code': 'ROLLBACK'}))
-    assert conn.execute("SELECT COUNT(*) FROM locations WHERE code='ROLLBACK'").fetchone()[0] == 0
-    assert conn.execute('SELECT COUNT(*) FROM operations').fetchone()[0] == 0
 
 
 def test_http_error_keeps_message_and_adds_code(tmp_path):

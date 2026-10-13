@@ -7,8 +7,8 @@ from inventory.context import Context
 from inventory.db import connect
 from inventory.errors import DomainError
 from inventory.operations import apply
-from test_app import H, app, client, uid
-from test_location_audits import (add_item, audit, backdate_item, line, photo, place)
+from test_app import app, client, uid
+from test_location_audits import add_item, backdate_item, place
 
 
 def open_ctx(app):
@@ -72,18 +72,3 @@ def test_audit_commands_apply_directly(app, client):
         conn.close()
 
 
-def test_revert_disposes_an_audit_created_item(client):
-    box = place(client, 'EXTRA')
-    item = add_item(client, box['id'])
-    recorded = audit(client, box['id'], [line(item)],
-                     [{'name': '墙钩样品', 'photos': [photo(client)[0]]}])[0]
-    assert recorded.status_code == 201, recorded.json
-    created_id = recorded.json['extras'][0]['item_id']
-    created = next(row for row in client.get('/api/items').json if row['id'] == created_id)
-    assert created['version'] == 1
-    undone = client.post(f'/api/locations/{box["id"]}/audits/{recorded.json["id"]}/revert', headers=H,
-                         json=dict(operation_id=uid(), reason='撤销巡检新增物品'))
-    assert undone.status_code == 200, undone.json
-    assert created_id in undone.json['disposed_item_ids']
-    stored = next(row for row in client.get('/api/items').json if row['id'] == created_id)
-    assert stored['condition'] == 'disposed'

@@ -351,17 +351,12 @@ def test_legacy_failure_rolls_back_column_additions_backfills_and_table_creation
     assert state(next(old_store.parent.glob('backups/*'))) == before
 
 
-@pytest.mark.parametrize('original,replacement', [
-    ('usage_frequency TEXT', 'usage_frequencyTEXT'),
-    ('name TEXT NOT NULL', 'name TEXTNOT NULL'),
-    ("identity TEXT NOT NULL DEFAULT 'pending'", "identity TEXT NOT NULL DEFAULT 'confirmed'"),
-    ('source TEXT UNIQUE', 'source TEXT'),
-    ('location_id TEXT NOT NULL REFERENCES locations(id)', 'location_id TEXT NOT NULL'),
-])
-def test_baseline_rejects_missing_columns_constraints_and_changed_defaults(tmp_path, original, replacement):
+def test_baseline_mismatch_is_rejected_without_writes(tmp_path):
+    # Every mismatch kind is detected in the test below; the rejection
+    # that follows is the same for all of them, so one missing column walks it.
     database = tmp_path / 'inventory.sqlite3'
     with sqlite3.connect(database) as conn:
-        conn.executescript(OLD_SCHEMA.read_text().replace(original, replacement, 1))
+        conn.executescript(OLD_SCHEMA.read_text().replace('usage_frequency TEXT', 'usage_frequencyTEXT', 1))
         conn.execute("INSERT INTO locations(id,code,name,created_at) VALUES('loc','BOX','测试盒','old')")
         conn.execute("""INSERT INTO items(id,name,location_id,precision,unit,created_at,updated_at)
                         VALUES('item','测试物品','loc','unknown','件','old','old')""")
@@ -389,10 +384,11 @@ def test_baseline_rejects_missing_columns_constraints_and_changed_defaults(tmp_p
     ('location_id TEXT NOT NULL REFERENCES locations(id)', 'location_id TEXT NOT NULL'),
     ('ON location_history(location_id,id)', 'ON location_history(id,location_id)'),
 ])
-def test_parsed_metadata_detects_mismatches_independently_of_sql_text(tmp_path, monkeypatch, original, replacement):
+def test_baseline_detects_mismatches_with_and_without_sql_text(tmp_path, monkeypatch, original, replacement):
     from inventory.migrations import schema
     with sqlite3.connect(tmp_path / 'inventory.sqlite3') as conn:
         conn.executescript(OLD_SCHEMA.read_text().replace(original, replacement, 1))
+        assert runner.baseline_problems(conn, runner.migration_files()[0])
         monkeypatch.setattr(schema, '_definition', lambda sql: ())
         assert runner.baseline_problems(conn, runner.migration_files()[0])
 

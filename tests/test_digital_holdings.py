@@ -533,17 +533,6 @@ def test_anchor_tolerance_comes_only_from_the_committed_config(tmp_path, monkeyp
     assert 'anchor_tolerance_days' in rejected.value.message
 
 
-def test_month_end_anchor_survives_recorded_charges_over_http(client):
-    created = create(client, name='示例月末订阅', amount='9.90', cycle='monthly', last_charged_on='2026-01-31')
-    assert created.status_code == 201 and created.json['cycle_anchor_on'] == '2026-01-31'
-    path = f"/api/digital/holdings/{created.json['id']}"
-    charged = client.post(path + '/charges', headers=H, json=dict(operation_id=uid(), charged_on='2026-02-28', amount='9.90'))
-    assert charged.status_code == 201
-    detail = client.get(path, query_string={'as_of': '2026-03-01'}).json
-    assert detail['last_charged_on'] == '2026-02-28' and detail['cycle_anchor_on'] == '2026-01-31'
-    assert detail['next_charge_on'] is None and detail['next_charge_inferred_on'] == '2026-03-31'
-
-
 def test_recorded_charges_keep_the_anchor_when_backfilled_late_or_early_over_http(client):
     """Issue #135 over HTTP: backfilled and slightly late or early charges keep the billing day."""
     def charge(holding, charged_on):
@@ -556,6 +545,7 @@ def test_recorded_charges_keep_the_anchor_when_backfilled_late_or_early_over_htt
         return client.get(f"/api/digital/holdings/{holding['id']}", query_string={'as_of': as_of}).json
 
     month_end = create(client, name='示例月末订阅', amount='9.90', cycle='monthly', last_charged_on='2026-01-31').json
+    assert month_end['cycle_anchor_on'] == '2026-01-31'
     # September first, then the May charges backfilled in between: the anchor stays on the 31st.
     for charged_on in ('2026-09-30', '2026-05-03', '2026-05-15'):
         assert charge(month_end, charged_on)['cycle_anchor_on'] == '2026-01-31'
@@ -669,7 +659,7 @@ def test_cancel_keeps_the_record_and_requires_the_last_day(client, seeded):
     (dict(kind='phone', cycle=None), 'cycle'),  # Quick create sends monthly; the API still needs a cycle.
     (dict(phone=dict(carrier='电信')), 'phone'),
     (dict(kind='phone', phone=dict(number='abc')), 'phone.number'),
-    (dict(kind='phone', phone=dict(number='1000001')), 'phone.number'),
+    (dict(kind='phone', phone=dict(number='+0123456')), 'phone.number'),
     (dict(evidence=[dict(file='mail.eml', body='原文')]), 'evidence'),
     (dict(last_charged_on='2026/10/01'), 'last_charged_on'),
 ])
@@ -679,10 +669,11 @@ def test_invalid_fields_are_rejected_with_the_field(client, fields, field):
     assert response.json['details']['field'] == field
 
 
+# One "+" number (stripped and matched once, whatever the country), a mainland
+# number gaining +86, and a 00 prefix.
 @pytest.mark.parametrize('raw,stored', [
     ('+86 100 0000 0003', '+8610000000003'),
     ('100-0000-0004', '+8610000000004'),
-    ('+852 1000 0001', '+85210000001'),
     ('00852 1000 0002', '+85210000002'),
 ])
 def test_phone_numbers_accept_international_and_placeholder_ranges(client, raw, stored):

@@ -31,12 +31,13 @@ def test_registry_matches_flask_routes_in_both_directions(tmp_path):
     assert_registered_routes(create_app(tmp_path, password='test', testing=True))
 
 
-@pytest.mark.parametrize('path', ['/unregistered', '/api/unregistered', '/static-extra'])
-def test_registry_coverage_rejects_new_routes_even_outside_api(tmp_path, path):
+def test_registry_coverage_rejects_new_routes_even_outside_api(tmp_path):
     app = create_app(tmp_path, password='test', testing=True)
-    app.add_url_rule(path, 'unregistered', lambda: 'unregistered')
-    with pytest.raises(AssertionError, match='missing'):
-        assert_registered_routes(app)
+    for number, path in enumerate(['/unregistered', '/api/unregistered', '/static-extra']):
+        app.add_url_rule(path, f'unregistered{number}', lambda: 'unregistered')
+        with pytest.raises(AssertionError, match='missing') as error:
+            assert_registered_routes(app)
+        assert repr((path, 'GET')) in str(error.value)
 
 
 def test_committed_contract_is_current():
@@ -58,8 +59,7 @@ def test_authenticated_endpoint_serves_exact_committed_bytes(tmp_path, monkeypat
     assert client.head('/api/openapi.json').data == b''
 
 
-@pytest.mark.parametrize('format,media', [('JPEG', 'image/jpeg'), ('PNG', 'image/png'), ('WEBP', 'image/webp')])
-def test_photo_file_contract_covers_auth_media_placeholders_ranges_and_cache(tmp_path, monkeypatch, format, media):
+def test_photo_file_contract_covers_auth_media_placeholders_ranges_and_cache(tmp_path, monkeypatch):
     monkeypatch.delenv('INVENTORY_NO_AUTH', raising=False)
     app = create_app(tmp_path, password='test', testing=True)
     client = app.test_client()
@@ -72,25 +72,32 @@ def test_photo_file_contract_covers_auth_media_placeholders_ranges_and_cache(tmp
     assert client.get('/photos/missing.jpg').status_code == 401
     assert client.post('/api/login', json={'password': 'test'},
                        headers={'X-Inventory-Client': 'web'}).status_code == 200
-    raw = io.BytesIO()
-    Image.new('RGB', (8, 8), 'green').save(raw, format=format)
-    upload = client.post('/api/photos', data={'photo': (io.BytesIO(raw.getvalue()), 'sample.' + format.lower())},
-                         headers={'X-Inventory-Client': 'web'})
-    assert upload.status_code == 200
-    preview = '/photos/' + upload.json['id']
-    placeholder = client.get(preview)
-    assert placeholder.mimetype == 'image/svg+xml' and b'<svg' in placeholder.data
-    original = '/photos/' + upload.json['original']
-    full = client.get(original)
-    assert full.mimetype == media and full.data == raw.getvalue()
+    previews = []
+    # One app for every format: only the media type and the decoder change with it.
+    for format, media in [('JPEG', 'image/jpeg'), ('PNG', 'image/png'), ('WEBP', 'image/webp')]:
+        raw = io.BytesIO()
+        Image.new('RGB', (8, 8), 'green').save(raw, format=format)
+        upload = client.post('/api/photos', data={'photo': (io.BytesIO(raw.getvalue()), 'sample.' + format.lower())},
+                             headers={'X-Inventory-Client': 'web'})
+        assert upload.status_code == 200
+        preview = '/photos/' + upload.json['id']
+        placeholder = client.get(preview)
+        assert placeholder.mimetype == 'image/svg+xml' and b'<svg' in placeholder.data
+        original = '/photos/' + upload.json['original']
+        full = client.get(original)
+        assert full.mimetype == media and full.data == raw.getvalue()
+        previews.append(preview)
     partial = client.get(original, headers={'Range': 'bytes=0-2'})
     assert partial.status_code == 206 and partial.data == raw.getvalue()[:3]
     assert client.get(original, headers={'If-None-Match': full.headers['ETag']}).status_code == 304
     invalid_range = client.get(original, headers={'Range': 'bytes=999999-'})
     assert invalid_range.status_code == 416 and invalid_range.json['code'] == 'range_not_satisfiable'
-    assert app.run_photo_job()
-    ready = client.get(preview)
-    assert ready.mimetype == 'image/jpeg' and ready.data.startswith(b'\xff\xd8\xff')
+    for preview in previews:
+        assert app.run_photo_job()
+    assert not app.run_photo_job()
+    for preview in previews:
+        ready = client.get(preview)
+        assert ready.mimetype == 'image/jpeg' and ready.data.startswith(b'\xff\xd8\xff')
     assert client.get('/photos/missing.jpg').json['code'] == 'not_found'
 
 

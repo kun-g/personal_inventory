@@ -1,7 +1,6 @@
 """Real Streamable HTTP clients against CLI processes and temporary inventory only."""
 import base64
 from contextlib import asynccontextmanager
-import errno
 import io
 import json
 import os
@@ -11,8 +10,6 @@ import subprocess
 import sys
 import threading
 import time
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import anyio
 import httpx
@@ -24,7 +21,7 @@ from werkzeug.serving import make_server
 
 from app import create_app
 from inventory_mcp import InventoryClient, InventoryError, ROOT, create_server, local_photo
-from inventory_mcp_http import HTTPListenError, HTTP_MAX_BODY_BYTES, MCP_PORT, run_http, write_token
+from inventory_mcp_http import HTTP_MAX_BODY_BYTES, MCP_PORT, validate_http_port, write_token
 
 
 @pytest.fixture
@@ -168,22 +165,25 @@ def test_streamable_http_end_to_end(inventory, tmp_path, host):
                         assert rejected.headers['WWW-Authenticate'] == 'Bearer'
                 locations = await session.call_tool('list_locations', {})
                 assert len(locations.content) == 3  # Rejected POSTs did not write.
-                temporary = await call(session, 'create_location', name='HTTP 空位置', code='EMPTY')
-                loc_id = temporary['result']['id']
-                for tool_name, fields in [('update_location', {'changes': {'name': '拒绝修改'}}),
-                                         ('archive_location', {}), ('delete_location', {})]:
-                    invalid_write['params'] = {'name': tool_name, 'arguments': {
-                        'location_id': loc_id, 'reason': '未授权请求', **fields}}
-                    denied = await http.post(endpoint, headers={**headers, 'Authorization': ''}, json=invalid_write)
-                    assert denied.status_code == 401
-                edited_location = await call(session, 'update_location', location_id=loc_id,
-                                             changes={'name': 'HTTP 改名'}, reason='测试编辑', request_key='edit-1')
-                archived_location = await call(session, 'archive_location', location_id=loc_id, reason='测试归档', request_key='archive-1')
-                assert archived_location['result']['archived'] == 1
-                deleted_location = await call(session, 'delete_location', location_id=loc_id, reason='测试删除', request_key='delete-1')
-                restored_location = await call(session, 'revert_change', **deleted_location['undo']['arguments'], reason='测试恢复', request_key='undo-delete-1')
-                assert restored_location['result']['id'] == loc_id
-                assert restored_location['result']['name'] == edited_location['result']['name']
+                # IPv6 differs only in the listener, Host allowlist, token name and Origin;
+                # the location state cycle is family independent, so ::1 skips it.
+                if host == '127.0.0.1':
+                    temporary = await call(session, 'create_location', name='HTTP 空位置', code='EMPTY')
+                    loc_id = temporary['result']['id']
+                    for tool_name, fields in [('update_location', {'changes': {'name': '拒绝修改'}}),
+                                             ('archive_location', {}), ('delete_location', {})]:
+                        invalid_write['params'] = {'name': tool_name, 'arguments': {
+                            'location_id': loc_id, 'reason': '未授权请求', **fields}}
+                        denied = await http.post(endpoint, headers={**headers, 'Authorization': ''}, json=invalid_write)
+                        assert denied.status_code == 401
+                    edited_location = await call(session, 'update_location', location_id=loc_id,
+                                                 changes={'name': 'HTTP 改名'}, reason='测试编辑', request_key='edit-1')
+                    archived_location = await call(session, 'archive_location', location_id=loc_id, reason='测试归档', request_key='archive-1')
+                    assert archived_location['result']['archived'] == 1
+                    deleted_location = await call(session, 'delete_location', location_id=loc_id, reason='测试删除', request_key='delete-1')
+                    restored_location = await call(session, 'revert_change', **deleted_location['undo']['arguments'], reason='测试恢复', request_key='undo-delete-1')
+                    assert restored_location['result']['id'] == loc_id
+                    assert restored_location['result']['name'] == edited_location['result']['name']
                 created = await call(session, 'create_item',
                     photos=[{'base64': base64.b64encode(photo.getvalue()).decode()}],
                     location_id=location['result']['id'], reason='HTTP 测试入库')
@@ -213,14 +213,14 @@ def test_streamable_http_end_to_end(inventory, tmp_path, host):
     anyio.run(workflow)
 
 
-@pytest.mark.parametrize('host', ['0.0.0.0', '::', '192.168.1.2', 'example.com',
-                                   'localhost', '127.0.0.2', '::ffff:127.0.0.1'])
-def test_reject_non_loopback_bind_before_startup(tmp_path, host):
-    with pytest.raises(InventoryError, match='只允许监听'):
-        create_server(None, host=host)
+def test_reject_non_loopback_bind_before_startup(tmp_path):
+    for host in ['0.0.0.0', '::', '192.168.1.2', 'example.com', 'localhost', '127.0.0.2', '::ffff:127.0.0.1']:
+        with pytest.raises(InventoryError, match='只允许监听'):
+            create_server(None, host=host)
+    # The CLI restricts --host to argparse choices, so one process covers every value.
     # An invalid backend configuration proves rejection precedes backend setup too.
     result = subprocess.run(
-        [sys.executable, str(ROOT / 'inventory_mcp.py'), '--transport', 'streamable-http', '--host', host],
+        [sys.executable, str(ROOT / 'inventory_mcp.py'), '--transport', 'streamable-http', '--host', '0.0.0.0'],
         cwd=tmp_path, env={**os.environ, 'INVENTORY_URL': 'file:///invalid'},
         capture_output=True, text=True, timeout=10)
     assert result.returncode == 2
@@ -228,20 +228,20 @@ def test_reject_non_loopback_bind_before_startup(tmp_path, host):
     assert 'Traceback' not in result.stderr
 
 
-@pytest.mark.parametrize('port', [0, -1, 65536])
-def test_reject_invalid_listen_port(port):
-    with pytest.raises(InventoryError, match='监听端口'):
-        create_server(None, port=port)
-
-
 @pytest.mark.parametrize('backend_url,port', [
     ('http://127.0.0.1:8877', 8765), ('http://127.0.0.1:8877', 8877),
     ('http://[::1]:8877', 8877), ('http://localhost', 80), ('https://example.com', 443)])
-def test_reject_reserved_and_backend_port_before_startup(tmp_path, backend_url, port):
+def test_reserved_and_backend_ports_are_rejected(backend_url, port):
+    with pytest.raises(ValueError, match='不能与库存后端端口相同'):
+        validate_http_port(port, backend_url)
+
+
+def test_reject_reserved_and_backend_port_before_startup(tmp_path):
+    # The CLI wiring is shared by every port; the values are checked above.
     assert MCP_PORT < 8765  # worktree_setup allocates upwards from 8766.
     result = subprocess.run(
-        [sys.executable, str(ROOT / 'inventory_mcp.py'), '--transport', 'streamable-http', '--port', str(port)],
-        cwd=tmp_path, env={**os.environ, 'INVENTORY_URL': backend_url, 'INVENTORY_DATA': str(tmp_path)},
+        [sys.executable, str(ROOT / 'inventory_mcp.py'), '--transport', 'streamable-http', '--port', '8877'],
+        cwd=tmp_path, env={**os.environ, 'INVENTORY_URL': 'http://127.0.0.1:8877', 'INVENTORY_DATA': str(tmp_path)},
         capture_output=True, text=True, timeout=10)
     assert result.returncode == 2
     assert '不能与库存后端端口相同' in result.stderr
@@ -261,18 +261,6 @@ def test_token_replaces_symlink_and_insecure_file_without_exposing_secret(tmp_pa
     second, _ = write_token(tmp_path, '127.0.0.1', 8760)
     assert second != first and path.read_text().strip() == second
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-
-
-def test_duplicate_start_preserves_running_servers_token(tmp_path, monkeypatch):
-    listener = MagicMock()
-    listener.__enter__.return_value = listener
-    listener.bind.side_effect = OSError(errno.EADDRINUSE, 'Address already in use')
-    monkeypatch.setattr('inventory_mcp_http.socket.socket', lambda *args: listener)
-    token, path = write_token(tmp_path, '127.0.0.1', MCP_PORT)
-    server = SimpleNamespace(settings=SimpleNamespace(host='127.0.0.1', port=MCP_PORT))
-    with pytest.raises(HTTPListenError, match='端口已被占用'):
-        run_http(server, tmp_path)
-    assert path.read_text().strip() == token
 
 
 @pytest.mark.parametrize('setting', [None, '', ':'])

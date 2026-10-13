@@ -163,11 +163,11 @@ def test_new_database_has_no_project_tables_and_detail_has_no_availability(app, 
     assert not (app.config['DATA_DIR'] / 'backups').exists()
 
 
-@pytest.mark.parametrize('prefix', ['/api', '/api/agent'])
-def test_removed_project_routes_are_not_registered(app, client, prefix):
+def test_removed_project_routes_are_not_registered(app, client):
     project, item = uid(), uid()
-    for path in (f'{prefix}/projects', f'{prefix}/projects/{project}',
-                 f'{prefix}/projects/{project}/stock', f'{prefix}/items/{item}/availability'):
+    for path in ('/api/projects', f'/api/projects/{project}',
+                 f'/api/projects/{project}/stock', f'/api/items/{item}/availability'):
         assert client.get(path).status_code == 404
         assert client.post(path, headers=H, json={}).status_code == 404
+    # Covers the /api/agent aliases too: every registered rule is checked.
     assert not any('projects' in rule.rule or 'availability' in rule.rule for rule in app.url_map.iter_rules())

@@ -111,7 +111,9 @@ def test_equal_field_values_without_undo_do_not_bypass_ancestry(client, location
     assert undo(client, merged).status_code == 409
 
 
-@pytest.mark.parametrize('state,code', [('incoming', 'not_on_hand'), ('disposed', 'not_on_hand'), ('broken', 'invalid_state'), ('untested', 'invalid_state')])
+# incoming and disposed are listed separately in the not-on-hand check; every other
+# state only differs from the target's, so one of them suffices.
+@pytest.mark.parametrize('state,code', [('incoming', 'not_on_hand'), ('disposed', 'not_on_hand'), ('broken', 'invalid_state')])
 def test_add_stock_rejects_nonphysical_or_incompatible_candidate_atomically(app, client, location, state, code):
     item, batch = setup(client, location, attributes=attrs(color='蓝色'))
     batch['candidates'][0]['condition'] = state
@@ -130,9 +132,10 @@ def test_add_stock_rejects_nonphysical_or_incompatible_candidate_atomically(app,
     assert submit(client, batch, {**body, 'quantity_mode': 'same_item'}).status_code == 200
 
 
-@pytest.mark.parametrize('precision', ['exact', 'estimate'])
-@pytest.mark.parametrize('increment', [1e-9, 1e-20, 1e-30])
-def test_unrepresentable_increment_rolls_back_all_writes(app, client, location, precision, increment):
+def test_unrepresentable_increment_rolls_back_all_writes(app, client, location):
+    # Every precision and increment fails in the same exact_result check, whose
+    # arithmetic test_stock_moves covers; this test owns the whole-merge rollback.
+    precision, increment = 'exact', 1e-30
     item, batch = setup(client, location, quantity=100000000, precision=precision, attributes=attrs(color='蓝色'))
     batch['candidates'][0].update(quantity=increment, precision=precision)
     batch = client.put(f"/api/batches/{batch['id']}", headers=H, json=dict(version=batch['version'], candidates=batch['candidates'])).json
@@ -252,8 +255,9 @@ def test_old_snapshot_without_version_does_not_invent_undo_ancestry(app, client,
         assert app.db().execute('SELECT COUNT(*) FROM item_version_restorations').fetchone()[0] == 0
 
 
-@pytest.mark.parametrize('quantity,increment,total', [(1e-30, 1e-30, 2e-30), (5e-324, 5e-324, 1e-323),
-                                                      (0.1, 0.2, 0.3), (100.1, 0.2, 100.3), (0, 0, 0)])
+# The subnormal boundary, a sum that float addition or caller precision would round,
+# and zero. Other tiny values are test_stock_moves' (same quantities.add).
+@pytest.mark.parametrize('quantity,increment,total', [(5e-324, 5e-324, 1e-323), (100.1, 0.2, 100.3), (0, 0, 0)])
 def test_direct_apply_representable_addition_keeps_tiny_quantities(app, client, location, quantity, increment, total):
     from decimal import localcontext
     item, batch = setup(client, location, quantity=quantity)

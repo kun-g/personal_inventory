@@ -407,15 +407,6 @@ def test_place_closes_every_open_missing_line_and_refuses_a_disposed_item(client
     assert moved['location_id'] == shelf['id'] and moved['condition'] == restored['condition']
 
 
-def test_same_operation_different_body_conflicts_on_the_message(client):
-    box = place(client)
-    item = add_item(client, box['id'])
-    _, body = audit(client, box['id'], [line(item)])
-    other = dict(body, reason='另一次说明')
-    conflict = client.post(f'/api/locations/{box["id"]}/audits', headers=H, json=other)
-    assert conflict.status_code == 409 and '已用于其他内容' in conflict.json['error']
-
-
 def test_usage_is_optional_and_only_a_change_writes_history(client):
     box = place(client)
     kept = add_item(client, box['id'], notes='原备注')

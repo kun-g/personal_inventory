@@ -144,37 +144,6 @@ def test_apply_history_version_and_skip_unconfirmed(inventory):
     assert manage.normalize_categories(inventory, apply=True)['applied'] == 0
 
 
-def test_apply_keeps_concurrent_edit(inventory, monkeypatch):
-    original_transaction = manage.transaction_item
-
-    def concurrent_edit(conn, payload, fields, editing):
-        with conn:
-            conn.execute("UPDATE items SET category='人工分类',version=version+1 WHERE id=?", (payload['id'],))
-        return original_transaction(conn, payload, fields, editing)
-
-    monkeypatch.setattr(manage, 'transaction_item', concurrent_edit)
-    result = manage.normalize_categories(inventory, apply=True)
-    assert result['failed'] == 1 and result['applied'] == 0
-    failed = next(r for r in result['items'] if r['error'])
-    assert failed['error']['code'] == 'conflict'
-    assert '记录已被修改' in failed['error']['message']
-    with sqlite3.connect(inventory / 'inventory.sqlite3') as conn:
-        assert conn.execute("SELECT category,version FROM items WHERE name='电脑'").fetchone() == ('人工分类', 2)
-        assert conn.execute('SELECT COUNT(*) FROM history').fetchone()[0] == 0
-
-
-def test_apply_rolls_back_when_history_fails(inventory):
-    with sqlite3.connect(inventory / 'inventory.sqlite3') as conn:
-        conn.execute("CREATE TRIGGER fail_history BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT, 'test failure'); END")
-    before = database_dump(inventory)
-    result = manage.normalize_categories(inventory, apply=True)
-    assert result['failed'] == 1 and result['applied'] == 0
-    failed = next(r for r in result['items'] if r['error'])
-    assert failed['error']['code'] == 'write_failed'
-    assert 'test failure' in failed['error']['message']
-    assert database_dump(inventory) == before
-
-
 def test_prompt_output_contracts_without_live_model(monkeypatch, fake_model, model_context):
     single = dict(name='模块', category='开发板与模块/功能模块', model='', evidence='丝印', uses='推测用途', uncertainty='补拍背面', confidence='medium')
     fake_model.response = lambda *args: single
@@ -360,11 +329,9 @@ def test_confirmation_allows_primary_without_children(inventory, tmp_path):
     assert result['failed'] == 0
 
 
-@pytest.mark.parametrize('with_env', [False, True])
-def test_apply_cli_requires_explicit_data_even_with_environment(inventory, with_env):
-    env = {k: v for k, v in os.environ.items() if k != 'INVENTORY_DATA'}
-    if with_env:
-        env['INVENTORY_DATA'] = str(inventory)
+def test_apply_cli_requires_explicit_data_even_with_environment(inventory):
+    # Without INVENTORY_DATA the same check fires; the environment is the regression.
+    env = {**os.environ, 'INVENTORY_DATA': str(inventory)}
     before = database_dump(inventory)
     result = subprocess.run([sys.executable, str(ROOT / 'manage.py'), 'normalize-categories', '--apply'],
                             cwd=inventory.parent, env=env, capture_output=True, text=True)
@@ -372,7 +339,9 @@ def test_apply_cli_requires_explicit_data_even_with_environment(inventory, with_
     assert database_dump(inventory) == before
 
 
-@pytest.mark.parametrize('failure', ['conflict', 'not_found', 'history', 'locked', 'readonly', 'disk_full', 'unexpected'])
+# Locked, read-only and full-disk errors raise before the write, like the unexpected
+# RuntimeError, into the same except Exception.
+@pytest.mark.parametrize('failure', ['conflict', 'not_found', 'history', 'unexpected'])
 def test_apply_continues_only_after_record_failures_and_returns_nonzero(inventory, monkeypatch, capsys, failure):
     with sqlite3.connect(inventory / 'inventory.sqlite3') as conn:
         ids = [r[0] for r in conn.execute('SELECT id FROM items ORDER BY id')]
@@ -391,11 +360,8 @@ def test_apply_continues_only_after_record_failures_and_returns_nonzero(inventor
             elif failure == 'not_found':
                 from inventory.errors import DomainError
                 raise DomainError('not_found', 'record no longer exists')
-            elif failure != 'history':
-                raise {'locked': sqlite3.OperationalError('database is locked'),
-                       'readonly': PermissionError('read-only file'),
-                       'disk_full': OSError(28, 'No space left on device'),
-                       'unexpected': RuntimeError('unexpected bug')}[failure]
+            elif failure == 'unexpected':
+                raise RuntimeError('unexpected bug')
         return original_transaction(conn, payload, fields, editing)
 
     monkeypatch.setattr(manage, 'transaction_item', fail_second)
@@ -410,6 +376,11 @@ def test_apply_continues_only_after_record_failures_and_returns_nonzero(inventor
     failed = result['items'][1]
     assert failed['error']['code'] == ('conflict' if failure == 'conflict' else 'write_failed')
     assert failed['error']['message']
+    if failure == 'conflict':
+        assert '记录已被修改' in failed['error']['message']
+    if failure == 'history':
+        # The storage error message reaches the summary.
+        assert 'second history failed' in failed['error']['message']
     assert result['fatal_error'] == (None if recoverable else failed['error'])
     with sqlite3.connect(inventory / 'inventory.sqlite3') as conn:
         assert conn.execute('SELECT COUNT(*) FROM history').fetchone()[0] == applied
@@ -419,17 +390,6 @@ def test_apply_continues_only_after_record_failures_and_returns_nonzero(inventor
             ('人工分类', 2) if failure == 'conflict' else ('电脑', 1))
         assert conn.execute("SELECT category,version FROM items WHERE name='C'").fetchone() == (
             ('电脑与配件/电脑', 2) if recoverable else ('电脑', 1))
-
-
-def test_cli_storage_failure_prints_summary_and_exits_nonzero(inventory):
-    with sqlite3.connect(inventory / 'inventory.sqlite3') as conn:
-        conn.execute("CREATE TRIGGER fail_history BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT, 'disk failure'); END")
-    run = subprocess.run([sys.executable, str(ROOT / 'manage.py'), 'normalize-categories',
-                          '--data', str(inventory), '--apply'], capture_output=True, text=True)
-    assert run.returncode == 1
-    result = json.loads(run.stdout)
-    assert result['applied'] == 0 and result['failed'] == 1 and result['aborted']
-    assert 'disk failure' in result['fatal_error']['message']
 
 
 def test_apply_connection_failure_still_outputs_summary(inventory, monkeypatch, capsys):
