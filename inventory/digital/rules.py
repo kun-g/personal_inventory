@@ -253,10 +253,6 @@ def cycle_months(holding):
     return CYCLE_MONTHS.get(holding['cycle'])
 
 
-def _month_end(day):
-    return day.day == calendar.monthrange(day.year, day.month)[1]
-
-
 def _month_gap(start, end):
     return (end.year - start.year) * 12 + end.month - start.month
 
@@ -283,31 +279,44 @@ def cycle_step(anchor, day, months, tolerance):
     return step if distance <= tolerance else None
 
 
+def _first_anchor(dates, months):
+    """A new holding's anchor: the date that most of its other dates fall exactly on.
+
+    Exactly means anchor + k cycles with month ends truncated, so 3-31 explains
+    2-28 but 2-28 does not explain 3-31. Ties go to the larger day, then the later
+    date, so a first charge a few days off cannot become the anchor.
+    """
+    days = sorted({date.fromisoformat(day) for day in dates})
+
+    def support(candidate):
+        return sum(other != candidate and cycle_step(candidate, other, months, 0) is not None for other in days)
+
+    return max(days, key=lambda candidate: (support(candidate), candidate.day, candidate))
+
+
 def cycle_anchor(holding, previous=None, charges=()):
     """The stored date that fixes the billing day; every expected date is anchor + k cycles.
 
-    Without an anchor, the earliest saved date or charge becomes it. Then only the
-    latest date decides: the later saved date (last or next charge) or a newer
-    charge. Within the tolerance of anchor + k cycles keeps the anchor, so an
-    off-cycle charge earlier in a batch or a charge a few days late does not move
-    it; further off means the billing day changed and the latest date replaces it.
-    One exception: a month-end anchor may have been clipped by a short month
-    (2-28 for the 31st), so a later month end with a larger day replaces it.
-    Charges backfilled before the anchor are ignored.
+    A new holding picks its anchor from all its saved dates and charges (see
+    _first_anchor). From then on only the latest date decides: the later saved
+    date (last or next charge) or a newer charge. Within the tolerance of anchor +
+    k cycles keeps the anchor, month ends included, so an off-cycle charge earlier
+    in a batch or a charge a few days late does not move it; further off means the
+    billing day changed and the latest date replaces it. Charges backfilled before
+    the anchor are ignored.
     """
+    months = cycle_months(holding)
     saved = [day for day in (holding['last_charged_on'], holding['next_charge_on']) if day]
     if previous:
         dates = saved + [day for day in charges if day >= previous]
         anchor = date.fromisoformat(previous)
     else:
         dates = saved + list(charges)
-        anchor = date.fromisoformat(min(dates)) if dates else None
+        anchor = _first_anchor(dates, months) if dates and months else None
     if not dates:
         return previous
     latest = date.fromisoformat(max(dates))
-    months = cycle_months(holding)
-    clipped = _month_end(anchor) and _month_end(latest) and latest.day > anchor.day
-    if months is None or clipped or cycle_step(anchor, latest, months, anchor_tolerance()) is None:
+    if months is None or cycle_step(anchor, latest, months, anchor_tolerance()) is None:
         anchor = latest
     return anchor.isoformat()
 
