@@ -455,10 +455,10 @@ def test_idle_showcase_worker_does_not_write_or_scan_inventory(app, client, entr
 
 
 def test_category_edit_consumed_during_processing_is_rediscovered(app, client, entry):
-    entered, release = threading.Event(), threading.Event()
+    entered, release, released = threading.Event(), threading.Event(), []
     def cutter(preview, output):
         entered.set()
-        assert release.wait(5)
+        released.append(release.wait(5))
         return fake_cutter(preview, output)
     app.config['CUTOUT_PROCESSOR'] = cutter
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -471,6 +471,8 @@ def test_category_edit_consumed_during_processing_is_rediscovered(app, client, e
         finally:
             release.set()
         assert work.result(timeout=5)
+    # The rediscovered edit replaces this attempt's outcome, so check the wait here.
+    assert released == [True]
     assert app.run_showcase_job()
     assert state(client, entry)['candidates'][1]['job']['background'] == 'warm'
     assert not app.run_showcase_job()

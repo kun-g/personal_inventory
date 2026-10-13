@@ -24,10 +24,10 @@ def feedback_job(client, location):
 
 def test_showcase_does_not_block_new_preview(app, client, location):
     client.post('/api/items', json={**payload(client, location), 'identity': 'confirmed'}, headers=H)
-    entered, release = threading.Event(), threading.Event()
+    entered, release, released = threading.Event(), threading.Event(), []
     def cutter(*_):
         entered.set()
-        assert release.wait(5)
+        released.append(release.wait(5))
         return {'instance_count': 0}
     app.config['CUTOUT_PROCESSOR'] = cutter
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -42,6 +42,8 @@ def test_showcase_does_not_block_new_preview(app, client, location):
         finally:
             release.set()
         assert cutout.result(timeout=2)
+    # A processor exception only fails the showcase job, which this test does not read; check the wait here.
+    assert released == [True]
 
 
 def test_single_is_claimed_within_two_rounds_despite_batch_backlog(app, client, location):
@@ -98,11 +100,11 @@ def test_feedback_publication_storage_failure_rolls_back_and_allows_retry(app, c
 
 def test_stale_preview_cannot_publish_while_new_attempt_is_rendering(app, client):
     upload = pending_photo(client)
-    entered, release = threading.Event(), threading.Event()
+    entered, release, released = threading.Event(), threading.Event(), []
     new_entered, new_release = threading.Event(), threading.Event()
     def old_render(_):
         entered.set()
-        assert release.wait(5)
+        released.append(release.wait(5))
         return b'old preview'
     def new_render(_):
         new_entered.set()
@@ -126,6 +128,8 @@ def test_stale_preview_cannot_publish_while_new_attempt_is_rendering(app, client
             release.set()
             new_release.set()
         assert new.result(timeout=2)
+    # The stale attempt's outcome is dropped, so check the wait here.
+    assert released == [True]
     assert path.read_bytes() == b'new preview'
     assert status(client, upload['job'])['attempts'] == 2
 
