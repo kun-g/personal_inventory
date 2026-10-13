@@ -200,8 +200,9 @@ def test_waits_for_preview_and_runs_only_one_claim(app, client, location):
         finally:
             release.set()
         assert pending.result(timeout=5)
-    # A processor exception only fails the showcase job, which this test does not read; check the wait here.
+    # A processor exception only fails the showcase job; check the wait and the job here.
     assert released == [True]
+    assert state(client, data)['candidates'][1]['job']['status'] == 'ready'
     assert not app.run_showcase_job()
 
 

@@ -311,11 +311,14 @@ def test_rate_limit_follows_the_client_address_and_does_not_queue(app):
     assert len(app.live_gate._sessions) == 1
     release.set()
     worker.join(3)
-    # A model exception still answers 200 with a degraded hint, so check the wait here.
+    # A model exception still answers 200 with a degraded hint, so check the wait here
+    # and that neither answer degraded.
     assert released == [True]
     assert holder['response'].status_code == 200
+    assert holder['response'].json['degraded'] == ''
     allowed = post_frame(second)
     assert allowed.status_code == 200
+    assert allowed.json['degraded'] == ''
     assert len(app.live_model.calls) == 2
     assert len(app.live_gate._sessions) == 1
 
