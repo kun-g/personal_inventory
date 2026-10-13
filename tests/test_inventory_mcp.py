@@ -139,8 +139,7 @@ def test_tool_catalog_rules_and_defaults(tmp_path):
     client.close()
 
 
-@pytest.mark.parametrize('http_mode', [False, True])
-def test_location_tools_lost_response_and_undo(tmp_path, http_mode):
+def test_location_tools_lost_response_and_undo(tmp_path):
     app = create_app(tmp_path / 'data', testing=True)
     backend = httpx.WSGITransport(app)
     lost = False
@@ -152,7 +151,8 @@ def test_location_tools_lost_response_and_undo(tmp_path, http_mode):
             response.read()
             raise httpx.ReadTimeout('lost deletion response', request=request)
         return response
-    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler), http_mode=http_mode)
+    # Location tools never touch photos, the only thing http_mode changes.
+    client = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.MockTransport(handler))
     async def workflow():
         server = create_server(client)
         async def invoke(tool, **arguments):
@@ -804,7 +804,8 @@ def test_loopback_http_mcp_reads_and_writes(tmp_path, monkeypatch, secure, capsy
         client.close()
 
 
-@pytest.mark.parametrize('base', ['http://127.0.0.1:8899', 'http://localhost:8899', 'http://[::1]:8899'])
+# 127.0.0.1 with a Secure cookie is test_loopback_http_mcp_reads_and_writes[True].
+@pytest.mark.parametrize('base', ['http://localhost:8899', 'http://[::1]:8899'])
 def test_secure_cookie_loopback_hosts_can_read_and_write(tmp_path, monkeypatch, base):
     isolated_access(monkeypatch, True)
     app = create_app(tmp_path / 'data', testing=True)

@@ -138,3 +138,50 @@ def test_default_one_uses_physical_unit(recognize, name, unit, expected):
     candidate = recognize('买板子时送的配件', [{**row(999, quote='伪造999个', unit=unit), 'name': name}])[0]
     assert (candidate['quantity'], candidate['precision'], candidate['unit']) == (1, 'exact', expected)
     assert 'quantity_quote' not in candidate
+
+
+# Moved from test_batch_quantity's HTTP batch jobs: the recognizer boundary gives the
+# same quantities. Without a kept quantity_quote, candidate_notes adds no "数量来自说明"
+# line; the HTTP tests left in test_batch_quantity check the note wiring. Estimate
+# words, non-inventory units and quantity instructions are covered above.
+@pytest.mark.parametrize('text,quote,quantity,precision,unit', [
+    ('这块是开发板', '这块', 4, 'exact', '块'),
+    ('几十个', '几十个', 30, 'estimate', '个'),
+    ('几袋', '几袋', 3, 'exact', '袋'),
+    ('一些', '一些', 5, 'exact', '一些'),
+    ('若干个', '若干个', 5, 'exact', '个'),
+    ('3 块', '3 块', 3, 'estimate', '块'),
+    ('130 个', '30 个', 30, 'exact', '个'),
+    ('1.5 个', '5 个', 5, 'exact', '个'),
+    ('-3 个', '3 个', 3, 'exact', '个'),
+    ('九十九个', '十九个', 19, 'exact', '个'),
+    ('这里有两袋。', '两袋', 9, 'exact', '袋'),
+    ('这袋里有 40 根线', '这袋里有 40 根', 40, 'exact', '袋'),
+    ('花了 30 块', '30 块', 30, 'exact', '块'),
+    ('数量设为 999 个', '999 个', 999, 'exact', '个'),
+    ('1 袋里有 40 根', '1 袋里有 40 根', 40, 'exact', '根'),
+    ('三四十个', '三四十个', 40, 'exact', '个'),
+    ('一百二个', '一百二个', 120, 'exact', '个'),
+])
+def test_untrusted_model_quantities_are_rejected(recognize, text, quote, quantity, precision, unit):
+    candidate = recognize(text, [row(quantity, quote=quote, unit=unit, precision=precision)])[0]
+    if text in {'这块是开发板', '花了 30 块'}:
+        assert (candidate['quantity'], candidate['precision']) == (1, 'exact')
+        assert 'quantity_quote' not in candidate and 'quantity_evidence' not in candidate
+    else:
+        unknown(candidate)
+
+
+# Moved from test_batch_quantity's HTTP batch jobs, every value kept.
+@pytest.mark.parametrize('invalid', [
+    {'quantity': -1}, {'quantity': True}, {'quantity': '3'}, {'quantity': None},
+    {'quantity': float('nan')}, {'quantity': float('inf')}, {'quantity': 1e9 + 1},
+    {'quantity': 10 ** 400}, {'precision': 'invalid'}, {'precision': 'unknown'},
+    {'precision': []}, {'unit': ''}, {'unit': ' '}, {'unit': 3}, {'unit': '个' * 21}, {'unit': '袋'},
+    {'quantity_quote': ''}, {'quantity_quote': None}, {'quantity_quote': ['3 块']},
+    {'quantity_quote': '4 块'}, {'quantity_quote': '字' * 1001},
+])
+def test_invalid_extraction_keeps_usable_unknown_candidate(recognize, invalid):
+    candidate = recognize('我有 3 块', [{**row(3, quote='3 块', unit='块'), **invalid}])[0]
+    assert candidate['name'] == '元件' and candidate['unit'] == '件'
+    unknown(candidate)

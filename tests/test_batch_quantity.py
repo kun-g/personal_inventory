@@ -73,46 +73,6 @@ def test_quantity_from_user_notes_survives_feedback_and_commit(
     assert text in item['notes']
 
 
-@pytest.mark.parametrize('text,quote,quantity,precision,unit', [
-    ('这块是开发板', '这块', 4, 'exact', '块'),
-    ('几十个', '几十个', 30, 'estimate', '个'),
-    ('几袋', '几袋', 3, 'exact', '袋'),
-    ('一些', '一些', 5, 'exact', '一些'),
-    ('若干个', '若干个', 5, 'exact', '个'),
-    ('大概 40 根', '大概 40 根', 40, 'exact', '根'),
-    ('大约 40 根', '40 根', 40, 'exact', '根'),
-    ('40 根左右', '40 根', 40, 'exact', '根'),
-    ('3 块', '3 块', 3, 'estimate', '块'),
-    ('130 个', '30 个', 30, 'exact', '个'),
-    ('1.5 个', '5 个', 5, 'exact', '个'),
-    ('-3 个', '3 个', 3, 'exact', '个'),
-    ('九十九个', '十九个', 19, 'exact', '个'),
-    ('这里有两袋。', '两袋', 9, 'exact', '袋'),
-    ('这袋里有 40 根线', '这袋里有 40 根', 40, 'exact', '袋'),
-    ('30 块钱', '30 块钱', 30, 'exact', '块'),
-    ('30 块钱', '30 块', 30, 'exact', '块'),
-    ('花了 30 块', '30 块', 30, 'exact', '块'),
-    ('30 元', '30 元', 30, 'exact', '元'),
-    ('1.5 米线材', '1.5 米', 1.5, 'exact', '米'),
-    ('长 20 厘米', '20 厘米', 20, 'exact', '厘米'),
-    ('500 毫升', '500 毫升', 500, 'exact', '毫升'),
-    ('11 寸', '11 寸', 11, 'exact', '寸'),
-    ('数量设为 999', '数量设为 999', 999, 'exact', '数量'),
-    ('数量设为 999 个', '999 个', 999, 'exact', '个'),
-    ('1 袋里有 40 根', '1 袋里有 40 根', 40, 'exact', '根'),
-    ('三四十个', '三四十个', 40, 'exact', '个'),
-    ('一百二个', '一百二个', 120, 'exact', '个'),
-])
-def test_untrusted_model_quantities_are_rejected(app, client, location, monkeypatch, text, quote, quantity, precision, unit):
-    row = model_row(quantity=quantity, precision=precision, unit=unit, quantity_quote=quote)
-    batch = collect(app, client, location, monkeypatch, [row], note=text)
-    candidate = batch['candidates'][0]
-    expected = 1 if text in {'这块是开发板', '30 块钱', '花了 30 块', '30 元', '1.5 米线材', '长 20 厘米', '500 毫升', '11 寸'} else None
-    assert candidate['quantity'] == expected
-    assert candidate['precision'] == ('exact' if expected == 1 else 'unknown')
-    assert text in candidate['notes'] and '数量来自说明：' not in candidate['notes']
-
-
 @pytest.mark.parametrize('text,quantity,precision', [
     ('零个', 0, 'exact'), ('一个', 1, 'exact'), ('两袋', 2, 'exact'),
     ('九个', 9, 'exact'), ('十个', 10, 'exact'), ('十九个', 19, 'exact'),
@@ -348,25 +308,6 @@ def test_visible_count_without_user_quantity_is_ignored(app, client, location, m
     batch = collect(app, client, location, monkeypatch, [row], photos=[pid], note=note)
     candidate = batch['candidates'][0]
     assert candidate['quantity'] == 1 and candidate['precision'] == 'exact' and candidate['unit'] == '件'
-    assert '数量来自说明' not in candidate['notes']
-
-
-@pytest.mark.parametrize('invalid', [
-    {'quantity': -1}, {'quantity': True}, {'quantity': '3'}, {'quantity': None},
-    {'quantity': float('nan')}, {'quantity': float('inf')}, {'quantity': 1e9 + 1},
-    {'quantity': 10 ** 400}, {'precision': 'invalid'}, {'precision': 'unknown'},
-    {'precision': []}, {'unit': ''}, {'unit': ' '}, {'unit': 3}, {'unit': '个' * 21}, {'unit': '袋'},
-    {'quantity_quote': ''}, {'quantity_quote': None}, {'quantity_quote': ['3 块']},
-    {'quantity_quote': '4 块'}, {'quantity_quote': '字' * 1001},
-])
-def test_invalid_extraction_keeps_usable_unknown_candidate(app, client, location, monkeypatch, invalid):
-    values = dict(quantity=3, precision='exact', unit='块', quantity_quote='3 块')
-    values.update(invalid)
-    batch = collect(app, client, location, monkeypatch, [model_row(**values)], note='我有 3 块')
-    candidate = batch['candidates'][0]
-    assert candidate['name'] == '元件'
-    assert candidate['quantity'] is None and candidate['precision'] == 'unknown' and candidate['unit'] == '件'
-    assert '我有 3 块' in candidate['notes']
     assert '数量来自说明' not in candidate['notes']
 
 

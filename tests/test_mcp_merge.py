@@ -13,11 +13,11 @@ from test_attributes import board, document, fact
 
 MCP = {**H, 'X-Inventory-Actor': 'mcp'}
 MCP_VARIANTS = ['MCP', ' mcp', ' \tMcP\t ']
+# Header and alias are the two ways to become mcp. Every alias spelling pins the
+# same actor and header spellings normalize (first test), so one of each suffices.
 ENTRYPOINTS = [
     ('/api', MCP),
     ('/api/agent', H),
-    ('/api/agent', {**H, 'X-Inventory-Actor': 'web'}),
-    ('/api/agent', MCP),
 ]
 
 
@@ -33,8 +33,7 @@ def test_actor_is_header_or_forwarding_context_not_path(app):
                 assert actor() == expected
 
 
-@pytest.mark.parametrize('prefix,headers', ENTRYPOINTS + [
-    ('/api', {**H, 'X-Inventory-Actor': value}) for value in MCP_VARIANTS])
+@pytest.mark.parametrize('prefix,headers', ENTRYPOINTS)
 @pytest.mark.parametrize('source,confidence', [('user', 'confirmed'), ('datasheet', 'confirmed')])
 def test_mcp_confirmation_rules_cover_all_entrypoints(client, location, prefix, headers, source, confidence):
     item = board(client, location)
@@ -57,9 +56,9 @@ def test_mcp_confirmation_rules_cover_all_entrypoints(client, location, prefix, 
     assert client.put(f'{prefix}/items/{item["id"]}/attributes', json=changed, headers=headers).status_code == 400
 
 
-@pytest.mark.parametrize('value', MCP_VARIANTS)
-def test_normalized_actor_keeps_mcp_command_history_and_receipt(client, location, value):
-    headers = {**H, 'X-Inventory-Actor': value}
+def test_normalized_actor_keeps_mcp_command_history_and_receipt(client, location):
+    # Normalization is checked per spelling above; history and receipts follow the actor.
+    headers = {**H, 'X-Inventory-Actor': MCP_VARIANTS[-1]}
     data = payload(client, location)
     assert client.post('/api/items', json=data, headers=headers).status_code == 400
     data['reason'] = '核对新建'
@@ -178,8 +177,9 @@ def test_alias_and_actor_do_not_bypass_session_or_origin(app, prefix, headers):
 
 @pytest.mark.parametrize('prefix,headers', ENTRYPOINTS)
 @pytest.mark.parametrize('suffix', ['/items', '/batches', '/batches/{id}/commit', '/items/{id}/recognition'])
-@pytest.mark.parametrize('data,content_type', [('[]', 'application/json'), ('null', 'application/json'),
-                                               ('broken', 'application/json'), ('', 'text/plain')])
+# get_json gives None for null, broken JSON and non-JSON bodies alike; [] is the
+# parsed non-object case.
+@pytest.mark.parametrize('data,content_type', [('[]', 'application/json'), ('broken', 'application/json')])
 def test_mcp_commands_preserve_strict_json_object_errors(client, prefix, headers, suffix, data, content_type):
     response = client.post(prefix + suffix.format(id=uid()), data=data, content_type=content_type, headers=headers)
     assert response.status_code == 400

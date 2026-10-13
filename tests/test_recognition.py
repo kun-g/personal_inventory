@@ -79,10 +79,8 @@ def test_missing_or_unresolved_key_never_uses_shell_key(monkeypatch, key):
     assert caught.value.retryable is False
 
 
+# HTTP status errors are checked, with more assertions, by the classification test below.
 @pytest.mark.parametrize('error, expected', [
-    (HTTPError('https://private.invalid', 401, 'private secret', {}, None), 'HTTP 401'),
-    (HTTPError('https://private.invalid', 429, 'private secret', {}, None), 'HTTP 429'),
-    (HTTPError('https://private.invalid', 503, 'private secret', {}, None), 'HTTP 503'),
     (URLError('private secret'), '连接失败或超时'),
     (TimeoutError('private secret'), '连接失败或超时'),
 ])

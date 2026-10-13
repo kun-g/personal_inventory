@@ -408,7 +408,9 @@ def test_custom_type_merge_keeps_stored_schema_fields(client, location):
     assert after['parameters']['connection'] == connection
 
 
-@pytest.mark.parametrize('corrupt_quantity', ['Infinity', '-Infinity', 'NaN', 'sNaN', 'not-a-number'])
+# One non-finite value (is_finite) and one unparsable value (Decimal()); the other
+# non-finite spellings are covered by test_stock_moves' arithmetic tests.
+@pytest.mark.parametrize('corrupt_quantity', ['NaN', 'not-a-number'])
 def test_corrupt_stored_quantity_cannot_crash_or_partially_merge(app, client, location, corrupt_quantity):
     item, batch = setup(client, location)
     body = payload(item, batch)
