@@ -52,7 +52,7 @@ def test_anthropic_request_matches_main_snapshot(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
-def test_live_request_disables_thinking_and_other_requests_do_not(tmp_path, monkeypatch):
+def test_live_request_uses_between_tools_and_recognition_omits_it(tmp_path, monkeypatch):
     path = tmp_path / 'frame.jpg'
     path.write_bytes(b'fake preview 0')
     monkeypatch.setenv('INVENTORY_ANTHROPIC_API_KEY', 'snapshot-fake-key')
@@ -69,10 +69,10 @@ def test_live_request_disables_thinking_and_other_requests_do_not(tmp_path, monk
     assert AnthropicVisionModel().complete([path], '测试提示词', max_tokens=5000) == '{}'
     assert configured_live_model().complete([path], '测试提示词', max_tokens=400) == '{}'
     assert 'thinking' not in calls[0]['body']
-    assert calls[0]['body']['model'] != DEFAULT_MODEL
+    assert calls[0]['body']['model'] == DEFAULT_MODEL
     assert calls[1]['timeout'] == HINT_TIMEOUT_SECONDS
     assert calls[1]['body']['model'] == DEFAULT_MODEL
-    assert calls[1]['body']['thinking'] == {'type': 'disabled'}
+    assert calls[1]['body']['thinking'] == {'type': 'between_tools'}
     assert calls[1]['body']['max_tokens'] == 400
     live = json.dumps(calls[1], ensure_ascii=False, indent=2) + '\n'
     assert live.encode('utf-8') == (SNAPSHOTS / 'anthropic-live-request.json').read_bytes()

@@ -7,7 +7,7 @@
     "Anthropic-version": "2023-06-01"
   },
   "body": {
-    "model": "claude-haiku-5-5",
+    "model": "claude-sonnet-5-5",
     "messages": [
       {
         "role": "user",
@@ -31,7 +31,7 @@
     "temperature": 0.1,
     "stream": false,
     "thinking": {
-      "type": "disabled"
+      "type": "between_tools"
     }
   }
 }
