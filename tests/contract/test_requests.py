@@ -58,10 +58,11 @@ def test_partial_location_edits_do_not_advertise_replacement_defaults():
         validate(schema, value, 'partial location edit')
 
 
-# Error-request validation depends only on the operation: one create_location
-# case stands for every rejected but structurally valid location body.
-@pytest.mark.parametrize('case,status', [('invalid', 400), ('login', 401), ('missing', 404)])
-def test_contract_hook_validates_structurally_valid_error_requests(client, api_contract, case, status):
+# Error-request validation depends only on the operation, so the origin case goes;
+# duplicate stays because it is the only test of reusing an id for other content.
+@pytest.mark.parametrize('case,status', [('invalid', 400), ('login', 401), ('missing', 404),
+                                        ('duplicate', 409)])
+def test_contract_hook_validates_structurally_valid_error_requests(client, location, api_contract, case, status):
     api_contract['validate_error_requests'] = True
     data = {'id': uid(), 'name': '另一位置', 'code': 'NEW'}
     if case == 'login':
@@ -70,7 +71,10 @@ def test_contract_hook_validates_structurally_valid_error_requests(client, api_c
         response = client.put('/api/locations/' + uid(), headers=H, json={
             'operation_id': uid(), 'version': 1, 'reason': '核对', 'name': '新名'})
     else:
-        data['name'] = ''
+        if case == 'invalid':
+            data['name'] = ''
+        elif case == 'duplicate':
+            data['id'] = location
         response = client.post('/api/locations', headers=H, json=data)
     assert response.status_code == status, response.json
 
