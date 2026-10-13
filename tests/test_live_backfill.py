@@ -457,9 +457,12 @@ def test_whisper_worker_help_does_not_need_mlx():
 def test_real_whisper_worker_transcribes_generated_speech(tmp_path, monkeypatch):
     # transcribe() runs whisper_worker.py through whisper_command's isolated uv environment,
     # offline: uv must already cache mlx-whisper and Hugging Face the default model
-    # (mlx-community/whisper-large-v3-turbo, about 1.5 GB). The first real transcription
-    # downloads both; to prefetch, run this test once without the two offline variables.
-    # macOS `say` with the Tingting voice generates the clip.
+    # (mlx-community/whisper-large-v3-turbo, about 1.5 GB). Prefetch both once with
+    #   uv run --no-project --with mlx-whisper python -c "from huggingface_hub import \
+    #   snapshot_download; snapshot_download('mlx-community/whisper-large-v3-turbo')"
+    # mlx-whisper decodes audio with the ffmpeg CLI, which must be on PATH. macOS `say`
+    # generates the clip with the Tingting voice; add it under System Settings >
+    # Accessibility > Spoken Content > System Voice > Manage Voices if `say -v '?'` lacks it.
     audio = tmp_path / 'clip.wav'
     subprocess.run(['say', '-v', 'Tingting', '-o', str(audio), '--file-format=WAVE',
                     '--data-format=LEI16@16000', '下一个，开发板，一块。'], check=True, timeout=60)
