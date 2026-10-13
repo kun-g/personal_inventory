@@ -34,9 +34,11 @@ def candidate(client, entry, photo_id, kind):
         source='品牌', source_url='https://brand.example/product', image_url='https://brand.example/photo.png'))
 
 
-@pytest.mark.parametrize('kind', ['reference', 'generated'])
+# Origin checks never read the kind value; test_showcase covers kind-specific rules
+# and test_mcp_submits_with_dedicated_origin keeps both kinds end to end.
 @pytest.mark.parametrize('use', ['unlinked', 'failed_preview', 'batch', 'history', 'legacy_preview', 'legacy_history', 'legacy_batch_candidate'])
-def test_all_user_photos_rejected_as_candidates(app, client, entry, location, kind, use):
+def test_all_user_photos_rejected_as_candidates(app, client, entry, location, use):
+    kind = 'reference'
     photo_id = upload(client, 'user').json['id']
     if use == 'failed_preview':
         with app.app_context(), app.db() as conn:
@@ -71,14 +73,13 @@ def test_all_user_photos_rejected_as_candidates(app, client, entry, location, ki
     assert all(c['kind'] in ('original', 'cutout') for c in state(client, entry)['candidates'])
 
 
-@pytest.mark.parametrize('kind', ['reference', 'generated'])
-@pytest.mark.parametrize('submitted', [False, True])
-def test_non_user_photo_cannot_enter_inventory_or_batches(app, client, entry, location, kind, submitted):
+def test_non_user_photo_cannot_enter_inventory_or_batches(app, client, entry, location):
+    # Not submitted as a candidate: only the stored origin can reject it. A photo
+    # in showcase_candidates is covered by the legacy-candidate test below.
+    kind = 'generated'
     response = upload(client, kind)
     assert response.status_code == 200
     photo_id = response.json['id']
-    if submitted:
-        assert candidate(client, entry, photo_id, kind).status_code == 201
     before = client.get('/api/items').json
     data = {**payload(client, location), 'photos': [photo_id], 'reason': '测试来源边界'}
     for route in ('/api/items', '/api/agent/items'):
@@ -102,8 +103,8 @@ def test_non_user_photo_cannot_enter_inventory_or_batches(app, client, entry, lo
         assert app.db().execute('SELECT 1 FROM operations WHERE id=?', (data['operation_id'],)).fetchone() is None
 
 
-@pytest.mark.parametrize('kind', ['reference', 'generated'])
-def test_legacy_candidate_is_rejected_even_with_user_metadata(app, client, entry, location, kind):
+def test_legacy_candidate_is_rejected_even_with_user_metadata(app, client, entry, location):
+    kind = 'reference'
     photo_id = upload(client, 'user').json['id']
     # Existing PR data used the ordinary upload route for both kinds; never relabel it.
     with app.app_context(), app.db() as conn:
@@ -116,8 +117,8 @@ def test_legacy_candidate_is_rejected_even_with_user_metadata(app, client, entry
     assert candidate(client, entry, photo_id, kind).status_code == 400
 
 
-@pytest.mark.parametrize('kind', ['reference', 'generated'])
-def test_revert_cannot_restore_candidate_as_real_photo(app, client, entry, kind):
+def test_revert_cannot_restore_candidate_as_real_photo(app, client, entry):
+    kind = 'generated'
     photo_id = upload(client, kind).json['id']
     assert candidate(client, entry, photo_id, kind).status_code == 201
     with app.app_context(), app.db() as conn:
@@ -131,9 +132,9 @@ def test_revert_cannot_restore_candidate_as_real_photo(app, client, entry, kind)
         assert app.db().execute('SELECT 1 FROM operations WHERE id=?', (request['operation_id'],)).fetchone() is None
 
 
-@pytest.mark.parametrize('kind', ['reference', 'generated'])
 @pytest.mark.parametrize('route', ['web', 'agent'])
-def test_stored_batch_candidates_revalidated_before_commit(app, client, entry, location, kind, route):
+def test_stored_batch_candidates_revalidated_before_commit(app, client, entry, location, route):
+    kind = 'reference'
     photo_id = upload(client, kind).json['id']
     assert candidate(client, entry, photo_id, kind).status_code == 201
     batch = client.post('/api/batches', headers=H, json=dict(id=uid(), photos=entry['photos'], location_id=location)).json

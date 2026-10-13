@@ -142,21 +142,22 @@ def test_500_is_json_and_does_not_disclose_exception(app, client, monkeypatch, c
     assert response.headers['X-Content-Type-Options'] == 'nosniff'
 
 
-@pytest.mark.parametrize('status', sorted(default_exceptions))
-def test_all_framework_exceptions_have_json_envelopes(app, client, monkeypatch, status, api_contract):
+def test_all_framework_exceptions_have_json_envelopes(app, client, monkeypatch, api_contract):
     # Replacing the route exercises the shared error boundary, not categories'
     # possible domain errors. The contract hook still checks every envelope.
+    # One app serves every status: the boundary keeps no per-request state.
     api_contract['injected_errors'] = True
-    def fail():
-        raise default_exceptions[status]()
-    monkeypatch.setitem(app.view_functions, 'categories', fail)
-    response = client.get('/api/categories')
-    assert response.status_code == status
-    assert response.is_json
-    assert set(response.json) == {'error', 'code', 'retry', 'details'}
-    assert response.json['details'] == {}
-    assert response.json['error'] == (
-        '服务暂时出错，请重试' if status >= 500 else default_exceptions[status].description)
+    for status in sorted(default_exceptions):
+        def fail():
+            raise default_exceptions[status]()
+        monkeypatch.setitem(app.view_functions, 'categories', fail)
+        response = client.get('/api/categories')
+        assert response.status_code == status
+        assert response.is_json, status
+        assert set(response.json) == {'error', 'code', 'retry', 'details'}, status
+        assert response.json['details'] == {}, status
+        assert response.json['error'] == (
+            '服务暂时出错，请重试' if status >= 500 else default_exceptions[status].description), status
 
 
 @pytest.mark.parametrize('code,message,details,legacy', [

@@ -837,12 +837,11 @@ def test_batch_notes_survive_recognition_feedback_and_commit(app, client, locati
         assert stored['note']==annotations.get('note','') and json.loads(stored['photo_notes'])==annotations.get('photo_notes',{})
 
 
+# One case per check in batches/service.py; the agent entry has its own test.
 @pytest.mark.parametrize('invalid', [
-    {'note':None}, {'note':9}, {'note':[]}, {'note':'字'*1001},
-    {'photo_notes':None}, {'photo_notes':[]}, {'photo_notes':'text'},
-    {'photo_notes':{'outside':'不属于本批'}}, {'photo_notes':{'PHOTO':None}},
-    {'photo_notes':{'PHOTO':3}}, {'photo_notes':{'PHOTO':['text']}},
-    {'photo_notes':{'PHOTO':'字'*1001}},
+    {'note':None}, {'note':'字'*1001},
+    {'photo_notes':None}, {'photo_notes':{'outside':'不属于本批'}},
+    {'photo_notes':{'PHOTO':['text']}}, {'photo_notes':{'PHOTO':'字'*1001}},
 ])
 def test_batch_note_validation_is_atomic(app, client, location, invalid):
     pid=photo(client)[0]

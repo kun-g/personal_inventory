@@ -80,12 +80,12 @@ def test_direct_move_uses_pipeline_and_mcp_actor(app, client, location):
         conn.close()
 
 
-@pytest.mark.parametrize('http_mode', [False, True])
-def test_mcp_move_stock_and_catalog_work_without_projects(app, client, location, http_mode):
+def test_mcp_move_stock_and_catalog_work_without_projects(app, client, location):
     item = make_item(client, location, quantity=3)
     dest = destination(client)
     (app.config['DATA_DIR'] / 'access-code.txt').write_text('test-password')
-    inventory = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app), http_mode=http_mode)
+    # http_mode only changes photo sources; move_stock and the tool list are the same.
+    inventory = InventoryClient('http://inventory.test', app.config['DATA_DIR'], httpx.WSGITransport(app), http_mode=True)
     async def workflow():
         server = create_server(inventory)
         names = {tool.name for tool in await server.list_tools()}
@@ -101,8 +101,9 @@ def test_mcp_move_stock_and_catalog_work_without_projects(app, client, location,
         inventory.close()
 
 
-@pytest.mark.parametrize('increment', [1e-20, 1e-30])
-@pytest.mark.parametrize('precision', ['exact', 'estimate', 'unknown'])
+# Non-exact shares fail before the quantity is read; both exact increments fail in
+# exact_result, whose arithmetic is covered by the pure tests below.
+@pytest.mark.parametrize('precision,increment', [('exact', 1e-20), ('unknown', 1e-20)])
 def test_tiny_unrepresentable_move_rolls_back(app, client, location, increment, precision):
     item = make_item(client, location, quantity=None if precision == 'unknown' else 200000000, precision=precision)
     dest, op = destination(client), uid()

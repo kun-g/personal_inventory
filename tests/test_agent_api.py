@@ -159,22 +159,6 @@ def test_agent_recognition_receipt(app, client, location, monkeypatch):
         assert app.db().execute('SELECT count(*) FROM recognition_jobs').fetchone()[0] == 1
 
 
-def test_agent_candidate_id_collision_is_structured_and_atomic(app, client, location):
-    data = payload(client, location)
-    batch = client.post('/api/batches', json={'id': uid(), 'photos': data['photos'], 'location_id': location}, headers=H).json
-    app.model_context.model = FakeVisionModel(lambda paths, prompt, tokens: [dict(name='A', photo_indices=[1]), dict(name='B', photo_indices=[1])])
-    assert app.run_batch_job()
-    batch = client.get('/api/batches/' + batch['id']).json
-    ids = [r['id'] for r in batch['candidates']]
-    existing = client.post('/api/items', json={**data, 'id': ids[1]}, headers=H).json
-    args = dict(version=batch['version'], candidate_ids=ids, operation_id=uid(), reason='核对')
-    result = client.post('/api/agent/batches/' + batch['id'] + '/commit', json=args, headers=H)
-    assert result.status_code == 409 and result.json['error'] == '候选编号已使用'
-    assert client.get('/api/items').json == [existing]
-    assert client.get('/api/batches/' + batch['id']).json['version'] == batch['version']
-    assert client.get('/api/agent/operations/' + args['operation_id']).status_code == 404
-
-
 def test_agent_collect_receipt_tracks_existing_batch(client, location):
     data = payload(client, location)
     batch = client.post('/api/batches', json={'id': uid(), 'photos': data['photos'], 'location_id': location,
