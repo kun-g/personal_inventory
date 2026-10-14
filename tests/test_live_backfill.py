@@ -516,14 +516,18 @@ def test_frame_read_times_out_and_kills_ffmpeg(monkeypatch):
 
 
 def _orphan_script(path):
-    """Direct child accepts SIGTERM. The grandchild ignores it and must still die."""
+    """Direct child accepts SIGTERM. The grandchild ignores it and must still die.
+
+    The pid file appears whole, and only after the grandchild ignores SIGTERM.
+    """
     path.write_text(
         'import os, signal, sys, time\n'
         'child = os.fork()\n'
         'if child == 0:\n'
         '    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
-        '    with open(sys.argv[1], "w", encoding="utf-8") as handle:\n'
+        '    with open(sys.argv[1] + ".tmp", "w", encoding="utf-8") as handle:\n'
         '        handle.write(str(os.getpid()))\n'
+        '    os.replace(sys.argv[1] + ".tmp", sys.argv[1])\n'
         '    time.sleep(30)\n'
         '    os._exit(0)\n'
         'while True:\n'
@@ -535,12 +539,27 @@ def test_transcribe_timeout_kills_a_grandchild_that_ignores_sigterm(tmp_path, mo
     script = tmp_path / 'orphan.py'
     pidfile = tmp_path / 'grand.pid'
     _orphan_script(script)
-    monkeypatch.setattr(intake, 'WHISPER_TIMEOUT', 0.4)
-    monkeypatch.setattr(intake, 'STOP_GRACE', 0.2)
+    timeouts = []
+
+    class Expiring(subprocess.Popen):
+        # The whisper deadline expires once the grandchild ignores SIGTERM, not after
+        # a short wall-clock limit that a loaded machine can hit before the fork. Later
+        # waits, and the real process group, stay real.
+        def communicate(self, input=None, timeout=None):
+            timeouts.append(timeout)
+            if len(timeouts) > 1:
+                return super().communicate(input, timeout)
+            deadline = time.monotonic() + 30
+            while not pidfile.is_file() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            raise subprocess.TimeoutExpired(self.args, timeout)
+
+    monkeypatch.setattr(intake.subprocess, 'Popen', Expiring)
     monkeypatch.setattr(intake.shutil, 'which', lambda _name: sys.executable)
     monkeypatch.setattr(intake, 'whisper_command', lambda *_args, **_kwargs: [sys.executable, str(script), str(pidfile)])
     with pytest.raises(ModelError) as caught:
         transcribe(tmp_path / 'clip.wav')
+    assert timeouts[0] == intake.WHISPER_TIMEOUT
     assert caught.value.details['reason'] == 'local_timeout'
     assert '云端' not in caught.value.to_dict()['error']
     assert pidfile.is_file()
