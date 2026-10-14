@@ -112,6 +112,27 @@ def cheap_password_hash(monkeypatch):
                         partial(generate_password_hash, method='pbkdf2:sha256:1'))
 
 
+@pytest.fixture(autouse=True)
+def fake_model_misuse(monkeypatch):
+    """Fail a test that called a FakeVisionModel with no reply left or none given.
+
+    The fake raises AssertionError, but a background job's broad except turns that
+    into a failed job and the test can still pass. Every fake created during the
+    test records its misuses; check them at teardown.
+    """
+    created = []
+    original = FakeVisionModel.__init__
+
+    def tracked(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(FakeVisionModel, '__init__', tracked)
+    yield
+    misuses = [reason for model in created for reason in model.misuses]
+    assert not misuses, '\n'.join(misuses)
+
+
 @pytest.fixture
 def httpx_allowed_hosts():
     return set()
