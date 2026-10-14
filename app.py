@@ -191,7 +191,7 @@ def create_app(data_dir=None, password=None, testing=False, *, start_workers=Fal
     def location_qr(loc_id):
         if not db().execute('SELECT 1 FROM locations WHERE id=?', (loc_id,)).fetchone():
             raise DomainError('not_found', NOT_FOUND_MESSAGE)
-        public = (os.environ.get('INVENTORY_PUBLIC_URL') or request.host_url).rstrip('/')
+        public = (os.environ.get('INVENTORY_PUBLIC_URL', '').strip() or request.host_url).rstrip('/')
         if urlsplit(public).scheme not in ('http', 'https'):
             raise DomainError('invalid', '访问地址配置错误')
         output = io.BytesIO()
