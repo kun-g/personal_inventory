@@ -9,6 +9,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -567,18 +568,21 @@ def test_transcribe_timeout_kills_a_grandchild_that_ignores_sigterm(tmp_path, mo
 
 
 def _hang_script(path):
+    """Both processes ignore SIGTERM. The grandchild writes its pid file whole, then
+    the partial frame, so a reader that has the byte can also read the pid."""
     path.write_text(
         'import os, signal, sys, time\n'
         'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
         'child = os.fork()\n'
         'if child == 0:\n'
         '    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
-        '    with open(sys.argv[1], "w", encoding="utf-8") as handle:\n'
+        '    with open(sys.argv[1] + ".tmp", "w", encoding="utf-8") as handle:\n'
         '        handle.write(str(os.getpid()))\n'
+        '    os.replace(sys.argv[1] + ".tmp", sys.argv[1])\n'
+        '    if "--byte" in sys.argv:\n'
+        '        os.write(1, b"\\x00")\n'
         '    time.sleep(30)\n'
         '    os._exit(0)\n'
-        'if "--byte" in sys.argv:\n'
-        '    os.write(1, b"\\x00")\n'
         'time.sleep(30)\n',
         encoding='utf-8')
 
@@ -606,8 +610,22 @@ def test_partial_frame_times_out_and_kills_the_grandchild(tmp_path, monkeypatch)
         recorded.update(kwargs)
         return real_popen([sys.executable, str(script), str(pidfile), '--byte'], **kwargs)
 
+    # frame_stats takes its deadline from this clock. Start-up spends none of the
+    # budget however loaded the machine is. Once the grandchild is ready, `stall` of
+    # the budget is left, and select waits that out in real time after the partial frame.
+    stall = 0.5
+    start, lag = [], []
+
+    def monotonic():
+        now = time.monotonic()
+        if not start:
+            start.append(now)
+        elif not lag and pidfile.is_file():
+            lag.append(start[0] + intake.FFMPEG_TIMEOUT - stall - now)
+        return now + (lag[0] if lag else 0)
+
     monkeypatch.setattr(intake.subprocess, 'Popen', popen)
-    monkeypatch.setattr(intake, 'FFMPEG_TIMEOUT', 0.5)
+    monkeypatch.setattr(intake, 'time', SimpleNamespace(monotonic=monotonic))
     monkeypatch.setattr(intake, 'STOP_GRACE', 0.2)
     info = {'streams': [{'codec_type': 'video', 'width': 16, 'height': 16}]}
     with pytest.raises(ModelError) as caught:
