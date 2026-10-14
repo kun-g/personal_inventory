@@ -217,9 +217,12 @@ def test_default_lan_login_and_write(app_factory):
         assert client.post('/api/locations', json=location(), headers=headers).status_code == 201
 
 
-# An empty value equals an unset one: the QR code points at the requesting host.
+# An empty or whitespace-only value equals an unset one: the QR code points at the
+# requesting host. Surrounding whitespace, such as the \r of a CRLF line, is stripped first.
 @pytest.mark.parametrize('configured,expected', [
     (PUBLIC, PUBLIC), (None, 'http://192.168.1.5:8766'), ('', 'http://192.168.1.5:8766'),
+    ('   ', 'http://192.168.1.5:8766'), ('\r', 'http://192.168.1.5:8766'),
+    (' \t\r\n ', 'http://192.168.1.5:8766'), (PUBLIC + '\r', PUBLIC), (' ' + PUBLIC + '/\r', PUBLIC),
 ])
 def test_qr_uses_configured_external_url_or_the_request_host(monkeypatch, app_factory, configured, expected):
     if configured is not None:

@@ -66,8 +66,9 @@ def test_login_errors_and_throttle(app):
                  429, 'rate_limited', '尝试次数较多，请五分钟后重试', 'wait')
 
 
-def test_invalid_public_url(client, location, monkeypatch):
-    monkeypatch.setenv('INVENTORY_PUBLIC_URL', 'file:///invalid')
+@pytest.mark.parametrize('value', ['file:///invalid', ' file:///invalid\r'])
+def test_invalid_public_url(client, location, monkeypatch, value):
+    monkeypatch.setenv('INVENTORY_PUBLIC_URL', value)
     assert_error(client.get(f'/api/locations/{location}/qr'), 400, 'invalid', '访问地址配置错误')
 
 
