@@ -1,7 +1,6 @@
 """Legacy capture/editor compatibility regression against isolated data.
 The hidden legacy form is entered explicitly; new collection flow is in browser_batch.py.
 """
-from inventory.models.fake import FakeVisionModel
 import io
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright, expect
 from werkzeug.serving import make_server
 from app import create_app
+from inventory.models.fake import FakeVisionModel
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT/'artifacts'
