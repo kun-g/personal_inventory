@@ -3,7 +3,7 @@
 有物：个人库存。先读 [README.md](README.md)、[CONTEXT.md](CONTEXT.md) 和 [docs/requirements.md](docs/requirements.md)。
 
 - **多 Issue 并行开发**：按 workspace 的 `skills/orca-issue-orchestration` 执行，项目参数见 [docs/agents/orchestration.md](docs/agents/orchestration.md)。
-- **入库识别与分类**：见 [.agents/skills/inventory-intake-classification](.agents/skills/inventory-intake-classification/SKILL.md)，分类表以 `taxonomy.json` 为唯一来源。
+- **入库识别与分类**：agent 处理库存照片、视频时优先使用 Grok，分工与分类规则见 [.agents/skills/inventory-intake-classification](.agents/skills/inventory-intake-classification/SKILL.md)，分类表以 `taxonomy.json` 为唯一来源。
 - **批量初始化**：照片或视频整理为带定位框的清单、连续核对、新保存一批后执行增量，见 [inventory-bulk-intake](.agents/skills/inventory-bulk-intake/SKILL.md)。
 - **库存维护**：已有库存查询、分类和位置纠错、补属性或重复核对，见 [inventory-maintenance](.agents/skills/inventory-maintenance/SKILL.md)。
 - **代码分层**：领域规则在 `inventory/`，改动前先读 [inventory/AGENTS.md](inventory/AGENTS.md)。架构方案见 [docs/architecture/target.md](docs/architecture/target.md)。
