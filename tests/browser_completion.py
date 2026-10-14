@@ -1,5 +1,4 @@
 """Completion entry and saved-photo reevaluation, using synthetic temporary data."""
-from inventory.models.fake import FakeVisionModel
 import io
 import os
 from pathlib import Path
@@ -13,6 +12,7 @@ from playwright.sync_api import sync_playwright, expect
 from werkzeug.serving import make_server
 from app import create_app
 from inventory.items.completion import normalize_assessments
+from inventory.models.fake import FakeVisionModel
 from test_app import H, uid, payload
 
 CHROME = '/Users/kun/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'

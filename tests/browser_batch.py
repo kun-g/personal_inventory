@@ -1,7 +1,6 @@
 """Optional isolated browser regression for collection and the compact review queue.
 Run manually with a local Chromium; never points at personal inventory.
 """
-from inventory.models.fake import FakeVisionModel
 import os
 from pathlib import Path
 import sys
@@ -12,6 +11,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright,expect
 from werkzeug.serving import make_server
 from app import create_app
+from inventory.models.fake import FakeVisionModel
 from categories import category_table
 ROOT=Path(__file__).resolve().parents[1]
 CHROME='/Users/kun/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
